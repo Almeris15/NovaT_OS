@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-Write-Host '[build] Starting build...'
+Write-Host '[build] Starting 64-bit build...'
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $repoRoot
@@ -31,33 +31,184 @@ $img = [IO.File]::ReadAllBytes($imgPath)
 [Array]::Copy($boot, 0, $img, 0, [Math]::Min(512, $boot.Length))
 [IO.File]::WriteAllBytes($imgPath, $img)
 
-Write-Host '[build] Attempting optional kernel build (requires i686-elf toolchain)...'
+Write-Host '[build] Attempting 64-bit kernel build (requires x86_64-elf toolchain)...'
 
-$haveGcc = Get-Command i686-elf-gcc -ErrorAction SilentlyContinue
-$haveLd  = Get-Command i686-elf-ld  -ErrorAction SilentlyContinue
+$haveGcc = Get-Command x86_64-elf-gcc -ErrorAction SilentlyContinue
+$haveLd  = Get-Command x86_64-elf-ld  -ErrorAction SilentlyContinue
 
 if ($haveGcc -and $haveLd) {
     $kerDir = Join-Path $repoRoot 'kernel'
     $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
     $kerC = Join-Path $kerDir 'kernel.c'
+    $consoleC = Join-Path $kerDir 'console.c'
+    $pagingC = Join-Path $kerDir 'paging.c'
+    $timerC = Join-Path $kerDir 'timer.c'
+    $heapC = Join-Path $kerDir 'heap.c'
+    $keyboardC = Join-Path $kerDir 'keyboard.c'
+    $taskC = Join-Path $kerDir 'task.c'
+    $ipcC = Join-Path $kerDir 'ipc.c'
+    $syncC = Join-Path $kerDir 'sync.c'
+    $serialC = Join-Path $kerDir 'serial.c'
+    $panicC = Join-Path $kerDir 'panic.c'
+    $syscallC = Join-Path $kerDir 'syscall.c'
+    $vmmC = Join-Path $kerDir 'vmm.c'
+    $usermodeC = Join-Path $kerDir 'usermode.c'
+    $stringC = Join-Path $kerDir 'string.c'
+    $ipcC = Join-Path $kerDir 'ipc.c'
+    $gdtC = Join-Path $kerDir 'gdt.c'
+    $gdtAsm = Join-Path $kerDir 'gdt.asm'
+    $idtC = Join-Path $kerDir 'idt.c'
+    $idtAsm = Join-Path $kerDir 'idt.asm'
+    $syscallAsm = Join-Path $kerDir 'syscall.asm'
+    $shellC = Join-Path $kerDir 'shell.c'
+    $blockC = Join-Path $kerDir 'block.c'
+    $ataC = Join-Path $kerDir 'drivers/ata.c'
+    $vfsC = Join-Path $kerDir 'fs/vfs.c'
+    $btrfsC = Join-Path $kerDir 'fs/btrfs.c'
+    $btrfsTreeC = Join-Path $kerDir 'fs/btrfs_tree.c'
+    $elfC = Join-Path $kerDir 'elf.c'
+    $libcC = Join-Path $kerDir 'libc.c'
     $ldScript = Join-Path $kerDir 'linker.ld'
 
     $kerEntryObj = Join-Path $buildDir 'kernel_entry.o'
     $kerObj = Join-Path $buildDir 'kernel.o'
+    $consoleObj = Join-Path $buildDir 'console.o'
+    $pagingObj = Join-Path $buildDir 'paging.o'
+    $timerObj = Join-Path $buildDir 'timer.o'
+    $heapObj = Join-Path $buildDir 'heap.o'
+    $keyboardObj = Join-Path $buildDir 'keyboard.o'
+    $taskObj = Join-Path $buildDir 'task.o'
+    $ipcObj = Join-Path $buildDir 'ipc.o'
+    $syncObj = Join-Path $buildDir 'sync.o'
+    $serialObj = Join-Path $buildDir 'serial.o'
+    $panicObj = Join-Path $buildDir 'panic.o'
+    $syscallCObj = Join-Path $buildDir 'syscall.o'
+    $syscallAsmObj = Join-Path $buildDir 'syscall_asm.o'
+    $vmmObj = Join-Path $buildDir 'vmm.o'
+    $usermodeObj = Join-Path $buildDir 'usermode.o'
+    $stringObj = Join-Path $buildDir 'string.o'
+    $ipcObj = Join-Path $buildDir 'ipc.o'
+    $gdtCObj = Join-Path $buildDir 'gdt.o'
+    $gdtAsmObj = Join-Path $buildDir 'gdt_asm.o'
+    $idtCObj = Join-Path $buildDir 'idt.o'
+    $idtAsmObj = Join-Path $buildDir 'idt_asm.o'
+    $shellObj = Join-Path $buildDir 'shell.o'
+    $blockObj = Join-Path $buildDir 'block.o'
+    $ataObj = Join-Path $buildDir 'ata.o'
+    $vfsObj = Join-Path $buildDir 'vfs.o'
+    $btrfsObj = Join-Path $buildDir 'btrfs.o'
+    $btrfsTreeObj = Join-Path $buildDir 'btrfs_tree.o'
+    $elfObj = Join-Path $buildDir 'elf.o'
+    $libcObj = Join-Path $buildDir 'libc.o'
     $kerElf = Join-Path $buildDir 'kernel.elf'
+    $kerBin = Join-Path $buildDir 'kernel.bin'
 
-    Write-Host '[build] Assembling kernel entry (NASM elf32)'
-    nasm -f elf32 $kerEntry -o $kerEntryObj
+    Write-Host '[build] Assembling kernel entry (NASM elf64)'
+    nasm -f elf64 $kerEntry -o $kerEntryObj
 
-    Write-Host '[build] Compiling kernel.c (i686-elf-gcc)'
-    i686-elf-gcc -m32 -ffreestanding -fno-pic -fno-builtin -nostdlib -c $kerC -o $kerObj
+    Write-Host '[build] Assembling GDT assembly (NASM elf64)'
+    nasm -f elf64 $gdtAsm -o $gdtAsmObj
 
-    Write-Host '[build] Linking kernel.elf (i686-elf-ld)'
-    i686-elf-ld -m elf_i386 -T $ldScript -o $kerElf $kerEntryObj $kerObj
+    Write-Host '[build] Assembling IDT assembly (NASM elf64)'
+    nasm -f elf64 $idtAsm -o $idtAsmObj
+
+    Write-Host '[build] Assembling syscall assembly (NASM elf64)'
+    nasm -f elf64 $syscallAsm -o $syscallAsmObj
+
+    Write-Host '[build] Compiling kernel.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $kerC -o $kerObj
+
+    Write-Host '[build] Compiling console.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $consoleC -o $consoleObj
+
+    Write-Host '[build] Compiling paging.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $pagingC -o $pagingObj
+
+    Write-Host '[build] Compiling timer.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $timerC -o $timerObj
+
+    Write-Host '[build] Compiling heap.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $heapC -o $heapObj
+
+    Write-Host '[build] Compiling keyboard.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $keyboardC -o $keyboardObj
+
+    Write-Host '[build] Compiling task.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $taskC -o $taskObj
+
+    Write-Host '[build] Compiling ipc.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $ipcC -o $ipcObj
+
+    Write-Host '[build] Compiling sync.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $syncC -o $syncObj
+
+    Write-Host '[build] Compiling serial.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $serialC -o $serialObj
+
+    Write-Host '[build] Compiling panic.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $panicC -o $panicObj
+
+    Write-Host '[build] Compiling syscall.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $syscallC -o $syscallCObj
+
+    Write-Host '[build] Compiling vmm.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $vmmC -o $vmmObj
+
+    Write-Host '[build] Compiling usermode.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $usermodeC -o $usermodeObj
+
+    Write-Host '[build] Compiling string.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $stringC -o $stringObj
+
+    Write-Host '[build] Compiling shell.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -I $kerDir -c $shellC -o $shellObj
+
+    Write-Host '[build] Compiling block.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $blockC -o $blockObj
+
+    Write-Host '[build] Compiling drivers/ata.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $ataC -o $ataObj
+
+    Write-Host '[build] Compiling fs/vfs.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $vfsC -o $vfsObj
+
+    Write-Host '[build] Compiling fs/btrfs.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -I $kerDir -c $btrfsC -o $btrfsObj
+
+    Write-Host '[build] Compiling fs/btrfs_tree.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -I $kerDir -c $btrfsTreeC -o $btrfsTreeObj
+
+    Write-Host '[build] Compiling gdt.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $gdtC -o $gdtCObj
+
+    Write-Host '[build] Compiling idt.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $idtC -o $idtCObj
+
+    Write-Host '[build] Compiling elf.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -I $kerDir -c $elfC -o $elfObj
+
+    Write-Host '[build] Compiling libc.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $libcC -o $libcObj
+
+    Write-Host '[build] Linking kernel.elf (x86_64-elf-ld)'
+    x86_64-elf-ld -n -T $ldScript -o $kerElf `
+        $kerEntryObj $kerObj $consoleObj $pagingObj $timerObj $heapObj $keyboardObj $taskObj $ipcObj $syncObj `
+        $serialObj $panicObj $syscallCObj $syscallAsmObj $vmmObj $usermodeObj $stringObj $gdtCObj $gdtAsmObj $idtCObj $idtAsmObj `
+        $blockObj $ataObj $vfsObj $btrfsObj $btrfsTreeObj $shellObj $elfObj $libcObj
+
+    Write-Host '[build] Converting kernel.elf to flat binary'
+    x86_64-elf-objcopy -O binary $kerElf $kerBin
+
+    Write-Host '[build] Writing kernel to disk image (sector 2+)'
+    $kernel = [IO.File]::ReadAllBytes($kerBin)
+    $img = [IO.File]::ReadAllBytes($imgPath)
+    [Array]::Copy($kernel, 0, $img, 512, $kernel.Length)
+    [IO.File]::WriteAllBytes($imgPath, $img)
 
     Write-Host "[build] Kernel built: $kerElf"
 } else {
-    Write-Host '[build] Skipping kernel build (i686-elf-gcc/ld not found). See PREREQS.md.'
+    Write-Host '[build] Skipping kernel build (x86_64-elf-gcc/ld not found).'
+    Write-Host '[build] For Windows: download prebuilt x86_64-elf-gcc or build via MSYS2.'
 }
 
 Write-Host "[build] Done. Image created at: $imgPath"

@@ -1,0 +1,125 @@
+#include <stdint.h>
+#include "keyboard.h"
+#include "console.h"
+
+/* Keyboard state */
+static char key_buffer[256];
+static uint8_t buffer_head = 0;
+static uint8_t buffer_tail = 0;
+static uint8_t buffer_count = 0;
+
+/* Keyboard scancode to ASCII lookup table */
+static const char scancode_table[128] = {
+    0,   0x1B, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's',
+    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+    'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
+    '2', '3', '0', '.', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+/* Keyboard state flags */
+static uint8_t shift_pressed = 0;
+static uint8_t ctrl_pressed = 0;
+static uint8_t alt_pressed = 0;
+
+/* I/O helpers */
+static inline uint8_t inb(uint16_t port) {
+    uint8_t value;
+    __asm__ __volatile__("inb %1, %0" : "=a" (value) : "Nd" (port));
+    return value;
+}
+
+static inline void outb(uint16_t port, uint8_t value) {
+    __asm__ __volatile__("outb %0, %1" : : "a" (value), "Nd" (port));
+}
+
+/* Keyboard IRQ handler (IRQ1) */
+uint64_t keyboard_handler(void* frame_ptr) {
+    (void)frame_ptr; /* Unused for now */
+    uint8_t scancode = inb(0x60);
+    uint8_t released = scancode & 0x80;
+    scancode &= 0x7F;
+    
+    /* Handle modifier keys */
+    if (scancode == 0x2A || scancode == 0x36) {  /* Shift */
+        shift_pressed = !released;
+        return;
+    }
+    if (scancode == 0x1D) {  /* Ctrl */
+        ctrl_pressed = !released;
+        return;
+    }
+    if (scancode == 0x38) {  /* Alt */
+        alt_pressed = !released;
+        return;
+    }
+    
+    if (!released && scancode < 128) {
+        char ch = scancode_table[scancode];
+        
+        if (ch) {
+            /* Convert to uppercase if shift pressed */
+            if (shift_pressed && ch >= 'a' && ch <= 'z') {
+                ch = ch - 'a' + 'A';
+            }
+            
+            /* Add to buffer */
+            if (buffer_count < 255) {
+                key_buffer[buffer_tail] = ch;
+                buffer_tail = (buffer_tail + 1) % 256;
+                buffer_count++;
+                
+                /* Echo to console */
+                console_putchar(ch);
+            }
+        }
+    }
+    
+    /* Send EOI to PIC */
+    outb(0x20, 0x20);
+    return 0; /* Do not request stack switch */
+}
+
+/* Initialize keyboard driver */
+void keyboard_init(void) {
+    buffer_head = 0;
+    buffer_tail = 0;
+    buffer_count = 0;
+    shift_pressed = 0;
+    ctrl_pressed = 0;
+    alt_pressed = 0;
+}
+
+/* Check if key available */
+uint8_t keyboard_available(void) {
+    return buffer_count > 0;
+}
+
+/* Get next key (blocking) */
+char keyboard_getchar(void) {
+    while (!keyboard_available()) {
+        __asm__ __volatile__("hlt");
+    }
+    
+    char ch = key_buffer[buffer_head];
+    buffer_head = (buffer_head + 1) % 256;
+    buffer_count--;
+    
+    return ch;
+}
+
+/* Get next key (non-blocking) */
+char keyboard_getchar_nb(void) {
+    if (!keyboard_available()) {
+        return 0;
+    }
+    
+    char ch = key_buffer[buffer_head];
+    buffer_head = (buffer_head + 1) % 256;
+    buffer_count--;
+    
+    return ch;
+}

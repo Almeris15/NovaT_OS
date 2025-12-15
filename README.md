@@ -1,60 +1,189 @@
-# NovaT OS – Minimal Bootloader Project
+# NovaT OS – 64-bit Hybrid Kernel Operating System
 
-A minimal x86 OS project starting with a 16-bit MBR bootloader written in NASM. The bootloader clears the screen, prints a message, and halts. Build scripts generate a bootable floppy image you can run in QEMU.
+A x86-64 OS featuring a bootloader, preemptive multitasking kernel, Btrfs filesystem support, and user-mode program execution via ELF loading.
+
+## Key Features
+
+- **64-bit Kernel** — Long mode with paging, GDT, IDT, and exception handling
+- **Multitasking** — Priority-based scheduler with time-slice preemption
+- **Memory Management** — Virtual memory (4-level page tables), heap allocator, demand paging
+- **Block I/O** — ATA disk driver with read support
+- **Filesystem** — Btrfs tree traversal and file reading
+- **Synchronization** — Spinlocks, mutexes, semaphores with blocking I/O
+- **User Mode** — Ring 3 privilege, syscall interface, task isolation
+- **ELF Loading** — Load and execute user programs from disk
+- **Minimal libc** — Syscall wrappers and standard library functions
+- **Shell** — Interactive command-line for filesystem exploration
 
 ## Prerequisites
 
-See [PREREQS.md](PREREQS.md) for full details. Minimum to run the bootloader:
-
+### Windows PowerShell
 - NASM assembler: <https://www.nasm.us/>
-- QEMU (for running): <https://www.qemu.org/>
-- Windows PowerShell (built-in on Windows)
+- QEMU: <https://www.qemu.org/>
+- x86_64-elf-gcc and x86_64-elf-ld cross-compiler (or build via MSYS2)
 
-Optional (for kernel scaffold build): `i686-elf-gcc` and `i686-elf-ld` in PATH.
+### Linux/macOS
+- NASM, QEMU, x86_64-elf-gcc/ld
+- Bash shell
+- Standard GNU build tools
 
 ## Project Structure
 
-- bootloader/boot.asm — 16-bit MBR boot sector (512 bytes with 0xAA55 signature)
-- scripts/build.ps1 — Assembles bootloader and creates `build/os.img`
-- scripts/run.ps1 — Boots the image in QEMU
-- scripts/clean.ps1 — Removes the `build/` directory
-- .gitignore — Ignores build artifacts
-- kernel/kernel.c — Freestanding C kernel scaffold (hybrid architecture)
-- kernel/kernel_entry.asm — 32-bit entry that calls `kmain`
-- kernel/linker.ld — Simple i386 ELF linker script
+```
+bootloader/
+├── boot.asm          — 16-bit MBR, loads kernel to 0x10000
+kernel/
+├── kernel.c          — kmain(), boot messages, task creation
+├── kernel_entry.asm  — 64-bit entry point, GDT/IDT setup
+├── task.{c,h}        — Task management, scheduler, priority queue
+├── timer.{c,h}       — PIT timer at 100 Hz, sleep/wake integration
+├── sync.{c,h}        — Spinlock, mutex, semaphore with blocking
+├── paging.{c,h}      — Page frame allocator
+├── vmm.{c,h}         — Virtual memory manager, page tables
+├── shell.{c,h}       — Interactive shell with commands
+├── elf.{c,h}         — ELF parser and loader for user programs
+├── libc.{c,h}        — Syscall wrappers, stdlib functions
+├── block.{c,h}       — Block device abstraction
+├── fs/
+│   ├── vfs.{c,h}     — Virtual filesystem interface
+│   ├── btrfs.{c,h}   — Btrfs filesystem operations
+│   └── btrfs_tree.{c,h} — B-tree node traversal
+├── drivers/
+│   └── ata.{c,h}     — ATA disk driver
+├── heap.{c,h}        — Dynamic memory allocation
+├── console.{c,h}     — VGA text output
+├── keyboard.{c,h}    — PS/2 keyboard driver
+├── serial.{c,h}      — COM1 debug output
+├── gdt.{c,asm}       — Global descriptor table
+├── idt.{c,asm}       — Interrupt descriptor table
+└── linker.ld         — Kernel linker script
+scripts/
+├── build.ps1         — Build on Windows
+├── build.sh          — Build on Linux/macOS
+├── run.ps1           — Run in QEMU (Windows)
+├── run.sh            — Run in QEMU (Linux/macOS)
+└── clean.ps1         — Remove build artifacts
+docs/                 — Detailed implementation docs
+```
 
 ## Quick Start
 
-1. Open a PowerShell window in this repository root.
-2. Build the image:
-
-   ```powershell
-   ./scripts/build.ps1
-   ```
-
-3. Run in QEMU:
-
-   ```powershell
-   ./scripts/run.ps1
-   ```
-
-You should see: `NovaT OS bootloader: Hello from MBR!`
-
-### Optional: build the kernel scaffold (if cross-compiler is installed)
+### Windows PowerShell
 
 ```powershell
-./scripts/build.ps1
+cd C:\Users\YourUser\...\NovaT_OS
+.\scripts\build.ps1
+.\scripts\run.ps1
 ```
 
-If `i686-elf-gcc` is available, this generates `build/kernel.elf`. The current bootloader does not yet load the kernel; this is a scaffold for the upcoming hybrid kernel.
+### Linux/macOS Bash
 
-## Next Steps
+```bash
+cd ~/path/to/NovaT_OS
+./scripts/build.sh
+./scripts/run.sh
+```
 
-- Add a second-stage loader to read more sectors via BIOS (INT 13h).
-- Implement a simple kernel (C or ASM), switch to 32-bit protected mode, and jump to kernel entry.
-- Introduce a proper disk layout and/or filesystem to load the kernel.
-- Evolve toward a hybrid kernel: minimal core (scheduling, IPC, VM) with in-kernel services/modules.
+### Expected Output
 
-## Notes
+```
+=== NovaT 64-bit Kernel ===
+✓ Boot Complete
+✓ Long Mode ENABLED
+✓ GDT + IDT Active
+✓ Paging Allocator Ready
+✓ Heap Allocator Ready
 
-- The current bootloader is a single-stage MBR and does not load a kernel yet. It’s a solid base to iterate on while you implement your own loader stages.
+Initializing Timer (PIT)...
+✓ Timer @ 100 Hz
+
+Initializing Keyboard...
+✓ Keyboard IRQ1 Ready
+
+Initializing Storage + Filesystem...
+✓ Filesystem Mounted (Btrfs)
+
+Starting scheduler with 6 tasks...
+```
+
+The kernel displays four concurrent tasks (blink, writer, counter, debug) and an interactive shell.
+
+## Architecture
+
+### Boot Sequence
+
+1. **BIOS** → Loads bootloader (512 bytes)
+2. **boot.asm** → Real mode → Protected mode → Long mode
+3. **kernel_entry.asm** → GDT/IDT → Call kmain()
+4. **kmain()** → Initialize subsystems → Start scheduler
+
+### Task Scheduling
+
+- **Round-robin with priority** — Highest-priority ready task runs
+- **Time-slice preemption** — Default 50ms; switch on expiry
+- **Sleep/wake queues** — Timer-driven task wakeup
+- **Blocking I/O** — Semaphores/mutexes park tasks; scheduler skips
+- **Priority aging** — Boost inactive tasks periodically (prevent starvation)
+
+### Memory Layout
+
+```
+User Space (Task-local)
+├── Code & data (from ELF)
+└── Stack (demand-paged)
+
+Kernel Space (0xFFFF800000000000+)
+├── Kernel code/data
+├── Heap (4 MB @ 0xFFFF800001000000)
+├── Page tables
+└── Per-CPU stacks
+```
+
+## Implemented Syscalls
+
+| Syscall | Number | Args | Returns | Purpose |
+|---------|--------|------|---------|---------|
+| `exit()` | 0 | code | — | Terminate task |
+| `write()` | 1 | fd, buf, count | bytes written | Output to console |
+| `read()` | 2 | fd, buf, count | bytes read | Input (stub) |
+| `getpid()` | 3 | — | pid | Get task ID |
+| `yield()` | 4 | — | 0 | Force reschedule |
+
+### Using libc from User Code
+
+```c
+#include "libc.h"
+
+int main(void) {
+    pid_t my_id = getpid();
+    write(1, "Hello from user mode!\n", 22);
+    exit(0);
+    return 0;
+}
+```
+
+Compile with:
+```bash
+x86_64-elf-gcc -ffreestanding -fno-pic -nostdlib -c program.c -o program.o
+x86_64-elf-ld -Ttext=0x400000 program.o -o program
+```
+
+## Shell Commands
+
+The kernel includes an interactive shell with commands:
+
+- `help` — List available commands
+- `clear` — Clear screen
+- `mem` — Display memory info
+- `ls <path>` — List directory
+- `cat <path>` — Read file contents
+
+Example:
+```
+> ls /
+inode=5 ino=256  fs_hello.txt
+inode=6 ino=257  data.bin
+> cat /fs_hello.txt
+Hello from Btrfs!
+```
+

@@ -1,0 +1,26 @@
+#ifndef PAGING_H
+#define PAGING_H
+
+#include <stdint.h>
+
+/* Page Table Entry Flags */
+#define PAGE_PRESENT        0x001
+#define PAGE_WRITE          0x002
+#define PAGE_USER           0x004
+#define PAGE_WRITETHROUGH   0x008
+#define PAGE_NOCACHE        0x010
+#define PAGE_ACCESSED       0x020
+#define PAGE_DIRTY          0x040
+#define PAGE_HUGE           0x080
+#define PAGE_GLOBAL         0x100
+#define PAGE_NX             0x8000000000000000
+
+/* Paging API */
+uint32_t paging_alloc_frame(void);
+void paging_free_frame(uint32_t addr);
+void paging_map_page(uint64_t* page_table, uint64_t vaddr, uint64_t paddr, uint64_t flags);
+uint64_t* paging_create_page_table(void);
+void paging_init_allocator(void);
+uint32_t paging_free_frames(void);
+
+#endif

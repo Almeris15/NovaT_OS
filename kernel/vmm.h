@@ -1,0 +1,57 @@
+#ifndef _VMM_H
+#define _VMM_H
+
+#include <stdint.h>
+#include "task.h"
+
+/* Page table entry flags */
+#define PTE_PRESENT    (1 << 0)
+#define PTE_WRITE      (1 << 1)
+#define PTE_USER       (1 << 2)
+#define PTE_ACCESSED   (1 << 5)
+#define PTE_DIRTY      (1 << 6)
+
+/* Virtual memory regions */
+#define USER_STACK_TOP    0x00007FFFFFFFFFFF
+#define USER_STACK_SIZE   (2 * 1024 * 1024)  /* 2MB */
+#define KERNEL_BASE       0xFFFF800000000000
+
+/* Page table structure (64-bit) */
+typedef struct {
+    uint64_t* pml4;
+} page_table_t;
+
+/* Initialize virtual memory manager */
+void vmm_init(void);
+
+/* Create new page table for a task */
+page_table_t* vmm_create_page_table(void);
+
+/* Destroy page table */
+void vmm_destroy_page_table(page_table_t* pt);
+
+/* Map a virtual address to physical address */
+int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags);
+
+/* Unmap a virtual address */
+void vmm_unmap_page(page_table_t* pt, uint64_t vaddr);
+
+/* Get physical address from virtual address */
+uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr);
+
+/* Switch to a page table (load CR3) */
+void vmm_switch_page_table(page_table_t* pt);
+
+/* Get current page table from CR3 */
+page_table_t* vmm_get_current_page_table(void);
+
+/* Page fault handler */
+void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr);
+
+/* Clone page table (for fork) */
+page_table_t* vmm_clone_page_table(page_table_t* src);
+
+/* Set up user stack for a task (demand-paged) */
+int vmm_setup_user_stack(page_table_t* pt, uint64_t* stack_top_out);
+
+#endif

@@ -1,0 +1,207 @@
+BITS 64
+
+GLOBAL idt_load
+GLOBAL isr_stub_table
+GLOBAL irq_handlers
+
+; idt_load(idt_ptr_t* ptr)
+;   - Load IDT (64-bit)
+idt_load:
+    lidt [rdi]              ; RDI = first argument (System V AMD64 ABI)
+    ret
+
+; ============================================================
+; Interrupt Service Routine (ISR) Stubs (64-bit)
+; ============================================================
+
+EXTERN exception_handler
+
+; Macro to create ISR stubs for exceptions with error code
+%macro ISR_ERR 1
+isr_stub_%1:
+    push qword %1           ; interrupt number
+    jmp isr_common
+%endmacro
+
+; Macro to create ISR stubs for exceptions without error code
+%macro ISR_NOERR 1
+isr_stub_%1:
+    push qword 0            ; fake error code
+    push qword %1           ; interrupt number
+    jmp isr_common
+%endmacro
+
+; Exception 0-7: mostly no error code
+ISR_NOERR 0
+ISR_NOERR 1
+ISR_NOERR 2
+ISR_NOERR 3
+ISR_NOERR 4
+ISR_NOERR 5
+ISR_NOERR 6
+ISR_NOERR 7
+
+; Exception 8: double fault (has error code, always 0)
+ISR_ERR 8
+
+; Exception 9: no error code
+ISR_NOERR 9
+
+; Exception 10-14: have error codes
+ISR_ERR 10
+ISR_ERR 11
+ISR_ERR 12
+ISR_ERR 13
+ISR_ERR 14
+
+; Exception 15-19: no error codes
+ISR_NOERR 15
+ISR_NOERR 16
+ISR_NOERR 17
+ISR_NOERR 18
+ISR_NOERR 19
+
+; IRQ handlers (32-47, mapped from PIC IRQs 0-15)
+%assign i 0
+%rep 16
+irq_stub_%+i:
+    push qword 0            ; no error code
+    push qword (32 + i)     ; interrupt number
+    jmp irq_common
+%assign i i+1
+%endrep
+
+; Fill remaining stubs (48-255) with dummy handlers
+%assign i 48
+%rep (256 - 48)
+isr_stub_%+i:
+    push qword 0
+    push qword i
+    jmp isr_common
+%assign i i+1
+%endrep
+
+; Common exception handler
+isr_common:
+    ; Save all registers (64-bit)
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    
+    ; Get error code and int number from stack
+    mov rdi, [rsp + 120]    ; interrupt number (1st arg)
+    mov rsi, [rsp + 128]    ; error code (2nd arg)
+    
+    ; Call C handler: exception_handler(int num, uint64_t err_code)
+    call exception_handler
+    
+    ; Restore registers
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    
+    ; Clean up error code and interrupt number from stack
+    add rsp, 16
+    
+    iretq
+
+; Common IRQ handler
+irq_common:
+    ; Save all registers
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    
+    ; Get IRQ number
+    mov rdi, [rsp + 120]    ; interrupt number = 32 + IRQ
+    sub rdi, 32             ; convert to IRQ number (0-15)
+    
+    ; Call IRQ handler with frame pointer in RDI
+    lea rax, [rel irq_handlers]
+    mov rax, [rax + rdi * 8]
+    mov rdi, rsp            ; pass pointer to interrupt frame
+    call rax                ; handler returns optional new RSP in RAX
+
+    ; If handler returned a non-zero RSP, switch to it
+    test rax, rax
+    jz .no_switch
+    mov rsp, rax
+.no_switch:
+    
+    ; Restore registers
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    
+    ; Clean up
+    add rsp, 16
+    
+    iretq
+
+; ============================================================
+; Build ISR stub array for IDT
+; ============================================================
+
+SECTION .data
+isr_stub_table:
+%assign i 0
+%rep 256
+    dq isr_stub_%+i
+%assign i i+1
+%endrep
+
+; IRQ handler array (initialized with stubs)
+irq_handlers:
+%assign i 0
+%rep 16
+    dq irq_stub_%+i
+%assign i i+1
+%endrep
