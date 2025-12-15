@@ -4,11 +4,13 @@ A minimal x86 OS project starting with a 16-bit MBR bootloader written in NASM. 
 
 ## Prerequisites
 
-- NASM assembler: https://www.nasm.us/
-- QEMU (for running): https://www.qemu.org/
+See [PREREQS.md](PREREQS.md) for full details. Minimum to run the bootloader:
+
+- NASM assembler: <https://www.nasm.us/>
+- QEMU (for running): <https://www.qemu.org/>
 - Windows PowerShell (built-in on Windows)
 
-Ensure `nasm` and `qemu-system-i386` are available in your `PATH`.
+Optional (for kernel scaffold build): `i686-elf-gcc` and `i686-elf-ld` in PATH.
 
 ## Project Structure
 
@@ -17,6 +19,9 @@ Ensure `nasm` and `qemu-system-i386` are available in your `PATH`.
 - scripts/run.ps1 — Boots the image in QEMU
 - scripts/clean.ps1 — Removes the `build/` directory
 - .gitignore — Ignores build artifacts
+- kernel/kernel.c — Freestanding C kernel scaffold (hybrid architecture)
+- kernel/kernel_entry.asm — 32-bit entry that calls `kmain`
+- kernel/linker.ld — Simple i386 ELF linker script
 
 ## Quick Start
 
@@ -35,11 +40,20 @@ Ensure `nasm` and `qemu-system-i386` are available in your `PATH`.
 
 You should see: `NovaT OS bootloader: Hello from MBR!`
 
+### Optional: build the kernel scaffold (if cross-compiler is installed)
+
+```powershell
+./scripts/build.ps1
+```
+
+If `i686-elf-gcc` is available, this generates `build/kernel.elf`. The current bootloader does not yet load the kernel; this is a scaffold for the upcoming hybrid kernel.
+
 ## Next Steps
 
 - Add a second-stage loader to read more sectors via BIOS (INT 13h).
 - Implement a simple kernel (C or ASM), switch to 32-bit protected mode, and jump to kernel entry.
 - Introduce a proper disk layout and/or filesystem to load the kernel.
+- Evolve toward a hybrid kernel: minimal core (scheduling, IPC, VM) with in-kernel services/modules.
 
 ## Notes
 

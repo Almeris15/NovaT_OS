@@ -35,7 +35,6 @@ Different operating systems adopt varying levels of commitment to backward compa
 | **Linux (Distros)** | **Variable, Depends on Distro** | Generally low system-level backward compatibility, requiring manual linking of older libraries to run vintage binaries. Compatibility is primarily maintained through open-source community effort and containerization. |
 | **Android (Mobile)** | **Aggressive API Breaks** | Frequently introduces new versions that retire older APIs and change permissions (e.g., storage access models) to enhance security and force application modernization, leading to older apps breaking or being delisted. |
 
-
 ### Case Study: OS With Minimal Retrocompatibility
 
 Operating systems designed with a minimal approach to external legacy support (e.g., Windows or Linux application compatibility) prioritize a clean, high-performance, and maintainable architecture.
@@ -87,7 +86,7 @@ To successfully launch a non-retrocompatible OS, a structured, future-focused ap
 
 1. **Define Scope and Target:** Clearly define the specific hardware architecture (e.g., 64-bit only, specific instruction sets) and use-case (e.g., embedded systems, cloud, security-first desktop) to be supported.
 2. **Systematically Remove Legacy:** Identify and eliminate all code paths, drivers, and APIs designed purely for backward compatibility, including 16-bit/32-bit emulation, legacy boot methods (like BIOS/CSM), and ancient file system support.
-3. **Minimal and Modular Design:** Architect the core OS (kernel) to be minimal, clean, and highly modular, focusing purely on modern hardware and software standards, potentially using a **microkernel** approach. 
+3. **Minimal and Modular Design:** Architect the core OS (kernel) to be minimal, clean, and highly modular, focusing purely on modern hardware and software standards, potentially using a **microkernel** approach.
 4. **Ensure Security by Default:** Proactively implement a "secure by design" policy, leveraging modern hardware security features (e.g., TPM, Secure Boot) and eliminating obsolete, vulnerable protocols.
 5. **Emphasize Efficiency and Simplicity:** Design the OS for low overhead and fast, constraint-free updates. Simplicity allows for easier validation and faster integration of new technologies.
 6. **Build a New Ecosystem:** Create a new application ecosystem by setting ultra-modern development standards, providing robust tooling (SDKs), and offering comprehensive documentation to encourage third-party adoption.
@@ -97,11 +96,9 @@ That is the correct approach. Trying to install a custom, scratch-built OS direc
 
 The initial development and testing of your custom OS, **NovaOS**, should absolutely be done in a **Virtual Machine (VM)** or on an **Emulator** first. This environment provides the necessary sandboxing and debugging tools.
 
-### Project: NovaOS (Non-Retrocompatible OS for MSI MS-16R1)
-That's an excellent way to ground the theoretical concept of a non-retrocompatible OS in a real-world scenario. Your PC—an **x64 laptop with an 8th-gen Intel Core i7-8750H, 16GB of RAM, and an MS-16R1 motherboard**—represents a modern, well-defined hardware target.
+### Project: NovaOS (Non-Retrocompatible OS)
 
 Designing a non-retrocompatible OS for this machine allows you to skip decades of legacy support and focus purely on optimization and security for your specific hardware.
-
 Here is a 7-step plan to create an OS tailored specifically for your PC, leveraging the principles discussed earlier:
 
 #### 1. Define Scope and Target: The Modern Hardware Focus
@@ -109,13 +106,13 @@ Here is a 7-step plan to create an OS tailored specifically for your PC, leverag
 The fundamental principle of your OS (**NovaOS**) is to only support the hardware you currently have and nothing older.
 
 * **CPU:** **Intel Core i7-8750H** (Coffee Lake).
-    * **Goal:** Focus exclusively on 64-bit instruction sets (x64), vector extensions (e.g., AVX2), and modern CPU features like **Hyper-Threading** and Intel **SGX (Software Guard Extensions)** for security. **Completely discard** 16-bit and 32-bit legacy modes.
+  * **Goal:** Focus exclusively on 64-bit instruction sets (x64), vector extensions (e.g., AVX2), and modern CPU features like **Hyper-Threading** and Intel **SGX (Software Guard Extensions)** for security. **Completely discard** 16-bit and 32-bit legacy modes.
 * **System Firmware:** **UEFI only.**
-    * **Goal:** The OS loader will **only** support UEFI Secure Boot. **Completely discard** the legacy **BIOS/CSM (Compatibility Support Module)** boot methods and MBR partitioning schemes, using only **GPT (GUID Partition Table)**. This simplifies the boot process and enhances security.
+  * **Goal:** The OS loader will **only** support UEFI Secure Boot. **Completely discard** the legacy **BIOS/CSM (Compatibility Support Module)** boot methods and MBR partitioning schemes, using only **GPT (GUID Partition Table)**. This simplifies the boot process and enhances security.
 * **Memory:** **16GB DDR4.**
-    * **Goal:** Design the memory management system to take full advantage of large, contiguous memory blocks and modern **DRAM access patterns**, without the complexities introduced by older 32-bit memory limits or legacy memory mapping schemes.
+  * **Goal:** Design the memory management system to take full advantage of large, contiguous memory blocks and modern **DRAM access patterns**, without the complexities introduced by older 32-bit memory limits or legacy memory mapping schemes.
 * **Graphics:** Integrated Intel UHD 630 (or any dedicated GPU you have).
-    * **Goal:** Write a driver that interfaces directly with the modern graphics hardware via the latest protocols (e.g., Vulkan or DirectX equivalent). **Discard** old standards like VESA BIOS Extensions (VBE) or legacy modes.
+  * **Goal:** Write a driver that interfaces directly with the modern graphics hardware via the latest protocols (e.g., Vulkan or DirectX equivalent). **Discard** old standards like VESA BIOS Extensions (VBE) or legacy modes.
 
 #### 2. Systematically Remove Legacy
 

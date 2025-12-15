@@ -22,7 +22,7 @@ hang:
     hlt
     jmp hang
 
-msg: db "NovaT OS bootloader: Hello from MBR!", 0
+msg: db "NovaT OS bootloader: Hello World!", 0
 
 times 510-($-$$) db 0
 dw 0xAA55

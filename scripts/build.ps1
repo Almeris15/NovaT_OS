@@ -31,5 +31,34 @@ $img = [IO.File]::ReadAllBytes($imgPath)
 [Array]::Copy($boot, 0, $img, 0, [Math]::Min(512, $boot.Length))
 [IO.File]::WriteAllBytes($imgPath, $img)
 
+Write-Host '[build] Attempting optional kernel build (requires i686-elf toolchain)...'
+
+$haveGcc = Get-Command i686-elf-gcc -ErrorAction SilentlyContinue
+$haveLd  = Get-Command i686-elf-ld  -ErrorAction SilentlyContinue
+
+if ($haveGcc -and $haveLd) {
+    $kerDir = Join-Path $repoRoot 'kernel'
+    $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
+    $kerC = Join-Path $kerDir 'kernel.c'
+    $ldScript = Join-Path $kerDir 'linker.ld'
+
+    $kerEntryObj = Join-Path $buildDir 'kernel_entry.o'
+    $kerObj = Join-Path $buildDir 'kernel.o'
+    $kerElf = Join-Path $buildDir 'kernel.elf'
+
+    Write-Host '[build] Assembling kernel entry (NASM elf32)'
+    nasm -f elf32 $kerEntry -o $kerEntryObj
+
+    Write-Host '[build] Compiling kernel.c (i686-elf-gcc)'
+    i686-elf-gcc -m32 -ffreestanding -fno-pic -fno-builtin -nostdlib -c $kerC -o $kerObj
+
+    Write-Host '[build] Linking kernel.elf (i686-elf-ld)'
+    i686-elf-ld -m elf_i386 -T $ldScript -o $kerElf $kerEntryObj $kerObj
+
+    Write-Host "[build] Kernel built: $kerElf"
+} else {
+    Write-Host '[build] Skipping kernel build (i686-elf-gcc/ld not found). See PREREQS.md.'
+}
+
 Write-Host "[build] Done. Image created at: $imgPath"
 Write-Host '[build] Next: run scripts/run.ps1 to boot in QEMU.'
