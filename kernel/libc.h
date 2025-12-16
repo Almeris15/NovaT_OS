@@ -10,6 +10,12 @@
 #define SYS_READ    2
 #define SYS_GETPID  3
 #define SYS_YIELD   4
+#define SYS_OPEN    5
+#define SYS_CLOSE   6
+#define SYS_STAT    7
+#define SYS_UNLINK  8
+#define SYS_EXEC    9
+#define SYS_FORK    10
 
 /* Standard file descriptors */
 #define STDIN_FILENO  0
@@ -48,12 +54,40 @@ static inline uint64_t _syscall3(uint64_t num, uint64_t arg1, uint64_t arg2, uin
     return ret;
 }
 
+static inline uint64_t _syscall2(uint64_t num, uint64_t arg1, uint64_t arg2) {
+    uint64_t ret;
+    __asm__ __volatile__(
+        "syscall"
+        : "=a"(ret)
+        : "a"(num), "D"(arg1), "S"(arg2)
+        : "rcx", "r11", "memory"
+    );
+    return ret;
+}
+
 /* libc functions */
 void exit(int code);
 int write(int fd, const void* buf, size_t count);
 int read(int fd, void* buf, size_t count);
 pid_t getpid(void);
 int yield(void);
+int open(const char* path);
+int close(int fd);
+typedef struct {
+    uint64_t inode;
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t size;
+    uint64_t atime;
+    uint64_t mtime;
+    uint64_t ctime;
+    uint32_t nlink;
+} vfs_stat_t;
+int stat(const char* path, vfs_stat_t* st);
+int unlink(const char* path);
+int exec(const char* path);
+int fork(void);
 
 /* Simple string functions */
 size_t strlen(const char* s);

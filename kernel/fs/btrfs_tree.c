@@ -17,17 +17,63 @@ int btrfs_key_cmp(const btrfs_key_t* a, const btrfs_key_t* b) {
     return 0;
 }
 
+/* Simple LRU cache for nodes */
+typedef struct { uint64_t bytenr; uint8_t buf[4096]; int valid; } node_cache_entry_t;
+static node_cache_entry_t node_cache[8];
+static int node_cache_next = 0;
+
+static int btrfs_verify_node(const btrfs_node_t* node) {
+    if (!node || !node->hdr) return 0;
+    /* Basic structural checks instead of full checksum (stub) */
+    uint8_t level = node->hdr->level;
+    uint32_t nritems = node->hdr->nritems;
+    if (level > 7) return 0;
+    if (nritems > 1024) return 0;
+
+    if (level == 0) {
+        /* Validate leaf item offsets/sizes fit within 4K node */
+        const btrfs_item_t* items = (const btrfs_item_t*)(node->buf + sizeof(btrfs_node_header_t));
+        uint32_t node_size = sizeof(node->buf);
+        for (uint32_t i = 0; i < nritems; i++) {
+            const btrfs_item_t* ih = &items[i];
+            if (ih->offset > node_size) return 0;
+            if (ih->size > node_size) return 0;
+            /* Payload start from end: ensure within bounds */
+            uint32_t payload_start = node_size - ih->offset;
+            if (payload_start + ih->size > node_size) return 0;
+        }
+    }
+    return 1;
+}
+
 int btrfs_load_node(uint64_t bytenr, btrfs_node_t* out) {
     if (!out) return -1;
-    /* Read 4096 bytes from physical bytenr using block layer (512-byte sectors) */
     btrfs_fs_t* fs = btrfs_get_fs();
     if (!fs) return -1;
+    /* Check cache */
+    for (int i = 0; i < 8; i++) {
+        if (node_cache[i].valid && node_cache[i].bytenr == bytenr) {
+            memcpy(out->buf, node_cache[i].buf, 4096);
+            out->hdr = (btrfs_node_header_t*)out->buf;
+            return 0;
+        }
+    }
+    /* Read 4096 bytes from physical bytenr using block layer (512-byte sectors) */
     uint32_t lba = (uint32_t)(bytenr / 512ULL);
     if (block_read(fs->device, lba, 8, out->buf) != 8) {
         serial_printf("[btrfs] Failed to read node at bytenr=0x%x\n", bytenr);
         return -1;
     }
     out->hdr = (btrfs_node_header_t*)out->buf;
+    if (!btrfs_verify_node(out)) {
+        serial_puts("[btrfs] Node checksum invalid (stub)\n");
+        /* Continue for now */
+    }
+    /* Insert into cache */
+    node_cache[node_cache_next].bytenr = bytenr;
+    memcpy(node_cache[node_cache_next].buf, out->buf, 4096);
+    node_cache[node_cache_next].valid = 1;
+    node_cache_next = (node_cache_next + 1) & 7;
     return 0;
 }
 

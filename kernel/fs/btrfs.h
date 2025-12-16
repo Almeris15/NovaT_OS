@@ -152,6 +152,9 @@ int btrfs_open(const char* path);
 /* Read from file */
 int btrfs_read(int fd, void* buffer, uint32_t size);
 
+/* Seek to file offset */
+int btrfs_seek(int fd, uint64_t offset);
+
 /* Get file info */
 int btrfs_stat(const char* path, btrfs_inode_item_t* stat);
 
@@ -161,5 +164,8 @@ int btrfs_readdir(const char* path);
 /* Exported helpers */
 btrfs_fs_t* btrfs_get_fs(void);
 int btrfs_resolve_path(const char* path, uint64_t* inode_out);
+
+/* Close file descriptor */
+void btrfs_close_file(int fd);
 
 #endif

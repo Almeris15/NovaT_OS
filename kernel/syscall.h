@@ -9,6 +9,12 @@
 #define SYS_READ   2
 #define SYS_GETPID 3
 #define SYS_YIELD  4
+#define SYS_OPEN   5
+#define SYS_CLOSE  6
+#define SYS_STAT   7
+#define SYS_UNLINK 8
+#define SYS_EXEC   9
+#define SYS_FORK   10
 
 /* Initialize syscall mechanism */
 void syscall_init(void);
@@ -22,5 +28,11 @@ int sys_write(int fd, const char* buf, int count);
 int sys_read(int fd, char* buf, int count);
 uint32_t sys_getpid(void);
 void sys_yield(void);
+int sys_open(const char* path);
+int sys_close(int fd);
+int sys_stat(const char* path, void* user_stat /* vfs_stat_t */);
+int sys_unlink(const char* path);
+int sys_exec(const char* path);
+int sys_fork(void);
 
 #endif

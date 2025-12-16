@@ -81,4 +81,10 @@ int vfs_write(int fd, const void* buffer, uint32_t size);
 /* Get file stats */
 int vfs_stat(const char* path, vfs_stat_t* stat);
 
+/* Remove a file */
+int vfs_unlink(const char* path);
+
+/* Read directory entries */
+int vfs_readdir(const char* path);
+
 #endif

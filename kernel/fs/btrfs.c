@@ -104,92 +104,163 @@ int btrfs_read(int fd, void* buffer, uint32_t size) {
         serial_printf("[btrfs] Invalid file descriptor: %d\n", fd);
         return -1;
     }
-    
     if (!open_files[fd].in_use) {
         serial_puts("[btrfs] File descriptor not open\n");
         return -1;
     }
-    
     if (!buffer || size == 0) {
         return 0;
     }
-    
-    /* Read from current position (simplified: support inline or single regular extent at exact offset) */
+
     uint64_t pos = open_files[fd].position;
     uint64_t inode_num = open_files[fd].inode_num;
+    uint64_t file_size = open_files[fd].size;
+    if (pos >= file_size) return 0;
+
     serial_printf("[btrfs] Reading %d bytes from inode %d at offset %d\n", size, inode_num, pos);
 
-    /* Find nearest extent: first >= key, or previous if needed */
-    btrfs_key_t key = { .objectid = inode_num, .type = BTRFS_EXTENT_DATA, .offset = pos };
-    btrfs_path_t path; int idx = 0;
-    if (btrfs_tree_search_ge(btrfs_fs.root_lba, &key, &path, &idx) != 0) return 0;
-
-    btrfs_node_t* leaf = &path.nodes[0];
-    btrfs_item_t ih;
-    int n = btrfs_leaf_nritems(leaf);
-    int use_index = -1;
-    if (idx < n) {
-        /* Check if exact or need previous */
-        btrfs_item_t tmp; if (btrfs_leaf_get_item(leaf, idx, &tmp) == 0) {
-            int cmp = btrfs_key_cmp(&tmp.key, &key);
-            if (cmp == 0) use_index = idx; /* exact */
-            else if (cmp > 0 && idx - 1 >= 0) use_index = idx - 1; /* previous in same leaf */
-        }
-    } else if (n > 0) {
-        use_index = n - 1; /* last in this leaf */
-    }
-    if (use_index < 0) {
-        /* Move to previous leaf's last item */
-        if (btrfs_path_prev_leaf(btrfs_fs.root_lba, &path) != 0) return 0;
-        leaf = &path.nodes[0];
-        n = btrfs_leaf_nritems(leaf);
-        if (n == 0) return 0;
-        use_index = n - 1;
-    }
-
-    if (btrfs_leaf_get_item(leaf, use_index, &ih) != 0) return 0;
-    if (ih.key.objectid != inode_num || ih.key.type != BTRFS_EXTENT_DATA) return 0;
-    uint8_t* payload = (uint8_t*)btrfs_leaf_item_ptr(leaf, &ih);
-    if (!payload) return 0;
-
-    btrfs_extent_data_t* ed = (btrfs_extent_data_t*)payload;
-    uint32_t header_size = sizeof(btrfs_extent_data_t);
     uint32_t remaining = size;
-    uint32_t read_total = 0;
-    if (ed->type == 0) {
-        /* Inline data follows header */
-        uint32_t inline_len = ih.size > header_size ? (ih.size - header_size) : 0;
-        uint32_t to_copy = remaining < inline_len ? remaining : inline_len;
-        memcpy(buffer, payload + header_size, to_copy);
-        open_files[fd].position += to_copy;
-        return (int)to_copy;
-    } else {
-        /* Regular extent payload */
-        btrfs_file_extent_t* fe = (btrfs_file_extent_t*)(payload + header_size);
-        uint64_t within = (pos >= fe->offset) ? (pos - fe->offset) : 0;
-        uint64_t avail = (within < fe->num_bytes) ? (fe->num_bytes - within) : 0;
-        uint32_t to_copy = (uint32_t)((avail < remaining) ? avail : remaining);
-        if (to_copy == 0) return 0;
+    uint8_t* out = (uint8_t*)buffer;
 
-        uint64_t phys = fe->disk_bytenr + within; /* physical bytenr */
-        uint32_t lba = (uint32_t)(phys / 512ULL);
-        uint32_t lba_off = (uint32_t)(phys % 512ULL);
-        /* Read minimal whole sectors into a temp bounce buffer */
-        uint32_t first = lba;
-        uint32_t last = (uint32_t)((phys + to_copy + 511ULL) / 512ULL);
-        uint16_t count = (uint16_t)(last - first);
-        uint32_t bytes = (uint32_t)count * 512U;
-        uint8_t* bounce = (uint8_t*)malloc(bytes);
-        if (!bounce) return 0;
-        if (block_read(btrfs_fs.device, first, count, bounce) != count) {
-            free(bounce);
-            return 0;
+    while (remaining > 0 && pos < file_size) {
+        btrfs_key_t key = (btrfs_key_t){ .objectid = inode_num, .type = BTRFS_EXTENT_DATA, .offset = pos };
+        btrfs_path_t path; int idx = 0;
+        if (btrfs_tree_search_ge(btrfs_fs.root_lba, &key, &path, &idx) != 0) break;
+
+        btrfs_node_t* leaf = &path.nodes[0];
+        int n = btrfs_leaf_nritems(leaf);
+        int use_index = -1;
+        btrfs_item_t ih_tmp;
+        if (idx < n && btrfs_leaf_get_item(leaf, idx, &ih_tmp) == 0) {
+            int cmp = btrfs_key_cmp(&ih_tmp.key, &key);
+            if (cmp == 0) {
+                use_index = idx; /* exact match */
+            } else if (cmp > 0) {
+                use_index = (idx - 1 >= 0) ? (idx - 1) : -1; /* previous may cover pos */
+            } else {
+                use_index = idx; /* current item key < pos; may cover pos */
+            }
+        } else if (n > 0) {
+            use_index = n - 1; /* last item in leaf */
         }
-        memcpy((uint8_t*)buffer, bounce + lba_off, to_copy);
-        free(bounce);
-        open_files[fd].position += to_copy;
-        return (int)to_copy;
+        if (use_index < 0) {
+            if (btrfs_path_prev_leaf(btrfs_fs.root_lba, &path) != 0) break;
+            leaf = &path.nodes[0];
+            n = btrfs_leaf_nritems(leaf);
+            if (n == 0) break;
+            use_index = n - 1;
+        }
+
+        btrfs_item_t ih;
+        if (btrfs_leaf_get_item(leaf, use_index, &ih) != 0) break;
+        if (ih.key.objectid != inode_num || ih.key.type != BTRFS_EXTENT_DATA) {
+            /* Move forward to next matching extent for this inode */
+            int advanced = 0;
+            for (int i = use_index + 1; i < n; i++) {
+                btrfs_item_t t;
+                if (btrfs_leaf_get_item(leaf, i, &t) != 0) break;
+                if (t.key.objectid == inode_num && t.key.type == BTRFS_EXTENT_DATA) {
+                    ih = t; use_index = i; advanced = 1; break;
+                }
+                if (t.key.objectid > inode_num) break;
+            }
+            if (!advanced) {
+                if (btrfs_path_next_leaf(btrfs_fs.root_lba, &path) != 0) break;
+                leaf = &path.nodes[0];
+                n = btrfs_leaf_nritems(leaf);
+                if (n == 0) break;
+                if (btrfs_leaf_get_item(leaf, 0, &ih) != 0) break;
+                use_index = 0;
+                if (ih.key.objectid != inode_num || ih.key.type != BTRFS_EXTENT_DATA) {
+                    /* Not our inode; stop */
+                    break;
+                }
+            }
+        }
+
+        uint8_t* payload = (uint8_t*)btrfs_leaf_item_ptr(leaf, &ih);
+        if (!payload) break;
+        btrfs_extent_data_t* ed = (btrfs_extent_data_t*)payload;
+        uint32_t header_size = sizeof(btrfs_extent_data_t);
+
+        if (ed->type == 0) {
+            /* Inline data: logical range starts at ih.key.offset */
+            uint64_t inline_start = ih.key.offset;
+            uint32_t inline_len = ih.size > header_size ? (ih.size - header_size) : 0;
+            if (pos < inline_start) {
+                /* Hole before inline */
+                uint64_t hole = inline_start - pos;
+                uint32_t fill = (uint32_t)((hole < remaining) ? hole : remaining);
+                memset(out, 0, fill);
+                out += fill; remaining -= fill; pos += fill; open_files[fd].position = pos;
+                continue;
+            }
+            uint64_t within = pos - inline_start;
+            if (within >= inline_len) {
+                /* Move to next extent */
+                if (use_index + 1 < n) { use_index++; if (btrfs_leaf_get_item(leaf, use_index, &ih) != 0) break; }
+                else { if (btrfs_path_next_leaf(btrfs_fs.root_lba, &path) != 0) break; leaf = &path.nodes[0]; if (btrfs_leaf_get_item(leaf, 0, &ih) != 0) break; }
+                continue;
+            }
+            uint32_t avail = (uint32_t)(inline_len - within);
+            uint32_t to_copy = (avail < remaining) ? avail : remaining;
+            memcpy(out, payload + header_size + within, to_copy);
+            out += to_copy; remaining -= to_copy; pos += to_copy; open_files[fd].position = pos;
+            continue;
+        } else {
+            /* Regular extent payload */
+            btrfs_file_extent_t* fe = (btrfs_file_extent_t*)(payload + header_size);
+            uint64_t ext_logical = fe->offset;
+            uint64_t ext_len = fe->num_bytes;
+
+            if (pos < ext_logical) {
+                /* Hole before this extent */
+                uint64_t hole = ext_logical - pos;
+                uint32_t fill = (uint32_t)((hole < remaining) ? hole : remaining);
+                memset(out, 0, fill);
+                out += fill; remaining -= fill; pos += fill; open_files[fd].position = pos;
+                continue;
+            }
+
+            uint64_t within = pos - ext_logical;
+            if (within >= ext_len) {
+                /* Move to next extent */
+                if (use_index + 1 < n) { use_index++; if (btrfs_leaf_get_item(leaf, use_index, &ih) != 0) break; }
+                else { if (btrfs_path_next_leaf(btrfs_fs.root_lba, &path) != 0) break; leaf = &path.nodes[0]; if (btrfs_leaf_get_item(leaf, 0, &ih) != 0) break; }
+                continue;
+            }
+
+            uint32_t avail = (uint32_t)((ext_len - within) < (file_size - pos) ? (ext_len - within) : (file_size - pos));
+            uint32_t to_copy = (avail < remaining) ? avail : remaining;
+            if (to_copy == 0) break;
+
+            uint64_t phys = fe->disk_bytenr + within; /* physical bytenr */
+            uint32_t lba = (uint32_t)(phys / 512ULL);
+            uint32_t lba_off = (uint32_t)(phys % 512ULL);
+            uint32_t last = (uint32_t)((phys + to_copy + 511ULL) / 512ULL);
+            uint16_t count = (uint16_t)(last - lba);
+            uint32_t bytes = (uint32_t)count * 512U;
+            uint8_t* bounce = (uint8_t*)malloc(bytes);
+            if (!bounce) break;
+            if (block_read(btrfs_fs.device, lba, count, bounce) != count) {
+                free(bounce);
+                break;
+            }
+            memcpy(out, bounce + lba_off, to_copy);
+            free(bounce);
+            out += to_copy; remaining -= to_copy; pos += to_copy; open_files[fd].position = pos;
+            continue;
+        }
     }
+
+    return (int)(size - remaining);
+}
+
+int btrfs_seek(int fd, uint64_t offset) {
+    if (fd < 0 || fd >= BTRFS_MAX_OPEN_FILES) return -1;
+    if (!open_files[fd].in_use) return -1;
+    open_files[fd].position = offset;
+    return 0;
 }
 
 int btrfs_stat(const char* path, btrfs_inode_item_t* stat) {

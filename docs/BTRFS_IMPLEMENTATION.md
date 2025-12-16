@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the initial Btrfs-inspired filesystem implementation for NovaT OS. We're implementing a simplified version of Btrfs that focuses on core functionality: block device abstraction, virtual filesystem layer, and basic Btrfs metadata structures.
+This document describes the Btrfs-inspired filesystem implementation for NovaT OS. We implement a simplified, read-only subset of Btrfs focused on: block device abstraction, VFS integration, core metadata structures, path resolution, inode/file reading (inline and regular extents), directory listing, and a minimal API suitable for boot and user-mode program loading.
 
 ---
 
@@ -93,12 +93,16 @@ block_read("ata0", 0, 1, buffer);        // Read sector 0
 ```c
 typedef struct {
     int (*mount)(const char* device);
+   int (*unmount)(void);
     int (*open)(const char* path);
     int (*close)(int fd);
     int (*read)(int fd, void* buffer, uint32_t size);
     int (*write)(int fd, const void* buffer, uint32_t size);
     int (*stat)(const char* path, vfs_stat_t* stat);
     int (*readdir)(const char* path);
+   int (*mkdir)(const char* path, uint32_t mode);
+   int (*rmdir)(const char* path);
+   int (*unlink)(const char* path);
 } vfs_ops_t;
 ```
 
@@ -176,13 +180,15 @@ typedef struct {
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| Superblock parsing | ✅ Basic | Validates signature, reads metadata |
-| Inode reading | 🟡 Stub | Framework present, tree nav TBD |
-| File operations | 🟡 Stub | Open/read/stat functions defined |
-| B-tree navigation | ⏳ TODO | Need tree walk implementation |
-| Extent allocation | ⏳ TODO | Find/allocate free extents |
-| Directory listing | ⏳ TODO | Iterate dir items from tree |
-| Writing | ⏳ TODO | Implement COW and allocation |
+| Superblock parsing | ✅ Implemented | Validates signature, reads metadata, caches root bytenr |
+| B-tree navigation | ✅ Implemented (basic) | `btrfs_tree_search`, `*_ge`, leaf item access helpers |
+| Inode reading | ✅ Implemented | Reads `BTRFS_INODE_ITEM` via tree search |
+| Path resolution | ✅ Implemented | `btrfs_resolve_path()` with directory lookups |
+| File operations | ✅ Implemented | `btrfs_open/btrfs_read/btrfs_stat/btrfs_close_file/btrfs_seek` |
+| Data reading | ✅ Implemented (basic) | Inline extents and single regular extent at/near offset |
+| Directory listing | ✅ Implemented | Iterates `BTRFS_DIR_ITEM` entries in leaf |
+| Writing | 🚫 Not supported | Read-only subset (use VFS memfs under `/mem` for writes) |
+| Checksums/validation | 🟡 Minimal | Magic check only; no BLAKE2B verification yet |
 
 ---
 
@@ -231,9 +237,9 @@ Return file descriptor
    ↓
 User calls: vfs_read(fd, buffer, size)
    ↓
-btrfs_read() navigates extent tree
+btrfs_read() seeks nearest `EXTENT_DATA` (inline or regular)
    ↓
-Reads file data via block_read("ata0", ...)
+Reads file data via `block_read(device, ...)` using physical bytenr
    ↓
 Returns data to user
 ```
@@ -265,7 +271,7 @@ Disk Hardware (physical storage)
 Finding an inode in the Btrfs root tree:
 
 ```
-Root Node (max 50 keys)
+Root Node (example keys)
 ├─ Key(objectid=256, type=INODE_ITEM, offset=0) → Inode 256 leaf
 ├─ Key(objectid=257, type=INODE_ITEM, offset=0) → Inode 257 leaf
 ├─ Key(objectid=258, type=DIR_ITEM, offset=0)   → Directory items leaf
@@ -333,10 +339,16 @@ block_register("ata0", &ata_ops, 512);
 // Register Btrfs as filesystem
 vfs_ops_t btrfs_ops = {
     .mount = btrfs_mount,
+   .unmount = NULL,
     .open = btrfs_open,
+   .close = btrfs_close_file,
     .read = btrfs_read,
+   .write = NULL,            // read-only
     .stat = btrfs_stat,
-    .readdir = btrfs_readdir
+   .readdir = btrfs_readdir,
+   .mkdir = NULL,
+   .rmdir = NULL,
+   .unlink = NULL
 };
 vfs_register("btrfs", &btrfs_ops);
 
@@ -368,26 +380,24 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 
 ## Next Steps
 
-### Phase 1: B-Tree Navigation (IMMEDIATE)
-1. Implement tree traversal algorithm
-2. Search function for keys in B-tree
-3. Load internal and leaf nodes
+### Phase 1: Robust Data Reading (IMMEDIATE)
+1. Support reads spanning multiple regular extents
+2. Honor holes/sparse regions by returning zeros
+3. Add simple read-ahead and bounce buffer reuse
 
-**Files:** `kernel/fs/btrfs_tree.c`
+**Files:** `kernel/fs/btrfs.c`
 
-### Phase 2: Inode and Directory Resolution
-1. Read inode items from root tree
-2. Traverse directory entries by path
-3. Resolve symlinks
+### Phase 2: Validation & Caching
+1. Verify superblock and node checksums (BLAKE2B stub)
+2. Cache frequently accessed leaves/nodes (LRU)
+3. Add basic error checking and bounds validation
 
-**Files:** `kernel/fs/btrfs_inode.c`
+**Files:** `kernel/fs/btrfs.c`, `kernel/fs/btrfs_tree.c`
 
-### Phase 3: Extent and Data Reading
-1. Read file extents from tree
-2. Follow extent pointers to data blocks
-3. Implement read() syscall
-
-**Files:** `kernel/fs/btrfs_extents.c`
+### Phase 3: API polish
+1. Add directory readdir pagination and filtering
+2. Add lightweight inode cache
+3. Provide file seek/size helpers to VFS
 
 ### Phase 4: Write Support (Complex - COW)
 1. Allocate new blocks

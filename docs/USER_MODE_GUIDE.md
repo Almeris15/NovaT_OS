@@ -384,3 +384,73 @@ When you boot NovaT OS with user mode enabled:
 ---
 
 **Status:** User mode and demand paging fully implemented and tested. Ready for system call integration and user program loading.
+
+---
+
+## ✅ Updates: User Programs via `exec`, `fork`, and File I/O
+
+### System Call Interface (Implemented)
+
+The kernel exposes the following syscalls (numbers in parentheses):
+
+- `exit(code)` (0)
+- `write(fd, buf, count)` (1)
+- `read(fd, buf, count)` (2)
+- `getpid()` (3)
+- `yield()` (4)
+- `open(path)` (5)
+- `close(fd)` (6)
+- `stat(path, vfs_stat_t*)` (7)
+- `unlink(path)` (8)
+- `exec(path)` (9)
+- `fork()` (10)
+
+User-space wrappers are provided in `kernel/libc.{h,c}`. Example:
+
+```c
+#include "libc.h"
+
+int main(void) {
+      write(1, "Hello from user!\n", 19);
+      exit(0);
+}
+```
+
+### ELF Loader + `exec`
+
+- `elf_load()` opens the ELF via Btrfs, reads program headers (`PT_LOAD` only), maps segments into the task's user page table using `vmm_map_page()`, copies file data to `p_vaddr`, and zero-fills BSS.
+- Segment write permission is honored: `W` flag → pages mapped with `PTE_WRITE`; code segments load as read-only.
+- `sys_exec(path)` prepares the current task for user mode (page table + stack), loads the ELF, sets the entry point, and switches CR3. The scheduler transitions into Ring 3 on the next tick.
+
+### `fork()` Semantics
+
+- `sys_fork()` clones the parent context and (if in user mode) duplicates the address space via `vmm_clone_page_table()`.
+- Return values: parent gets child PID; child returns 0 in `rax`.
+- Copy-on-Write is planned for a future phase.
+
+### File I/O Syscalls + MemFS Overlay
+
+- `open`, `close`, `read`, `write`, `stat`, `unlink` are backed by the VFS. Writes are currently supported via a volatile in-memory filesystem under `/mem/...`.
+- Shell commands for quick testing:
+   - `touch /mem/hello.txt` — create file
+   - `echo "Hi" > /mem/hello.txt` — overwrite
+   - `echo "!" >> /mem/hello.txt` — append
+   - `cat /mem/hello.txt` — read
+   - `rm /mem/hello.txt` — remove
+
+### Shell `exec`
+
+- `exec <path>` loads and schedules a user-mode program. Example:
+   - `exec /bin/hello` → after scheduling, the user program runs at `e_entry`.
+
+### Memory Protection & Validation
+
+- Syscalls validate user pointers and paths before use (`is_user_ptr()`), checking they lie below `KERNEL_BASE` and map to present pages.
+- Demand paging maps pages with `PTE_USER`; write access sets `PTE_WRITE`.
+- Planned: NX (no-execute) enforcement and per-range validation across all pages.
+
+### Building User Programs (Outline)
+
+- Compile with a freestanding `x86_64-elf-gcc` toolchain; link a static binary with a fixed entry address.
+- Copy the resulting ELF onto the disk image (Btrfs-readable path), then run from shell via `exec`.
+- A `user/` sample and script integration can be added when the cross toolchain is available.

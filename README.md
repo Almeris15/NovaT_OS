@@ -175,8 +175,12 @@ The kernel includes an interactive shell with commands:
 - `help` — List available commands
 - `clear` — Clear screen
 - `mem` — Display memory info
-- `ls <path>` — List directory
+- `ls <path>` — List directory (supports Btrfs and /mem)
 - `cat <path>` — Read file contents
+- `touch <path>` — Create empty file (use /mem/...)
+- `rm <path>` — Remove file (use /mem/...)
+- `echo [text] [> | >>] <path>` — Print or write text; only /mem paths are writable. Use `>` to overwrite, `>>` to append.
+ - `exec <path>` — Load and schedule a user-mode ELF64 program
 
 Example:
 ```
@@ -186,4 +190,10 @@ inode=6 ino=257  data.bin
 > cat /fs_hello.txt
 Hello from Btrfs!
 ```
+
+User programs:
+- Place an ELF64 binary on the disk image and run `exec /path/to/program`. The kernel maps PT_LOAD segments into user space and enters Ring 3 on schedule.
+
+Volatile writable overlay:
+- Files under `/mem/...` are stored in-memory and lost on reboot. Use `touch` and `echo` to create/write, and `rm` to remove.
 

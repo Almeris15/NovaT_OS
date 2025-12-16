@@ -30,6 +30,30 @@ int yield(void) {
     return 0;
 }
 
+int open(const char* path) {
+    return (int)_syscall1(SYS_OPEN, (uint64_t)path);
+}
+
+int close(int fd) {
+    return (int)_syscall1(SYS_CLOSE, (uint64_t)fd);
+}
+
+int stat(const char* path, vfs_stat_t* st) {
+    return (int)_syscall2(SYS_STAT, (uint64_t)path, (uint64_t)st);
+}
+
+int unlink(const char* path) {
+    return (int)_syscall1(SYS_UNLINK, (uint64_t)path);
+}
+
+int exec(const char* path) {
+    return (int)_syscall1(SYS_EXEC, (uint64_t)path);
+}
+
+int fork(void) {
+    return (int)_syscall0(SYS_FORK);
+}
+
 /* strlen - return length of string */
 size_t strlen(const char* s) {
     size_t n = 0;

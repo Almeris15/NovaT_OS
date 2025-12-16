@@ -1,92 +1,58 @@
 # Btrfs Filesystem - Quick Reference
 
-## What We've Implemented
+## Implementation Status
 
-### ✅ Core Architecture
-- **Block Device Layer** - Generic interface for storage devices
-- **ATA PIO Driver** - Low-level disk I/O (512-byte sectors)
-- **Virtual Filesystem** - Pluggable filesystem interface
-- **Btrfs Framework** - Btrfs metadata structures and stubs
+### ✅ Fully Implemented
+- **Block Device Layer** - Generic storage interface
+- **ATA PIO Driver** - Disk I/O (512-byte sectors, LBA28)
+- **Virtual Filesystem** - Mount points and filesystem abstraction
+- **Btrfs Read Operations** - Tree navigation, path resolution, multi-extent reads with holes
+- **Node Caching** - 8-entry LRU cache for tree nodes
+- **Structural Validation** - Bounds checking for leaf items
 
 ### 🟡 Partially Implemented
-- Superblock reading and validation
-- Inode structure definitions
-- File operation framework (open/read/stat)
+- **Checksum Verification** - Stub only (BLAKE2B not implemented)
+- **Directory Operations** - Basic listing (no pagination)
+- **VFS Integration** - Read-only with memfs overlay for writes
 
 ### ⏳ Not Yet Implemented
-- B-tree navigation algorithm
-- Inode lookup from path
-- File content reading from extents
-- Directory listing
 - Write operations (COW)
 - Snapshots and subvolumes
+- Compression support
+- Full checksum validation
 
 ---
 
-## Key Concepts
+## Architecture
 
-### Block Device Abstraction
-
-Acts as a middle layer between VFS and physical storage:
+### Storage Stack
 
 ```
-┌─────────────────────┐
-│   Application       │
-├─────────────────────┤
-│   VFS Layer         │
-├─────────────────────┤
-│ Filesystem (Btrfs)  │
-├─────────────────────┤
-│ Block Device Layer  │ ← Generic interface
-├─────────────────────┤
-│   ATA Driver        │ ← Can be replaced with SATA/USB/etc
-├─────────────────────┤
-│   Hardware Disk     │
-└─────────────────────┘
+Application → VFS → Btrfs → Block Layer → ATA Driver → Disk
 ```
 
-### Virtual Filesystem
-
-Allows multiple filesystem types to coexist:
+### Key Structures
 
 ```c
-User calls: vfs_open("/etc/hostname")
-  ↓
-VFS looks up mount point "/"
-  ↓
-Found: "/" mounted as "btrfs"
-  ↓
-Call: btrfs_open("/etc/hostname")
-  ↓
-Btrfs navigates trees to find file
-```
-
-### Btrfs B-tree Structure
-
-Optimized tree for fast lookups:
-
-```
+// B-tree key for all metadata
 Key = (ObjectID, Type, Offset)
-│
-├─ (1, INODE_ITEM, 0)      ← Root directory inode
-├─ (1, DIR_ITEM, 1)        ← "boot" entry
-├─ (1, DIR_ITEM, 2)        ← "etc" entry
-├─ (1, DIR_ITEM, 3)        ← "home" entry
-│
-├─ (2, INODE_ITEM, 0)      ← /boot inode
-├─ (2, EXTENT_DATA, 0)     ← File block 0
-├─ (2, EXTENT_DATA, 4096)  ← File block 1
-│
-├─ (3, INODE_ITEM, 0)      ← /etc inode
-├─ (3, DIR_ITEM, 1)        ← "hostname" entry
-│
-└─ (4, INODE_ITEM, 0)      ← /etc/hostname inode
-  └─ (4, EXTENT_DATA, 0)   ← File contents
+
+// Common item types:
+- INODE_ITEM (1)      // File/directory metadata
+- DIR_ITEM (84)       // Directory entries
+- EXTENT_DATA (108)   // File data location
+
+// Example tree layout:
+(256, INODE_ITEM, 0)      // Root directory inode
+(256, DIR_ITEM, ...)      // Directory entries
+(257, INODE_ITEM, 0)      // File inode
+(257, EXTENT_DATA, 0)     // File data at offset 0
+(257, EXTENT_DATA, 4096)  // File data at offset 4096
 ```
 
 ---
 
-## Directory Structure
+## File Locations
 
 ```
 kernel/
@@ -95,10 +61,12 @@ kernel/
 │   └── ata.c / ata.h              ATA PIO driver
 └── fs/
     ├── vfs.c / vfs.h              Virtual filesystem
-    └── btrfs.c / btrfs.h          Btrfs filesystem
+    ├── btrfs.c / btrfs.h          Btrfs driver
+    └── btrfs_tree.c / btrfs_tree.h  B-tree navigation
 
-BTRFS_IMPLEMENTATION.md             Architecture documentation
-BUILD_INTEGRATION.md                Build system instructions
+docs/
+├── PROJECT_STATUS.md              Complete project status
+└── BTRFS_IMPLEMENTATION.md        Detailed architecture
 ```
 
 ---
@@ -126,13 +94,13 @@ Btrfs: btrfs_read(fd, buffer, 1024)
 Current position in file: offset 0
 File descriptor points to inode 1234
   ↓
-Query: "What extents store file data starting at offset 0?"
+Query: "What extents store file data starting near current offset?"
   ↓
 B-tree search:
   1. Start at root node
   2. Search for key (1234, EXTENT_DATA, 0)
   3. Navigate down tree levels
-  4. Find extent item: "data stored at physical blocks X-Y"
+  4. Find `EXTENT_DATA` item: inline payload or regular extent with physical bytenr
 ```
 
 ### Step 4: Block Device Reads Data
@@ -156,7 +124,7 @@ sectors        devices     extents  calls   to ring3   data
 
 ## Btrfs Superblock Format
 
-Located at LBA 0 (first 4096 bytes):
+Located at LBA 0 (first 4096 bytes), simplified:
 
 | Offset | Size | Field | Purpose |
 |--------|------|-------|---------|
@@ -212,37 +180,34 @@ Located at LBA 0 (first 4096 bytes):
 
 | Type | Value | Represents |
 |------|-------|-----------|
-| FILE | 1 | Regular file |
-| DIR | 2 | Directory |
-| SYMLINK | 7 | Symbolic link |
-| BLOCK | 3 | Block device |
-| CHAR | 4 | Character device |
-| FIFO | 5 | FIFO/pipe |
-| SOCKET | 6 | Unix socket |
+| FILE | 0x8000 | Regular file |
+| DIR | 0x4000 | Directory |
+| SYMLINK | 0xA000 | Symbolic link |
+| BLOCK | 0x6000 | Block device |
+| CHAR | 0x2000 | Character device |
+| FIFO | 0x1000 | FIFO/pipe |
+| SOCKET | 0xC000 | Unix socket |
 
 ---
 
 ## Open Questions for Implementation
 
 ### B-Tree Traversal
-- Which is the most efficient search algorithm?
-- How to handle unbalanced trees?
-- Caching strategy for frequently accessed nodes?
+- Improve search to handle multi-leaf ranges and predecessor lookup robustly
+- Add LRU cache for leaves; consider prefetch for sequential readdir
 
 ### Extent Management
-- How to track free space?
-- Allocation strategy (first-fit, best-fit)?
-- Defragmentation approach?
+- Reading: handle inline vs regular extents and spanning reads
+- Writing: deferred; evaluate minimal writable FS vs extending Btrfs
 
 ### Consistency
-- Transaction support for COW?
-- Journal for crash recovery?
-- Checksum validation frequency?
+- Transaction support for COW (future)
+- Journal for crash recovery (future)
+- Add checksum validation for superblock and nodes (stub initially)
 
 ### Performance
-- Read-ahead for sequential access?
-- LRU cache for inodes/extents?
-- Lazy write-back of metadata?
+- Read-ahead for sequential access (planned)
+- LRU cache for inodes/extents (planned)
 
 ---
 

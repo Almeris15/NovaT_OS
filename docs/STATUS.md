@@ -1,3 +1,9 @@
+# NovaT OS - Status (Legacy)
+
+**Note:** This file is kept for historical reference. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current project status.
+
+---
+
 # NovaT OS - Phase 2 Complete ✅
 
 ## Summary of Implementation
@@ -167,27 +173,46 @@ When kernel compiles and boots in QEMU:
 
 ## Next Phase: Scheduler Integration
 
-To enable multitasking:
-
-1. **Context Switching** (3-4 hours)
-   - Save/restore CPU registers
-   - Switch stack pointers
-   - Update page tables if needed
-
-2. **Scheduler** (2-3 hours)
-   - Integrate task_next_ready() in timer handler
-   - Implement round-robin with time slices
-   - Handle ready queue
-
-3. **Synchronization** (4-5 hours)
-   - Mutexes for shared resources
-   - Semaphores for IPC
-   - Spinlocks for atomic access
-
-4. **System Calls** (6-8 hours)
+**System Calls** (6-8 hours)
    - User-space boundary
    - fork(), exec(), exit()
    - Memory protection
+
+### Progress Update
+
+- **Context Switching:** ✅ Completed — register save/restore, stack switching, and page table management integrated in `task.c` and timer-driven scheduling.
+- **Scheduler:** ✅ Completed — priority-based round-robin with time-slice preemption; `task_next_ready()` integrated with PIT handler; ready/sleep queues implemented.
+- **Synchronization:** ✅ Completed — blocking `mutex`, `semaphore`, and `spinlock` primitives with owner tracking and wait queues.
+- **System Calls:** ⏳ In progress — `exit`, `yield`, `read`, `write`, `getpid` implemented; pending `fork`, `exec`, and stricter user/kernel memory protection.
+
+### Next Phase: User Mode & Syscalls Expansion
+
+1. **`exec()` + ELF Segment Mapping**
+   - Map PT_LOAD segments into user page tables
+   - Set up user stack and entry transition
+
+2. **`fork()` + Process Table**
+   - Duplicate page tables (copy-on-write optional)
+   - Parent/child TCB linkage and PID management
+
+3. **Memory Protection**
+   - Enforce user/kernel address space split
+   - Validate syscall boundaries and page permissions
+
+4. **File I/O Syscalls (Phase 1)**
+   - `open`, `close`, `stat`, `unlink` via VFS
+   - Writable overlay under `/mem` (memfs) for early user-space tests
+
+5. **Filesystem Writes (Future Phase)**
+   - Consider simple writable FS or extend Btrfs for write support
+
+### Current Status (Delta)
+
+- `exec()` — Implemented; ELF64 loader maps PT_LOAD segments, sets entry, switches to user page table.
+- `fork()` — Implemented; clones context and address space; returns child PID to parent, 0 to child. COW planned.
+- Memory protection — In progress; syscall user-pointer validation added; segment write flags honored; NX planned.
+- File I/O syscalls — Implemented; backed by VFS with `/mem` overlay for writes.
+- Shell — `exec` command added for launching user programs.
 
 ## Compilation Hints
 
