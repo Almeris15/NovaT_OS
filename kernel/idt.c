@@ -38,6 +38,20 @@ static void idt_set_entry(int index, uint64_t offset, uint16_t selector, uint8_t
 /* Default interrupt handler (stub) */
 extern uint64_t isr_stub_table[256];
 
+/* IRQ handlers array - declared in idt.asm */
+extern uint64_t (*irq_handlers[16])(void*);
+
+/* Default IRQ handler (does nothing) */
+static uint64_t default_irq_handler(void* frame) {
+    (void)frame;
+    /* Send EOI to PIC */
+    __asm__ __volatile__(
+        "mov $0x20, %%al; mov $0x20, %%dx; out %%al, %%dx"
+        : : : "al", "dx"
+    );
+    return 0;
+}
+
 /* Initialize IDT with interrupt stub handlers */
 void idt_init(void) {
     memset(idt, 0, sizeof(idt));
@@ -124,20 +138,6 @@ void exception_handler(int num, uint64_t err_code) {
     for (;;) {
         __asm__ __volatile__("hlt");
     }
-}
-
-/* IRQ handlers array - declared in idt.asm */
-extern uint64_t (*irq_handlers[16])(void*);
-
-/* Default IRQ handler (does nothing) */
-static uint64_t default_irq_handler(void* frame) {
-    (void)frame;
-    /* Send EOI to PIC */
-    __asm__ __volatile__(
-        "mov $0x20, %%al; mov $0x20, %%dx; out %%al, %%dx"
-        : : : "al", "dx"
-    );
-    return 0;
 }
 
 /* Install an IRQ handler */

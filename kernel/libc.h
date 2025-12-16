@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Type definitions */
+typedef uint32_t pid_t;
+
 /* Syscall numbers (must match kernel/syscall.h) */
 #define SYS_EXIT    0
 #define SYS_WRITE   1
@@ -23,13 +26,15 @@
 #define STDERR_FILENO 2
 
 /* Syscall inline wrappers */
-static inline void _syscall0(uint64_t num) {
+static inline uint64_t _syscall0(uint64_t num) {
+    uint64_t ret;
     __asm__ __volatile__(
         "syscall"
-        :
+        : "=a"(ret)
         : "a"(num)
         : "rcx", "r11", "memory"
     );
+    return ret;
 }
 
 static inline uint64_t _syscall1(uint64_t num, uint64_t arg1) {

@@ -17,3 +17,6 @@ gdt_load:
     mov ss, ax
 
     ret
+
+; Mark stack as non-executable
+SECTION .note.GNU-stack noalloc noexec nowrite progbits

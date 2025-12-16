@@ -46,15 +46,15 @@ uint64_t keyboard_handler(void* frame_ptr) {
     /* Handle modifier keys */
     if (scancode == 0x2A || scancode == 0x36) {  /* Shift */
         shift_pressed = !released;
-        return;
+        return 0;
     }
     if (scancode == 0x1D) {  /* Ctrl */
         ctrl_pressed = !released;
-        return;
+        return 0;
     }
     if (scancode == 0x38) {  /* Alt */
         alt_pressed = !released;
-        return;
+        return 0;
     }
     
     if (!released && scancode < 128) {

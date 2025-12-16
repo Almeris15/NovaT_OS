@@ -1,6 +1,7 @@
 #include "sync.h"
 #include "task.h"
 #include "serial.h"
+#include <stddef.h>
 
 /* x86_64 pause hint */
 static inline void cpu_pause(void) {

@@ -4,6 +4,7 @@
 #include "string.h"
 #include "heap.h"
 #include "vmm.h"
+#include "paging.h"
 
 /* Minimal ELF loader: parse header, load PT_LOAD segments, set entry point */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out) {

@@ -17,15 +17,27 @@ A x86-64 OS featuring a bootloader, preemptive multitasking kernel, Btrfs filesy
 
 ## Prerequisites
 
+### Ubuntu/Debian Linux
+```bash
+# Install required tools
+sudo apt update
+sudo apt install nasm qemu-system-x86 genisoimage
+
+# Cross-compiler (already installed if in ~/gcc-15.2.0-nolibc/)
+# Path: /home/user/gcc-15.2.0-nolibc/x86_64-linux
+```
+
+### Other Linux/macOS
+- NASM assembler: `nasm`
+- QEMU: `qemu-system-x86_64`
+- x86_64 cross-compiler: `x86_64-elf-gcc` and `x86_64-elf-ld`
+- ISO creation (optional): `genisoimage` or `mkisofs`
+- Bash shell and GNU make
+
 ### Windows PowerShell
 - NASM assembler: <https://www.nasm.us/>
 - QEMU: <https://www.qemu.org/>
 - x86_64-elf-gcc and x86_64-elf-ld cross-compiler (or build via MSYS2)
-
-### Linux/macOS
-- NASM, QEMU, x86_64-elf-gcc/ld
-- Bash shell
-- Standard GNU build tools
 
 ## Project Structure
 
@@ -62,11 +74,40 @@ scripts/
 ├── build.sh          — Build on Linux/macOS
 ├── run.ps1           — Run in QEMU (Windows)
 ├── run.sh            — Run in QEMU (Linux/macOS)
+├── make-iso.sh       — Create bootable ISO image
+├── make-bootable.sh  — Create bootable USB image
 └── clean.ps1         — Remove build artifacts
-docs/                 — Detailed implementation docs
+Makefile              — Build system (recommended)
+docs/
+├── DEPLOYMENT.md     — Deployment guide for physical hardware
+└── ...               — Detailed implementation docs
 ```
 
 ## Quick Start
+
+### Using Makefile (Recommended)
+
+```bash
+cd ~/NovaT_OS
+
+# Build the OS
+make all
+
+# Run in QEMU (terminal display)
+make run
+
+# Run with serial output
+make run-serial
+
+# Create bootable ISO
+make iso
+
+# Create bootable USB image
+make bootable
+
+# Show all available targets
+make info
+```
 
 ### Windows PowerShell
 
@@ -76,7 +117,7 @@ cd C:\Users\YourUser\...\NovaT_OS
 .\scripts\run.ps1
 ```
 
-### Linux/macOS Bash
+### Linux/macOS Bash (Legacy scripts)
 
 ```bash
 cd ~/path/to/NovaT_OS

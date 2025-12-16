@@ -53,38 +53,3 @@ int exec(const char* path) {
 int fork(void) {
     return (int)_syscall0(SYS_FORK);
 }
-
-/* strlen - return length of string */
-size_t strlen(const char* s) {
-    size_t n = 0;
-    while (s[n]) {
-        n++;
-    }
-    return n;
-}
-
-/* strcpy - copy string */
-char* strcpy(char* dest, const char* src) {
-    char* d = dest;
-    while ((*d++ = *src++) != '\0');
-    return dest;
-}
-
-/* memcpy - copy memory */
-void* memcpy(void* dest, const void* src, size_t n) {
-    unsigned char* d = (unsigned char*)dest;
-    const unsigned char* s = (const unsigned char*)src;
-    for (size_t i = 0; i < n; i++) {
-        d[i] = s[i];
-    }
-    return dest;
-}
-
-/* memset - set memory */
-void* memset(void* s, int c, size_t n) {
-    unsigned char* p = (unsigned char*)s;
-    for (size_t i = 0; i < n; i++) {
-        p[i] = (unsigned char)c;
-    }
-    return s;
-}

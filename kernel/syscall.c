@@ -7,6 +7,8 @@
 #include "elf.h"
 #include "vmm.h"
 #include "heap.h"
+#include "string.h"
+
 static int is_user_ptr(const void* ptr, uint64_t len) {
     uint64_t start = (uint64_t)ptr;
     if (len == 0) return 1;

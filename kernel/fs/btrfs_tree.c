@@ -178,6 +178,7 @@ static int descend_leftmost(btrfs_path_t* path) {
 }
 
 int btrfs_path_next_leaf(uint64_t root_bytenr, btrfs_path_t* path) {
+    (void)root_bytenr;  /* Reserved for future use */
     if (!path) return -1;
     for (int lvl = 1; lvl < 8; lvl++) {
         if (!path->nodes[lvl].hdr) break;
@@ -207,6 +208,7 @@ static int descend_rightmost(btrfs_path_t* path) {
 }
 
 int btrfs_path_prev_leaf(uint64_t root_bytenr, btrfs_path_t* path) {
+    (void)root_bytenr;  /* Reserved for future use */
     if (!path) return -1;
     for (int lvl = 1; lvl < 8; lvl++) {
         if (!path->nodes[lvl].hdr) break;

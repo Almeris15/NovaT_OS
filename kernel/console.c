@@ -98,7 +98,7 @@ static void scroll_up(void) {
 }
 
 /* Put a character at current cursor position */
-static void console_putchar(char c) {
+void console_putchar(char c) {
     uint8_t color = vga_color(console.fg_color, console.bg_color);
     
     if (c == '\n') {

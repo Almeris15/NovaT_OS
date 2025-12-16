@@ -27,3 +27,6 @@ _start:
 .hang:
     hlt
     jmp .hang
+
+; Mark stack as non-executable
+SECTION .note.GNU-stack noalloc noexec nowrite progbits

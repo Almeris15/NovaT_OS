@@ -1,29 +1,204 @@
-SHELL := /usr/bin/env bash
-REPO_ROOT := $(CURDIR)
-SCRIPTS_DIR := $(REPO_ROOT)/scripts
-MAKEFLAGS += --no-builtin-rules
+# NovaT_OS Makefile
+# Cross-compiler toolchain configuration
+CROSS_COMPILE := /home/user/gcc-15.2.0-nolibc/x86_64-linux
+CC := $(CROSS_COMPILE)/bin/x86_64-linux-gcc
+LD := $(CROSS_COMPILE)/bin/x86_64-linux-ld
+OBJCOPY := $(CROSS_COMPILE)/bin/x86_64-linux-objcopy
+AS := /usr/bin/nasm
 
-.PHONY: all build run clean toolchain
+# Directories
+BUILD_DIR := build
+KERNEL_DIR := kernel
+BOOT_DIR := bootloader
+DRIVERS_DIR := $(KERNEL_DIR)/drivers
+FS_DIR := $(KERNEL_DIR)/fs
 
-all: build
+# Output files
+BOOT_BIN := $(BUILD_DIR)/boot.bin
+KERNEL_ELF := $(BUILD_DIR)/kernel.elf
+KERNEL_BIN := $(BUILD_DIR)/kernel.bin
+OS_IMG := $(BUILD_DIR)/os.img
 
-build:
-	@"$(SCRIPTS_DIR)/build.sh"
+# Compiler flags
+CFLAGS := -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib \
+          -mno-red-zone -mcmodel=kernel -I$(KERNEL_DIR) \
+          -Wall -Wextra -O2 -fno-stack-protector
 
-run: build
-	@"$(SCRIPTS_DIR)/run.sh"
+LDFLAGS := -n -T $(KERNEL_DIR)/linker.ld -nostdlib
 
+# Assembly files (NASM)
+ASM_SOURCES := kernel_entry.asm gdt.asm idt.asm syscall.asm
+ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(ASM_SOURCES))
+
+# C source files
+C_SOURCES := kernel.c console.c paging.c timer.c heap.c keyboard.c task.c \
+             ipc.c sync.c serial.c panic.c syscall.c vmm.c usermode.c \
+             string.c gdt.c idt.c block.c elf.c libc.c shell.c \
+             drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c
+
+C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
+
+# All object files
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
+
+# QEMU configuration
+QEMU := qemu-system-x86_64
+QEMU_FLAGS := -cpu qemu64 -drive format=raw,file=$(OS_IMG) -m 128M
+QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
+
+# Default target
+.PHONY: all
+all: $(OS_IMG)
+
+# Create build directory
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
+# Assemble bootloader
+$(BOOT_BIN): $(BOOT_DIR)/boot.asm | $(BUILD_DIR)
+	@echo "[AS] Assembling bootloader: $<"
+	@$(AS) -f bin $< -o $@
+	@echo "[AS] ✓ Bootloader assembled successfully"
+
+# Create disk image
+$(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN)
+	@echo "[IMG] Creating disk image: $@"
+	@dd if=/dev/zero of=$@ bs=512 count=2880 status=none
+	@dd if=$(BOOT_BIN) of=$@ conv=notrunc status=none
+	@dd if=$(KERNEL_BIN) of=$@ bs=512 seek=1 conv=notrunc status=none
+	@echo "[IMG] ✓ OS image created successfully"
+	@echo "======================================"
+	@echo "✓ BUILD SUCCESSFUL - NovaT_OS is ready!"
+	@echo "======================================"
+	@echo "Run 'make run' to launch in QEMU"
+
+# Convert kernel ELF to binary
+$(KERNEL_BIN): $(KERNEL_ELF)
+	@echo "[OBJCOPY] Converting kernel to binary: $@"
+	@$(OBJCOPY) -O binary $< $@
+	@echo "[OBJCOPY] ✓ Kernel binary created successfully"
+
+# Link kernel
+$(KERNEL_ELF): $(ALL_OBJECTS)
+	@echo "[LD] Linking kernel: $@"
+	@$(LD) $(LDFLAGS) -o $@ $^
+	@echo "[LD] ✓ Kernel linked successfully"
+
+# Compile assembly files (kernel)
+$(BUILD_DIR)/%_asm.o: $(KERNEL_DIR)/%.asm | $(BUILD_DIR)
+	@echo "[AS] Assembling: $<"
+	@$(AS) -f elf64 $< -o $@
+
+# Compile C files
+$(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+	@echo "[CC] ✓ Compiled successfully"
+
+$(BUILD_DIR)/%.o: $(DRIVERS_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(FS_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+# Run in QEMU
+.PHONY: run
+run: $(OS_IMG)
+	@echo "[QEMU] Launching NovaT_OS..."
+	@echo "[QEMU] Using curses display (terminal-based)"
+	@echo "[QEMU] Press Esc+2 for monitor, Esc+1 for console, Esc+3 to quit"
+	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -display curses
+
+# Run in QEMU with serial output
+.PHONY: run-serial
+run-serial: $(OS_IMG)
+	@echo "[QEMU] Launching NovaT_OS with serial output..."
+	@echo "[QEMU] Press Ctrl+A then X to exit"
+	@echo "[QEMU] Note: OS uses VGA text mode, serial output may be limited"
+	@echo "========================================"
+	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic
+
+# Run in QEMU with debugging
+.PHONY: debug
+debug: $(OS_IMG)
+	@echo "[QEMU] Launching NovaT_OS in debug mode..."
+	@echo "[QEMU] GDB can connect to localhost:1234"
+	@echo "[QEMU] Press Ctrl+A then X to exit"
+	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic -s -S
+
+# Clean build artifacts
+.PHONY: clean
 clean:
-ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -ExecutionPolicy Bypass -File "$(SCRIPTS_DIR)/clean.ps1"
-else
-	@if [ -x "$(SCRIPTS_DIR)/clean.sh" ]; then \
-	  "$(SCRIPTS_DIR)/clean.sh"; \
-	else \
-	  rm -rf "$(REPO_ROOT)/build"; \
-	fi
-endif
+	@echo "[CLEAN] Removing build directory..."
+	@rm -rf $(BUILD_DIR)
+	@echo "[CLEAN] Done"
 
-# Sets up the cross-compilation toolchain on Windows (uses provided helper script)
-toolchain:
-	@pwsh -NoProfile -ExecutionPolicy Bypass -File "$(SCRIPTS_DIR)/setup-toolchain.ps1"
+# Rebuild everything
+.PHONY: rebuild
+rebuild: clean all
+
+# Create bootable ISO
+.PHONY: iso
+iso: $(OS_IMG)
+	@bash scripts/make-iso.sh
+
+# Test ISO in QEMU
+.PHONY: test-iso
+test-iso: iso
+	@echo "[QEMU] Testing ISO image..."
+	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) -cdrom $(BUILD_DIR)/NovaT_OS.iso -m 128M -display curses
+
+# Create bootable USB/disk image
+.PHONY: bootable
+bootable: $(OS_IMG)
+	@bash scripts/make-bootable.sh
+
+# Show build information
+.PHONY: info
+info:
+	@echo "NovaT_OS Build Configuration"
+	@echo "============================"
+	@echo "Compiler:     $(CC)"
+	@echo "Linker:       $(LD)"
+	@echo "Assembler:    $(AS)"
+	@echo "QEMU:         $(QEMU)"
+	@echo "Build Dir:    $(BUILD_DIR)"
+	@echo "Output Image: $(OS_IMG)"
+	@echo ""
+	@echo "Targets:"
+	@echo "  make          - Build OS image"
+	@echo "  make run      - Build and run in QEMU"
+	@echo "  make run-serial - Run with serial output"
+	@echo "  make debug    - Run with GDB debugging (port 1234)"
+	@echo "  make iso      - Create bootable ISO image"
+	@echo "  make test-iso - Test ISO in QEMU"
+	@echo "  make bootable - Create bootable USB/disk image"
+	@echo "  make clean    - Remove build artifacts"
+	@echo "  make rebuild  - Clean and build"
+	@echo "  make info     - Show this information"
+
+# Check if toolchain exists
+.PHONY: check-toolchain
+check-toolchain:
+	@echo "Checking toolchain..."
+	@if [ ! -f "$(CC)" ]; then \
+		echo "ERROR: Compiler not found at $(CC)"; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(LD)" ]; then \
+		echo "ERROR: Linker not found at $(LD)"; \
+		exit 1; \
+	fi
+	@if ! command -v $(AS) >/dev/null 2>&1; then \
+		echo "ERROR: NASM not found. Install with: sudo apt install nasm"; \
+		exit 1; \
+	fi
+	@if ! command -v $(QEMU) >/dev/null 2>&1; then \
+		echo "WARNING: QEMU not found. Install with: sudo apt install qemu-system-x86"; \
+	fi
+	@echo "Toolchain check passed!"
+
+.PHONY: help
+help: info

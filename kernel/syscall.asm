@@ -48,4 +48,7 @@ SECTION .data
 user_rsp: dq 0
 kernel_rsp: dq 0x9FB00  ; Use kernel stack from bootloader
 
+; Mark stack as non-executable
+SECTION .note.GNU-stack noalloc noexec nowrite progbits
+
 SECTION .text

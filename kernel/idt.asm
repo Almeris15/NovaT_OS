@@ -61,12 +61,19 @@ ISR_NOERR 17
 ISR_NOERR 18
 ISR_NOERR 19
 
+; Exceptions 20-31 (reserved, no error code)
+%assign i 20
+%rep 12
+ISR_NOERR i
+%assign i i+1
+%endrep
+
 ; IRQ handlers (32-47, mapped from PIC IRQs 0-15)
-%assign i 0
+%assign i 32
 %rep 16
-irq_stub_%+i:
+isr_stub_%+i:
     push qword 0            ; no error code
-    push qword (32 + i)     ; interrupt number
+    push qword i            ; interrupt number
     jmp irq_common
 %assign i i+1
 %endrep
@@ -155,6 +162,8 @@ irq_common:
     ; Call IRQ handler with frame pointer in RDI
     lea rax, [rel irq_handlers]
     mov rax, [rax + rdi * 8]
+    test rax, rax           ; check if handler is set
+    jz .no_handler
     mov rdi, rsp            ; pass pointer to interrupt frame
     call rax                ; handler returns optional new RSP in RAX
 
@@ -163,6 +172,7 @@ irq_common:
     jz .no_switch
     mov rsp, rax
 .no_switch:
+.no_handler:
     
     ; Restore registers
     pop r15
@@ -198,10 +208,13 @@ isr_stub_table:
 %assign i i+1
 %endrep
 
-; IRQ handler array (initialized with stubs)
+; IRQ handler array (initialized to NULL)
 irq_handlers:
 %assign i 0
 %rep 16
-    dq irq_stub_%+i
+    dq 0
 %assign i i+1
 %endrep
+
+; Mark stack as non-executable
+SECTION .note.GNU-stack noalloc noexec nowrite progbits
