@@ -48,23 +48,39 @@ NovaT OS is a 64-bit operating system built from scratch, featuring preemptive m
   ```
 
 - **x86_64-elf-gcc** cross-compiler and **x86_64-elf-ld** linker
-  - Prebuilt: https://github.com/lordmilko/i686-elf-tools
-  - Or build with MSYS2 (see below)
 
-**Building Cross-Compiler (MSYS2):**
+**Automatic Setup (Recommended):**
+
+From the project root, run:
+```powershell
+.\scripts\setup-toolchain.ps1
+```
+
+This script will automatically:
+1. Verify MSYS2 is installed at `C:\msys64`
+2. Download binutils and GCC source
+3. Build and install to `/usr/local` in MSYS2
+4. Verify successful installation
+
+The script runs in MSYS2's build environment and takes 10-15 minutes.
+
+**Manual Setup (Alternative):**
+
+If you prefer to build manually, open MSYS2 UCRT64 and run:
 
 ```bash
-# In MSYS2 UCRT64 shell
-pacman -S wget tar gzip diffutils
+# Update core packages
+pacman -Syu
 
+# Create build directory
 cd /tmp
-mkdir -p binutils-gcc && cd binutils-gcc
+mkdir -p nocovim-build && cd nocovim-build
 
 # Build binutils
 wget https://ftp.gnu.org/gnu/binutils/binutils-2.41.tar.xz
 tar xf binutils-2.41.tar.xz
 cd binutils-2.41
-./configure --target=x86_64-elf --disable-nls --disable-werror --disable-sframe
+./configure --target=x86_64-elf --prefix=/usr/local --disable-nls --disable-werror --disable-sframe
 make -j$(nproc) && make install
 cd ..
 
@@ -72,11 +88,9 @@ cd ..
 wget https://ftp.gnu.org/gnu/gcc/gcc-13.2.0/gcc-13.2.0.tar.xz
 tar xf gcc-13.2.0.tar.xz
 cd gcc-13.2.0
-./configure --target=x86_64-elf --disable-nls --enable-languages=c --without-headers
+./configure --target=x86_64-elf --prefix=/usr/local --disable-nls --enable-languages=c --without-headers
 make -j$(nproc) all-gcc && make install-gcc
 ```
-
-Add `/usr/local/bin` to Windows PATH after building.
 
 ### Building
 
@@ -91,9 +105,26 @@ cd C:\Users\pierr\OneDrive\Documents\GitHub\NovaT_OS
 .\scripts\build.ps1
 ```
 
+**Build Process:**
+1. Adds MSYS64 bin to PATH: `C:\msys64\ucrt64\bin`
+2. Assembles bootloader with NASM
+3. Creates 1.44MB disk image
+4. Detects x86_64-elf-gcc and links (skips if not available)
+5. Compiles kernel modules
+6. Links kernel ELF
+7. Converts to flat binary
+8. Writes bootloader + kernel to disk
+
 **Expected output:**
 ```
 [build] Starting 64-bit build...
+[build] Added MSYS64 to PATH: C:\msys64\ucrt64\bin
+[build] Assembling bootloader (boot.asm -> boot.bin)
+[build] Creating 1.44MB floppy image (os.img)
+[build] Writing boot sector into os.img
+[build] Compiling kernel modules...
+[build] Linking kernel.elf...
+[build] Done. Image created at: build\os.img
 [build] Assembling bootloader...
 [build] Creating 1.44MB floppy image...
 [build] Compiling kernel modules...

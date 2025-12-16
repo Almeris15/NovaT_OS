@@ -6,6 +6,13 @@ Write-Host '[build] Starting 64-bit build...'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $repoRoot
 
+# Setup MSYS64 toolchain path
+$msysBin = "C:\msys64\ucrt64\bin"
+if (Test-Path $msysBin) {
+    $env:PATH = "$msysBin;$env:PATH"
+    Write-Host "[build] Added MSYS64 to PATH: $msysBin"
+}
+
 if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
     Write-Error 'NASM is not installed or not in PATH. Install from https://www.nasm.us/ and retry.'
 }
@@ -36,9 +43,17 @@ Write-Host '[build] Attempting 64-bit kernel build (requires x86_64-elf toolchai
 $haveGcc = Get-Command x86_64-elf-gcc -ErrorAction SilentlyContinue
 $haveLd  = Get-Command x86_64-elf-ld  -ErrorAction SilentlyContinue
 
-if ($haveGcc -and $haveLd) {
-    $kerDir = Join-Path $repoRoot 'kernel'
-    $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
+if (-not $haveGcc -or -not $haveLd) {
+    Write-Host "[build] x86_64-elf toolchain not found in PATH" -ForegroundColor Yellow
+    Write-Host "[build] Run: .\scripts\setup-toolchain.ps1" -ForegroundColor Yellow
+    Write-Host "[build] Then retry: .\scripts\build.ps1" -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "[build] Bootloader completed. Kernel build skipped." -ForegroundColor Cyan
+    exit 0
+}
+
+$kerDir = Join-Path $repoRoot 'kernel'
+$kerEntry = Join-Path $kerDir 'kernel_entry.asm'
     $kerC = Join-Path $kerDir 'kernel.c'
     $consoleC = Join-Path $kerDir 'console.c'
     $pagingC = Join-Path $kerDir 'paging.c'
@@ -205,11 +220,7 @@ if ($haveGcc -and $haveLd) {
     [Array]::Copy($kernel, 0, $img, 512, $kernel.Length)
     [IO.File]::WriteAllBytes($imgPath, $img)
 
-    Write-Host "[build] Kernel built: $kerElf"
-} else {
-    Write-Host '[build] Skipping kernel build (x86_64-elf-gcc/ld not found).'
-    Write-Host '[build] For Windows: download prebuilt x86_64-elf-gcc or build via MSYS2.'
-}
+Write-Host "[build] Kernel built: $kerElf" -ForegroundColor Green
 
-Write-Host "[build] Done. Image created at: $imgPath"
-Write-Host '[build] Next: run scripts/run.ps1 to boot in QEMU.'
+Write-Host "[build] Done. Image created at: $imgPath" -ForegroundColor Green
+Write-Host '[build] Next: run .\scripts\run.ps1 to boot in QEMU.' -ForegroundColor Cyan
