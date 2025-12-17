@@ -15,6 +15,10 @@
 #define SYS_UNLINK 8
 #define SYS_EXEC   9
 #define SYS_FORK   10
+#define SYS_WAIT   11
+#define SYS_KILL   12
+#define SYS_SIGNAL 13
+#define SYS_PIPE   14
 
 /* Initialize syscall mechanism */
 void syscall_init(void);
@@ -33,6 +37,11 @@ int sys_close(int fd);
 int sys_stat(const char* path, void* user_stat /* vfs_stat_t */);
 int sys_unlink(const char* path);
 int sys_exec(const char* path);
+int sys_exec_with_args(const char* path, int argc, const char** argv);
 int sys_fork(void);
+int sys_wait(int* status_out);
+int sys_kill(uint32_t pid, int signum);
+int sys_signal(int signum, void* handler);
+int sys_pipe(int* fds);
 
 #endif

@@ -23,4 +23,8 @@ uint64_t* paging_create_page_table(void);
 void paging_init_allocator(void);
 uint32_t paging_free_frames(void);
 
+/* CoW support */
+uint64_t paging_allocate_frame(void);  /* Allocate a physical frame, return physical address */
+void paging_free_frame_at(uint64_t paddr);  /* Free a specific physical frame */
+
 #endif

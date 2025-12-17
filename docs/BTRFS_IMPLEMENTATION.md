@@ -13,6 +13,7 @@ This document describes the Btrfs-inspired filesystem implementation for NovaT O
 **Purpose:** Abstract block device access to support multiple storage devices
 
 **Key Functions:**
+
 - `block_init()` - Initialize block device manager
 - `block_register()` - Register a block device (e.g., ATA)
 - `block_read()` - Read blocks from device
@@ -20,6 +21,7 @@ This document describes the Btrfs-inspired filesystem implementation for NovaT O
 - `block_get_size()` - Query device capacity
 
 **Structure:**
+
 ```c
 typedef struct {
     int (*read)(uint32_t lba, uint16_t count, void* buffer);
@@ -30,6 +32,7 @@ typedef struct {
 ```
 
 **Usage Example:**
+
 ```c
 block_ops_t ata_ops = {
     .read = ata_read_sectors,
@@ -45,19 +48,22 @@ block_read("ata0", 0, 1, buffer);        // Read sector 0
 **Purpose:** Low-level ATA PIO (Programmed I/O) driver for hard disks/SSDs
 
 **Supported Features:**
+
 - ATA command interface (read/write sectors)
 - LBA28 addressing (up to 128GB)
 - IDENTIFY command (detect disk parameters)
 - Timeout-based operation
 
 **Key Functions:**
+
 - `ata_init()` - Initialize controller, read disk info
 - `ata_read_sectors()` - Read sectors via PIO
 - `ata_write_sectors()` - Write sectors via PIO
 - `ata_get_sector_count()` - Query total sectors
 
 **I/O Ports:**
-```
+
+```bash
 0x1F0: Data register (read/write)
 0x1F2-0x1F3: Sector count & number
 0x1F4-0x1F5: Cylinder low & high
@@ -67,6 +73,7 @@ block_read("ata0", 0, 1, buffer);        // Read sector 0
 ```
 
 **PIO Read Process:**
+
 1. Set LBA, sector count, drive
 2. Issue READ SECTORS command (0x20)
 3. Wait for data ready (DRQ flag)
@@ -74,6 +81,7 @@ block_read("ata0", 0, 1, buffer);        // Read sector 0
 5. Repeat for all sectors
 
 **Limitations:**
+
 - PIO mode (not DMA) - slower but simpler
 - LBA28 only (128GB max)
 - No ATAPI support (CD-ROM, tape)
@@ -84,12 +92,14 @@ block_read("ata0", 0, 1, buffer);        // Read sector 0
 **Purpose:** Abstract filesystem interface to support multiple FS types
 
 **Key Components:**
+
 - Filesystem registration system
 - Path-based file operations
 - Stat/metadata queries
 - Directory operations
 
 **Operations Structure:**
+
 ```c
 typedef struct {
     int (*mount)(const char* device);
@@ -107,6 +117,7 @@ typedef struct {
 ```
 
 **API Functions:**
+
 - `vfs_init()` - Initialize VFS layer
 - `vfs_register()` - Register filesystem driver
 - `vfs_mount()` - Mount filesystem on path
@@ -119,6 +130,7 @@ typedef struct {
 **Purpose:** Implement core Btrfs structures and operations
 
 **Btrfs Architecture:**
+
 - **Copy-on-Write (COW):** All data writes create new blocks
 - **B-trees:** Metadata organized in efficient tree structures
 - **Subvolumes:** Snapshots and independent volumes
@@ -128,6 +140,7 @@ typedef struct {
 **Key Structures:**
 
 **Superblock** (at LBA 0):
+
 ```c
 typedef struct {
     uint8_t checksum[32];         // BLAKE2B hash
@@ -143,6 +156,7 @@ typedef struct {
 ```
 
 **Inode Item:**
+
 ```c
 typedef struct {
     uint64_t generation;          // Transaction ID (created)
@@ -158,6 +172,7 @@ typedef struct {
 ```
 
 **Directory Item:**
+
 ```c
 typedef struct {
     uint64_t location;            // Key to referenced item
@@ -168,6 +183,7 @@ typedef struct {
 ```
 
 **B-tree Key:**
+
 ```c
 typedef struct {
     uint64_t objectid;            // Object ID (inode #)
@@ -196,7 +212,7 @@ typedef struct {
 
 ### Boot Sequence
 
-```
+```bash
 1. Kernel starts
    ↓
 2. block_init() - Initialize block device manager
@@ -222,7 +238,7 @@ typedef struct {
 
 ### File Read Operation
 
-```
+```bash
 User calls: vfs_open("/etc/config")
    ↓
 VFS looks up "btrfs" filesystem
@@ -246,7 +262,7 @@ Returns data to user
 
 ### Data Flow
 
-```
+```bash
 Application (Ring 3)
    ↓
 System Call (syscall)
@@ -270,7 +286,7 @@ Disk Hardware (physical storage)
 
 Finding an inode in the Btrfs root tree:
 
-```
+```bash
 Root Node (example keys)
 ├─ Key(objectid=256, type=INODE_ITEM, offset=0) → Inode 256 leaf
 ├─ Key(objectid=257, type=INODE_ITEM, offset=0) → Inode 257 leaf
@@ -289,12 +305,14 @@ To find inode 258:
 ### Sorted Key Order
 
 Keys are sorted by:
+
 1. **objectid** (primary) - Different objects (inodes, dir entries)
 2. **type** (secondary) - Item type (INODE_ITEM, DIR_ITEM, etc.)
 3. **offset** (tertiary) - For multi-item types (extents, dir entries)
 
 Example order:
-```
+
+```bash
 (256, INODE_ITEM, 0)
 (256, INODE_REF, 0)
 (257, INODE_ITEM, 0)
@@ -381,6 +399,7 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 ## Next Steps
 
 ### Phase 1: Robust Data Reading (IMMEDIATE)
+
 1. Support reads spanning multiple regular extents
 2. Honor holes/sparse regions by returning zeros
 3. Add simple read-ahead and bounce buffer reuse
@@ -388,6 +407,7 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 **Files:** `kernel/fs/btrfs.c`
 
 ### Phase 2: Validation & Caching
+
 1. Verify superblock and node checksums (BLAKE2B stub)
 2. Cache frequently accessed leaves/nodes (LRU)
 3. Add basic error checking and bounds validation
@@ -395,16 +415,19 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 **Files:** `kernel/fs/btrfs.c`, `kernel/fs/btrfs_tree.c`
 
 ### Phase 3: API polish
+
 1. Add directory readdir pagination and filtering
 2. Add lightweight inode cache
 3. Provide file seek/size helpers to VFS
 
 ### Phase 4: Write Support (Complex - COW)
+
 1. Allocate new blocks
 2. Write new data
 3. Update metadata trees with COW
 
 ### Phase 5: Advanced Features
+
 - Snapshot support
 - Subvolume management
 - Compression
@@ -415,11 +438,13 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 ## Performance Considerations
 
 ### ATA PIO Limitations
+
 - ~500 KB/s throughput (PIO mode)
 - Blocking I/O (CPU busy)
 - No interrupt support
 
 ### Optimization Opportunities
+
 1. **DMA:** Replace PIO with Direct Memory Access (faster)
 2. **IRQ-driven:** Use interrupts instead of polling
 3. **Caching:** Cache frequently accessed blocks/inodes
@@ -427,6 +452,7 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 5. **Async I/O:** Non-blocking operations
 
 ### B-Tree Efficiency
+
 - Typical fan-out: 50-100 children per node
 - Tree depth for 1TB filesystem: ~3-4 levels
 - Search time: O(log N) = typically 2-3 disk reads
@@ -436,8 +462,10 @@ x86_64-elf-ld -n -T $ldScript -o $kerElf ... $blockObj $ataObj $vfsObj $btrfsObj
 ## Debugging
 
 ### Serial Output
+
 All subsystems log to COM1:
-```
+
+```bash
 [block] Registered block device: ata0
 [ata] Disk: 1000000 sectors (488 MB)
 [vfs] Registered filesystem: btrfs
@@ -446,7 +474,8 @@ All subsystems log to COM1:
 ```
 
 ### File Read Example
-```
+
+```bash
 // From user task
 syscall(SYS_OPEN, "/etc/hostname")
 → [vfs] Opening: /etc/hostname

@@ -1,6 +1,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "console.h"
+#include "framebuffer.h"
+#include "debug.h"
 #include "paging.h"
 #include "timer.h"
 #include "heap.h"
@@ -14,6 +16,9 @@
 #include "drivers/ata.h"
 #include "fs/btrfs.h"
 #include "shell.h"
+#include "signal.h"
+#include "fs/devfs.h"
+#include "cow.h"
 
 // Hybrid kernel scaffold: thin microkernel-like core with in-kernel services.
 // 64-bit long mode: GDT + IDT + Paging (done in bootloader)
@@ -58,12 +63,40 @@ static void debug_task(void) {
 }
 
 void kmain(void) {
+    /* Initialize framebuffer - VESA info passed from bootloader at 0x7E00 */
+    framebuffer_info_t fb_info;
+    fb_info.base = (uint32_t*)0xFD000000;  /* Linear framebuffer address from VESA */
+    fb_info.width = 1024;
+    fb_info.height = 768;
+    fb_info.pitch = 1024 * 4;
+    fb_info.bpp = 32;
+    framebuffer_init(&fb_info);
+    
     console_init();
+    debug_init();
+    LOG_INFO("NovaT OS booting...");
+    
     serial_init();
     paging_init_allocator();
+    LOG_DEBUG("Paging allocator initialized");
+    
     heap_init();
+    LOG_DEBUG("Heap allocator initialized");
+    
     vmm_init();
+    LOG_DEBUG("Virtual memory manager initialized");
+    
+    /* Initialize Copy-on-Write subsystem */
+    cow_init();
+    LOG_DEBUG("Copy-on-Write subsystem initialized");
+    
     keyboard_init();
+    LOG_DEBUG("Keyboard initialized");
+    
+    /* Initialize device filesystem */
+    devfs_init();
+    LOG_DEBUG("Device filesystem initialized");
+    
         /* Initialize storage + filesystem (best-effort) */
         console_set_color(VGA_YELLOW, VGA_BLACK);
         console_write("\nInitializing Storage + Filesystem...\n");
@@ -114,6 +147,9 @@ void kmain(void) {
     
     /* Initialize syscall interface */
     syscall_init();
+    
+    /* Initialize signal subsystem */
+    signal_init();
     
     /* Memory info */
     console_set_color(VGA_LIGHTBLUE, VGA_BLACK);

@@ -8,6 +8,9 @@
 #include "vmm.h"
 #include "heap.h"
 #include "string.h"
+#include "signal.h"
+#include "pipe.h"
+#include "cow.h"
 
 static int is_user_ptr(const void* ptr, uint64_t len) {
     uint64_t start = (uint64_t)ptr;
@@ -115,6 +118,19 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
 
         case SYS_FORK:
             return sys_fork();
+        case SYS_WAIT:
+            if (!is_user_ptr((const void*)arg1, sizeof(int))) return -1;
+            return sys_wait((int*)arg1);
+        
+        case SYS_KILL:
+            return sys_kill((uint32_t)arg1, (int)arg2);
+        
+        case SYS_SIGNAL:
+            return sys_signal((int)arg1, (void*)arg2);
+        
+        case SYS_PIPE:
+            if (!is_user_ptr((const void*)arg1, sizeof(int)*2)) return -1;
+            return sys_pipe((int*)arg1);
         
         default:
             serial_printf("[syscall] Unknown syscall: %d\n", (int)syscall_num);
@@ -126,7 +142,12 @@ void sys_exit(int code) {
     task_t* current = task_current();
     if (current) {
         serial_printf("[syscall] Task %d exiting with code %d\n", current->pid, code);
+        current->exit_code = code;
         task_set_state(current, TASK_EXITING);
+        /* Wake parent if waiting */
+        if (current->parent) {
+            task_unblock(current->parent);
+        }
         /* Trigger scheduler to switch to another task */
         sys_yield();
     }
@@ -196,6 +217,19 @@ int sys_exec(const char* path) {
     return 0;
 }
 
+int sys_exec_with_args(const char* path, int argc, const char** argv) {
+    task_t* t = task_current();
+    if (!t) return -1;
+    /* Prepare user mode */
+    task_set_usermode(t);
+    if (t->ring != 3 || !t->page_table) return -1;
+    uint64_t entry = 0;
+    if (elf_load_with_args(path, t, &entry, argc, argv) != 0) return -1;
+    /* Switch to user page table; next schedule jump will use entry */
+    vmm_switch_page_table((page_table_t*)t->page_table);
+    return 0;
+}
+
 int sys_fork(void) {
     task_t* parent = task_current();
     if (!parent) return -1;
@@ -203,7 +237,13 @@ int sys_fork(void) {
     if (!child) return -1;
     /* Clone address space if user mode */
     if (parent->ring == 3 && parent->page_table) {
+        /* For CoW fork: initially share parent's pages, mark as CoW */
         child->page_table = vmm_clone_page_table((page_table_t*)parent->page_table);
+        
+        /* Mark pages in cloned table as CoW to enable on-demand copying */
+        extern void cow_mark_shared_pages(page_table_t* pt);
+        cow_mark_shared_pages((page_table_t*)child->page_table);
+        
         child->ring = 3;
     } else {
         child->page_table = NULL; child->ring = 0;
@@ -212,6 +252,59 @@ int sys_fork(void) {
     child->context = parent->context;
     child->context.rax = 0;
     child->state = TASK_READY;
+    /* Link parent/child */
+    child->parent = parent;
+    child->sibling_next = parent->first_child;
+    parent->first_child = child;
     /* Return child's PID to parent */
     return (int)child->pid;
+}
+
+int sys_wait(int* status_out) {
+    task_t* parent = task_current();
+    if (!parent) return -1;
+    /* Scan children for an exited one */
+    task_t* prev = NULL;
+    task_t* curr = parent->first_child;
+    while (curr) {
+        if (curr->state == TASK_EXITING) {
+            int pid = (int)curr->pid;
+            int status = curr->exit_code;
+            /* Unlink child from list */
+            if (prev) prev->sibling_next = curr->sibling_next;
+            else parent->first_child = curr->sibling_next;
+            /* Free task */
+            task_delete(curr->pid);
+            /* Copy status to user */
+            if (status_out && is_user_ptr(status_out, sizeof(int))) {
+                *status_out = status;
+            }
+            return pid;
+        }
+        prev = curr;
+        curr = curr->sibling_next;
+    }
+    /* No exited child found: block parent until a child exits */
+    task_block_current((void*)parent);
+    return 0;
+}
+int sys_kill(uint32_t pid, int signum) {
+    if (signum < 1 || signum >= 32) return -1;
+    return signal_send(pid, signum);
+}
+
+int sys_signal(int signum, void* handler) {
+    if (signum < 1 || signum >= 32) return -1;
+    /* handler can be NULL (use default), SIG_IGN (1), or function pointer */
+    return signal_register(signum, (void (*)(int))handler);
+}
+
+int sys_pipe(int* fds) {
+    if (!fds) return -1;
+    int write_fd;
+    int read_fd = pipe_create(&write_fd);
+    if (read_fd < 0) return -1;
+    fds[0] = read_fd;
+    fds[1] = write_fd;
+    return 0;
 }

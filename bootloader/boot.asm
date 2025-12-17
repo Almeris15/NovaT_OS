@@ -28,6 +28,9 @@ start:
     ; Enable A20 line
     call enable_a20
 
+    ; Query and set VESA graphics mode
+    call setup_vesa_mode
+
     ; Load GDT
     lgdt [gdt_descriptor]
 
@@ -43,6 +46,46 @@ enable_a20:
     in al, 0x92
     or al, 2
     out 0x92, al
+    ret
+
+setup_vesa_mode:
+    ; Get VESA VBE info
+    mov ax, 0x4F00
+    mov di, vbe_info_block
+    int 0x10
+    cmp ax, 0x004F
+    jne .no_vesa
+    
+    ; Try to set mode 0x118 (1024x768x32)
+    ; or 0x115 (800x600x32)
+    mov ax, 0x4F02
+    mov bx, 0x4118         ; Mode 0x118 with LFB bit (0x4000)
+    int 0x10
+    cmp ax, 0x004F
+    je .mode_set
+    
+    ; Try 800x600x32 as fallback
+    mov ax, 0x4F02
+    mov bx, 0x4115         ; Mode 0x115 with LFB bit
+    int 0x10
+    cmp ax, 0x004F
+    je .mode_set
+    
+    ; Try 640x480x32 as fallback
+    mov ax, 0x4F02
+    mov bx, 0x4112         ; Mode 0x112 with LFB bit
+    int 0x10
+    
+.mode_set:
+    ; Get mode info for the set mode
+    mov ax, 0x4F01
+    mov cx, 0x0118         ; Query mode 0x118
+    mov di, vbe_mode_info
+    int 0x10
+    ret
+    
+.no_vesa:
+    ; Fall back to text mode if VESA not available
     ret
 
 print_string:
@@ -202,6 +245,15 @@ CODE_SEG    equ gdt_code_32 - gdt_start
 DATA_SEG    equ gdt_data_32 - gdt_start
 CODE64_SEG  equ gdt_code_64 - gdt_start
 DATA64_SEG  equ gdt_data_64 - gdt_start
+
+; VESA VBE structures
+align 16
+vbe_info_block:
+    times 512 db 0
+
+align 16
+vbe_mode_info:
+    times 256 db 0
 
 times 510-($-$$) db 0
 dw 0xAA55

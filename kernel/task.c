@@ -68,6 +68,12 @@ task_t* task_create(const char* name) {
     task->wake_tick = 0;
     task->wait_obj = NULL;
     task->wait_next = NULL;
+    task->parent = NULL;
+    task->first_child = NULL;
+    task->sibling_next = NULL;
+    task->exit_code = 0;
+    task->user_stack_top = 0;
+    task->user_stack_base = 0;
     
     /* Set name */
     if (name) {
@@ -134,6 +140,16 @@ void task_set_entry(task_t* task, void (*entry)(void)) {
     }
 }
 
+void task_set_args(task_t* task, int argc, uint64_t argv_ptr) {
+    if (task) {
+        /* Set x86-64 System V ABI calling convention:
+           rdi = argc (first argument)
+           rsi = argv_ptr (second argument) */
+        task->context.rdi = (uint64_t)argc;
+        task->context.rsi = argv_ptr;
+    }
+}
+
 void task_set_usermode(task_t* task) {
     if (!task) return;
     
@@ -155,6 +171,8 @@ void task_set_usermode(task_t* task) {
     
     /* Update task to user mode */
     task->ring = 3;
+    task->user_stack_top = user_stack_top;
+    task->user_stack_base = user_stack_top - USER_STACK_SIZE; /* lowest address */
     task->context.rsp = user_stack_top - 16;  /* Leave some red zone */
     task->context.rbp = user_stack_top - 16;
     

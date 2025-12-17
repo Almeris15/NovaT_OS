@@ -10,10 +10,13 @@
 #include "paging.h"
 
 #define SHELL_BUF 256
+#define MAX_PATH 256
+
+static char current_dir[MAX_PATH] = "/";  /* Track current working directory */
 
 static void shell_prompt(void) {
     console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
-    console_write("nova> ");
+    console_printf("nova:%s> ", current_dir);
     console_set_color(VGA_LIGHTGRAY, VGA_BLACK);
 }
 
@@ -58,12 +61,21 @@ static void cmd_help(void) {
     console_write("  help            - Show this help\n");
     console_write("  clear           - Clear screen\n");
     console_write("  mem             - Show free frames\n");
+    console_write("  ps              - List all tasks\n");
     console_write("  ls [path]       - List directory\n");
+    console_write("  cd <path>       - Change directory (cd / or cd /mem or cd ..)\n");
+    console_write("  pwd             - Print working directory\n");
+    console_write("  mkdir <path>    - Create directory (use /mem/...)\n");
     console_write("  cat <path>      - Print file contents\n");
     console_write("  touch <path>    - Create empty file (use /mem/...)\n");
     console_write("  rm <path>       - Remove file (use /mem/...)\n");
     console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
     console_write("  exec <path>     - Execute ELF64 user program\n");
+    console_write("  kill <pid> [sig] - Send signal to process (default SIGTERM)\n");
+    console_write("  testpipe        - Test pipe functionality\n");
+    console_write("  testdev         - Test /dev/ device files\n");
+    console_write("  top             - Show running tasks and memory\n");
+    console_write("  date            - Show system uptime\n");
 }
 
 static void cmd_clear(void) {
@@ -73,6 +85,11 @@ static void cmd_clear(void) {
 static void cmd_mem(void) {
     uint32_t free = paging_free_frames();
     console_printf("Free frames: %d\n", free);
+}
+
+static void cmd_ps(void) {
+    extern void task_list_all(void);
+    task_list_all();
 }
 
 static void cmd_ls(const char* path) {
@@ -173,9 +190,277 @@ static void cmd_echo(int argc, char* argv[]) {
     vfs_close(fd);
 }
 
-static void cmd_exec(const char* path) {
-    if (!path || !path[0]) { console_write("exec: missing path\n"); return; }
-    int rc = sys_exec(path);
+static void cmd_exec(int argc, char* argv[]) {
+    if (argc < 1 || !argv[0] || !argv[0][0]) {
+        console_write("exec: missing path\n");
+        return;
+    }
+    const char* path = argv[0];
+    int prog_argc = argc - 1;  /* argc counts the command name, subtract it */
+    const char** prog_argv = (const char**)&argv[1];
+    
+    int rc = sys_exec_with_args(path, prog_argc, prog_argv);
+    if (rc != 0) {
+        console_write("exec: failed to load program\n");
+    } else {
+        console_write("exec: program loaded; will enter user mode on schedule\n");
+    }
+}
+
+/* Resolve a path: handle /, /mem, .. navigation */
+static int resolve_path(const char* input, char* output, size_t max_len) {
+    if (!input || !output) return -1;
+
+    if (strcmp(input, "/") == 0) {
+        strncpy(output, "/", max_len);
+        return 0;
+    }
+
+    if (strcmp(input, "..") == 0) {
+        /* Go up one level from current_dir */
+        if (strcmp(current_dir, "/") == 0) {
+            strncpy(output, "/", max_len);
+            return 0;
+        }
+        /* Find last '/' and truncate */
+        char* last_slash = (char*)current_dir;
+        for (char* p = current_dir; *p; p++) {
+            if (*p == '/') last_slash = p;
+        }
+        if (last_slash == current_dir) {
+            strncpy(output, "/", max_len);
+        } else {
+            size_t len = last_slash - current_dir;
+            if (len >= max_len) len = max_len - 1;
+            strncpy(output, current_dir, len);
+            output[len] = '\0';
+        }
+        return 0;
+    }
+
+    if (input[0] == '/') {
+        /* Absolute path */
+        strncpy(output, input, max_len);
+    } else {
+        /* Relative path */
+        if (strcmp(current_dir, "/") == 0) {
+            snprintf(output, max_len, "/%s", input);
+        } else {
+            snprintf(output, max_len, "%s/%s", current_dir, input);
+        }
+    }
+
+    /* Validate path exists before changing to it */
+    vfs_stat_t st;
+    if (vfs_stat(output, &st) != 0) {
+        console_printf("cd: cannot access: %s\n", output);
+        return -1;
+    }
+    return 0;
+}
+
+static void cmd_cd(const char* path) {
+    if (!path || !path[0]) {
+        console_write("cd: missing path\n");
+        return;
+    }
+
+    char resolved[MAX_PATH];
+    if (resolve_path(path, resolved, sizeof(resolved)) != 0) {
+        return;
+    }
+
+    strncpy(current_dir, resolved, sizeof(current_dir) - 1);
+    current_dir[sizeof(current_dir) - 1] = '\0';
+}
+
+static void cmd_pwd(void) {
+    console_printf("%s\n", current_dir);
+}
+
+static void cmd_mkdir(const char* path) {
+    if (!path || !path[0]) {
+        console_write("mkdir: missing path\n");
+        return;
+    }
+
+    /* Resolve full path */
+    char full_path[MAX_PATH];
+    if (path[0] == '/') {
+        strncpy(full_path, path, sizeof(full_path) - 1);
+    } else {
+        if (strcmp(current_dir, "/") == 0) {
+            snprintf(full_path, sizeof(full_path), "/%s", path);
+        } else {
+            snprintf(full_path, sizeof(full_path), "%s/%s", current_dir, path);
+        }
+    }
+    full_path[sizeof(full_path) - 1] = '\0';
+
+    /* Only allow mkdir in /mem */
+    if (strncmp(full_path, "/mem", 4) != 0) {
+        console_write("mkdir: only supported under /mem (volatile)\n");
+        return;
+    }
+
+    /* For now, we create marker files as directories */
+    extern int vfs_create_mem(const char* p);
+    if (vfs_create_mem(full_path) == 0) {
+        console_printf("Created directory: %s\n", full_path);
+    } else {
+        console_printf("mkdir: failed to create: %s\n", full_path);
+    }
+}
+
+static void cmd_kill(int argc, char* argv[]) {
+    if (argc < 1 || !argv[0] || !argv[0][0]) {
+        console_write("kill: missing PID\n");
+        return;
+    }
+    
+    /* Parse PID (simple atoi) */
+    uint32_t pid = 0;
+    for (const char* p = argv[0]; *p >= '0' && *p <= '9'; p++) {
+        pid = pid * 10 + (*p - '0');
+    }
+    
+    if (pid == 0) {
+        console_write("kill: invalid PID\n");
+        return;
+    }
+    
+    /* Parse signal number (default SIGTERM=15) */
+    int signum = 15; /* SIGTERM */
+    if (argc > 1 && argv[1] && argv[1][0]) {
+        signum = 0;
+        for (const char* p = argv[1]; *p >= '0' && *p <= '9'; p++) {
+            signum = signum * 10 + (*p - '0');
+        }
+    }
+    
+    extern int sys_kill(uint32_t pid, int signum);
+    int rc = sys_kill(pid, signum);
+    if (rc != 0) {
+        console_printf("kill: failed to send signal %d to PID %d\n", signum, pid);
+    } else {
+        console_printf("Signal %d sent to PID %d\n", signum, pid);
+    }
+}
+
+static void cmd_testpipe(void) {
+    console_write("[Test] Creating pipe...\n");
+    int fds[2];
+    extern int pipe(int fds[2]);
+    if (pipe(fds) != 0) {
+        console_write("testpipe: pipe() failed\n");
+        return;
+    }
+    console_printf("Pipe created: read_fd=%d, write_fd=%d\n", fds[0], fds[1]);
+    
+    console_write("Writing to pipe...\n");
+    const char* msg = "Hello from pipe!";
+    extern int vfs_write(int fd, const void* buffer, uint32_t size);
+    int written = vfs_write(fds[1], msg, (unsigned int)strlen(msg));
+    console_printf("Wrote %d bytes\n", written);
+    
+    console_write("Reading from pipe...\n");
+    char buf[256];
+    extern int vfs_read(int fd, void* buffer, uint32_t size);
+    int read_cnt = vfs_read(fds[0], buf, sizeof(buf)-1);
+    if (read_cnt > 0) {
+        buf[read_cnt] = '\0';
+        console_printf("Read %d bytes: %s\n", read_cnt, buf);
+    } else {
+        console_write("Read failed\n");
+    }
+    
+    extern int vfs_close(int fd);
+    vfs_close(fds[0]);
+    vfs_close(fds[1]);
+    console_write("Pipe test complete.\n");
+}
+
+static void cmd_testdev(void) {
+    console_write("[Test] Testing /dev/ devices...\n");
+    
+    int fd;
+    extern int vfs_open(const char* path);
+    extern int vfs_read(int fd, void* buffer, uint32_t size);
+    extern int vfs_write(int fd, const void* buffer, uint32_t size);
+    extern int vfs_close(int fd);
+    
+    /* Test /dev/zero */
+    console_write("\n/dev/zero test:\n");
+    fd = vfs_open("/dev/zero");
+    if (fd < 0) {
+        console_write("  Failed to open /dev/zero\n");
+    } else {
+        char buf[16];
+        int n = vfs_read(fd, buf, sizeof(buf));
+        console_printf("  Read %d bytes (should be zeros)\n", n);
+        vfs_close(fd);
+    }
+    
+    /* Test /dev/null */
+    console_write("\n/dev/null test:\n");
+    fd = vfs_open("/dev/null");
+    if (fd < 0) {
+        console_write("  Failed to open /dev/null\n");
+    } else {
+        const char* msg = "This should disappear";
+        int n = vfs_write(fd, msg, (unsigned int)strlen(msg));
+        console_printf("  Wrote %d bytes (silently discarded)\n", n);
+        vfs_close(fd);
+    }
+    
+    /* Test /dev/random */
+    console_write("\n/dev/random test:\n");
+    fd = vfs_open("/dev/random");
+    if (fd < 0) {
+        console_write("  Failed to open /dev/random\n");
+    } else {
+        unsigned char buf[8];
+        int n = vfs_read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            console_printf("  Read %d bytes: ", n);
+            for (int i = 0; i < n; i++) console_printf("%02x ", buf[i]);
+            console_write("\n");
+        }
+        vfs_close(fd);
+    }
+    
+    console_write("\n/dev/ test complete.\n");
+}
+
+static void cmd_top(void) {
+    extern uint64_t timer_get_ticks(void);
+    console_write("=== Running Tasks ===\n");
+    task_list_all();
+    console_write("\n=== Memory Status ===\n");
+    uint32_t free = paging_free_frames();
+    console_printf("Free frames: %d (%.1f MB)\n", free, (free * 4.0) / 1024.0);
+}
+
+static void cmd_date(void) {
+    extern uint64_t timer_get_ticks(void);
+    uint64_t ticks = timer_get_ticks();
+    uint64_t seconds = ticks / 1000;  /* Assuming 1ms ticks */
+    uint64_t hours = seconds / 3600;
+    uint64_t minutes = (seconds % 3600) / 60;
+    uint64_t secs = seconds % 60;
+    console_printf("Uptime: %llu hours %llu minutes %llu seconds\n", hours, minutes, secs);
+}
+
+static void cmd_exec(int argc, char* argv[]) {
+    if (argc < 1 || !argv[0] || !argv[0][0]) {
+        console_write("exec: missing path\n");
+        return;
+    }
+    const char* path = argv[0];
+    int prog_argc = argc - 1;  /* argc counts the command name, subtract it */
+    const char** prog_argv = (const char**)&argv[1];
+    
+    int rc = sys_exec_with_args(path, prog_argc, prog_argv);
     if (rc != 0) {
         console_write("exec: failed to load program\n");
     } else {
@@ -196,12 +481,49 @@ void shell_run(void) {
         if (strcmp(argv[0], "help") == 0) { cmd_help(); continue; }
         if (strcmp(argv[0], "clear") == 0) { cmd_clear(); continue; }
         if (strcmp(argv[0], "mem") == 0) { cmd_mem(); continue; }
+        if (strcmp(argv[0], "ps") == 0) { cmd_ps(); continue; }
         if (strcmp(argv[0], "ls") == 0) { cmd_ls(argc > 1 ? argv[1] : "/"); continue; }
+        if (strcmp(argv[0], "pwd") == 0) { cmd_pwd(); continue; }
+        if (strcmp(argv[0], "cd") == 0) { cmd_cd(argc > 1 ? argv[1] : "/"); continue; }
+        if (strcmp(argv[0], "mkdir") == 0) { cmd_mkdir(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "cat") == 0) { cmd_cat(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "touch") == 0) { cmd_touch(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "rm") == 0) { cmd_rm(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
-        if (strcmp(argv[0], "exec") == 0) { cmd_exec(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "exec") == 0) { 
+            /* Pass all argv starting from index 1 (the program path and its args) */
+            if (argc > 1) {
+                cmd_exec(argc - 1, &argv[1]);
+            } else {
+                console_write("exec: missing path\n");
+            }
+            continue;
+        }
+        if (strcmp(argv[0], "kill") == 0) {
+            /* Pass all argv starting from index 1 (PID and optional signal) */
+            if (argc > 1) {
+                cmd_kill(argc - 1, &argv[1]);
+            } else {
+                console_write("kill: missing PID\n");
+            }
+            continue;
+        }
+        if (strcmp(argv[0], "testpipe") == 0) {
+            cmd_testpipe();
+            continue;
+        }
+        if (strcmp(argv[0], "testdev") == 0) {
+            cmd_testdev();
+            continue;
+        }
+        if (strcmp(argv[0], "top") == 0) {
+            cmd_top();
+            continue;
+        }
+        if (strcmp(argv[0], "date") == 0) {
+            cmd_date();
+            continue;
+        }
         console_write("Unknown command. Type 'help'.\n");
     }
 }

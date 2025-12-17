@@ -82,6 +82,10 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
 
         /* Map pages for segment */
         uint64_t flags = PTE_PRESENT | PTE_USER | ((phdr.p_flags & 2) ? PTE_WRITE : 0);
+        /* Enforce DEP: mark non-executable segments with NX */
+        if ((phdr.p_flags & 1) == 0) { /* PF_X not set */
+            flags |= PAGE_NX;
+        }
         uint64_t vstart = phdr.p_vaddr & ~0xFFFULL;
         uint64_t vend = (phdr.p_vaddr + phdr.p_memsz + 0xFFFULL) & ~0xFFFULL;
         for (uint64_t va = vstart; va < vend; va += 4096ULL) {
@@ -112,5 +116,85 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     task_set_entry(task, (void (*)(void))hdr.e_entry);
     serial_printf("[elf] ELF load complete; entry point set to 0x%lx\n", hdr.e_entry);
     btrfs_close_file(fd);
+    return 0;
+}
+
+/* ELF loader with argc/argv support */
+/* Marshals command-line arguments on user stack following x86-64 ABI:
+   rdi = argc, rsi = pointer to argv array on stack */
+int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out, 
+                        int argc, const char** argv) {
+    if (!task || !entry_out || argc < 0) {
+        return -1;
+    }
+
+    /* First load the ELF binary normally */
+    if (elf_load(path, task, entry_out) != 0) {
+        return -1;
+    }
+
+    /* Calculate total stack space needed:
+       - argv array: (argc+1)*8 bytes (pointers + NULL terminator)
+       - argv strings: sum of all string lengths + null terminators
+       - Padding for alignment */
+    uint32_t argv_size = (argc + 1) * 8;  /* pointer array + NULL */
+    uint32_t strings_size = 0;
+    for (int i = 0; i < argc; i++) {
+        if (argv[i]) {
+            strings_size += strlen(argv[i]) + 1;  /* include null terminator */
+        }
+    }
+    uint32_t total_stack_needed = argv_size + strings_size;
+
+    /* User stack typically grows from high addresses downward.
+       Use a safe default: 0x7FFF0000 as stack base (can grow down from there)
+       Place argv data near top of user space, working downward */
+    uint64_t stack_base = 0x7FFF0000;
+    uint64_t argv_ptr = stack_base - total_stack_needed;
+    
+    /* Map the stack region if not already mapped */
+    uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
+    uint64_t stack_page_start = (argv_ptr & ~0xFFFULL);
+    uint64_t stack_page_end = ((stack_base + 0xFFFULL) & ~0xFFFULL);
+    
+    for (uint64_t va = stack_page_start; va < stack_page_end; va += 4096ULL) {
+        /* Check if page already mapped before allocating */
+        pte_t* pte = vmm_get_pte((page_table_t*)task->page_table, va);
+        if (!pte || !(*pte & PTE_PRESENT)) {
+            uint64_t paddr = paging_alloc_frame();
+            if (!paddr) {
+                serial_puts("[elf] OOM mapping argv stack\n");
+                return -1;
+            }
+            if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                serial_puts("[elf] vmm_map_page failed for argv stack\n");
+                return -1;
+            }
+            memset((void*)va, 0, 4096);
+        }
+    }
+
+    /* Copy argv strings and pointers to stack */
+    uint64_t string_ptr = argv_ptr + argv_size;  /* strings start after array */
+    uint64_t* argv_array = (uint64_t*)argv_ptr;
+
+    for (int i = 0; i < argc; i++) {
+        if (argv[i]) {
+            size_t len = strlen(argv[i]) + 1;
+            memcpy((void*)string_ptr, argv[i], len);
+            argv_array[i] = string_ptr;
+            string_ptr += len;
+        } else {
+            argv_array[i] = 0;
+        }
+    }
+    argv_array[argc] = 0;  /* NULL-terminate argv array */
+
+    /* Set x86-64 System V ABI calling convention for user entry point:
+       rdi = argc, rsi = &argv (pointer to argv array)
+       These will be passed when the task first enters user mode */
+    task_set_args(task, argc, argv_ptr);
+
+    serial_printf("[elf] argc/argv marshaled: argc=%d, argv_ptr=0x%lx\n", argc, argv_ptr);
     return 0;
 }

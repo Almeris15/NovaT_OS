@@ -1,14 +1,41 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "framebuffer.h"
 
-/* VGA Text Mode Constants */
+/* Use framebuffer mode instead of legacy VGA text mode */
+#define USE_FRAMEBUFFER 1
+
+#if !USE_FRAMEBUFFER
+/* Legacy VGA Text Mode Constants (deprecated) */
 #define VGA_BASE        0xB8000
 #define VGA_COLS        80
 #define VGA_ROWS        25
 #define VGA_SIZE        (VGA_COLS * VGA_ROWS)
+#endif
 
-/* Color Codes */
+/* Color mapping for framebuffer */
+static const color_t vga_to_fb_color[] = {
+    [0x0] = COLOR_BLACK,
+    [0x1] = COLOR_BLUE,
+    [0x2] = COLOR_GREEN,
+    [0x3] = COLOR_CYAN,
+    [0x4] = COLOR_RED,
+    [0x5] = COLOR_MAGENTA,
+    [0x6] = COLOR_BROWN,
+    [0x7] = COLOR_LIGHTGRAY,
+    [0x8] = COLOR_DARKGRAY,
+    [0x9] = COLOR_LIGHTBLUE,
+    [0xA] = COLOR_LIGHTGREEN,
+    [0xB] = COLOR_LIGHTCYAN,
+    [0xC] = COLOR_LIGHTRED,
+    [0xD] = COLOR_LIGHTMAG,
+    [0xE] = COLOR_YELLOW,
+    [0xF] = COLOR_WHITE
+};
+
+#if !USE_FRAMEBUFFER
+/* Legacy VGA Color Codes (deprecated) */
 #define VGA_BLACK       0x0
 #define VGA_BLUE        0x1
 #define VGA_GREEN       0x2
@@ -46,7 +73,13 @@ static console_t console = {
     .fg_color = VGA_LIGHTGRAY,
     .bg_color = VGA_BLACK
 };
+#else
+/* Modern framebuffer console - no legacy VGA state needed */
+static uint8_t console_fg_vga = 0x7;  /* VGA color code for compatibility */
+static uint8_t console_bg_vga = 0x0;
+#endif
 
+#if !USE_FRAMEBUFFER
 /* Helper: Create a VGA attribute byte */
 static inline uint8_t vga_color(uint8_t fg, uint8_t bg) {
     return fg | (bg << 4);
@@ -97,8 +130,8 @@ static void scroll_up(void) {
     /* Don't increment cursor.y, as we scrolled */
 }
 
-/* Put a character at current cursor position */
-void console_putchar(char c) {
+/* Put a character at current cursor position - Legacy VGA */
+void console_putchar_vga(char c) {
     uint8_t color = vga_color(console.fg_color, console.bg_color);
     
     if (c == '\n') {
@@ -134,9 +167,31 @@ void console_putchar(char c) {
     
     update_cursor();
 }
+#endif
+
+/* Initialize console */
+void console_init(void) {
+#if USE_FRAMEBUFFER
+    fb_console_init();
+#else
+    console_clear();
+#endif
+}
+
+/* Put a character at current cursor position */
+void console_putchar(char c) {
+#if USE_FRAMEBUFFER
+    fb_console_putchar(c);
+#else
+    console_putchar_vga(c);
+#endif
+}
 
 /* Clear screen */
 void console_clear(void) {
+#if USE_FRAMEBUFFER
+    fb_console_clear();
+#else
     uint8_t color = vga_color(console.fg_color, console.bg_color);
     for (size_t i = 0; i < VGA_SIZE; i++) {
         console.buffer[i] = vga_entry(' ', color);
@@ -144,13 +199,18 @@ void console_clear(void) {
     console.cursor.x = 0;
     console.cursor.y = 0;
     update_cursor();
+#endif
 }
 
 /* Write a string */
 void console_write(const char* str) {
+#if USE_FRAMEBUFFER
+    fb_console_write(str);
+#else
     for (size_t i = 0; str[i] != '\0'; i++) {
         console_putchar(str[i]);
     }
+#endif
 }
 
 /* Write string with length */
@@ -162,31 +222,54 @@ void console_write_n(const char* str, size_t n) {
 
 /* Set foreground color */
 void console_set_color(uint8_t fg, uint8_t bg) {
+#if USE_FRAMEBUFFER
+    console_fg_vga = fg;
+    console_bg_vga = bg;
+    fb_console_set_color(vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+#else
     console.fg_color = fg;
     console.bg_color = bg;
+#endif
 }
 
 /* Set cursor position */
 void console_set_cursor(uint8_t x, uint8_t y) {
+#if USE_FRAMEBUFFER
+    /* Framebuffer manages cursor internally */
+    (void)x;
+    (void)y;
+#else
     if (x < VGA_COLS && y < VGA_ROWS) {
         console.cursor.x = x;
         console.cursor.y = y;
         update_cursor();
     }
+#endif
 }
 
 /* Get cursor position */
 void console_get_cursor(uint8_t* x, uint8_t* y) {
+#if USE_FRAMEBUFFER
+    uint32_t cx, cy;
+    fb_console_get_cursor(&cx, &cy);
+    if (x) *x = (uint8_t)cx;
+    if (y) *y = (uint8_t)cy;
+#else
     *x = console.cursor.x;
     *y = console.cursor.y;
+#endif
 }
 
 /* Write character at position with color */
 void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg) {
+#if USE_FRAMEBUFFER
+    framebuffer_putchar(c, x * 8, y * 16, vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+#else
     if (x < VGA_COLS && y < VGA_ROWS) {
         size_t idx = pos(x, y);
         console.buffer[idx] = vga_entry(c, vga_color(fg, bg));
     }
+#endif
 }
 
 /* Initialize console */

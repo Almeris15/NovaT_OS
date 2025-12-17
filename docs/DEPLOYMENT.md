@@ -1,6 +1,6 @@
-# NovaT_OS Deployment Guide
+# Deployment Guide
 
-This guide explains how to deploy NovaT_OS to physical hardware or virtual machines.
+Deploying NovaT OS to USB, CD-ROM, or virtual machines.
 
 ## Build Deployment Images
 
@@ -20,6 +20,7 @@ make bootable
 ### Option 1: USB Drive (Recommended for physical hardware)
 
 **Linux/Mac:**
+
 ```bash
 # Find your USB device
 lsblk
@@ -35,6 +36,7 @@ sudo sync
 ```
 
 **Windows:**
+
 1. Download [Rufus](https://rufus.ie/) or Win32DiskImager
 2. Select `build/NovaT_OS-bootable.img`
 3. Select your USB drive
@@ -76,9 +78,9 @@ make debug
 2. **For USB/Disk image:**
    - Settings → Storage → Add Floppy Controller
    - Add `NovaT_OS-bootable.img`
-   
+
    OR
-   
+
    - Settings → Storage → SATA Controller
    - Add → Hard Disk → Choose existing
    - Select `NovaT_OS-bootable.img`
@@ -116,11 +118,13 @@ make debug
 ## System Requirements
 
 **Minimum:**
+
 - x86-64 (AMD64/Intel 64) processor
 - 1MB RAM
-- 1.44MB storage (floppy/USB/CD)
+- 1.44MB storage (USB/CD)
 
 **Recommended:**
+
 - 128MB RAM for better performance
 - VGA-compatible display
 - PS/2 or USB keyboard
@@ -128,21 +132,25 @@ make debug
 ## Troubleshooting
 
 **System doesn't boot:**
+
 - Ensure BIOS/UEFI is set to boot from USB/CD
 - Disable Secure Boot in UEFI settings
 - Try Legacy/CSM mode instead of UEFI
 
 **Black screen:**
+
 - Wait a few seconds (kernel is initializing)
 - Try pressing Enter or a key
 - Check VGA compatibility
 
 **Kernel panic:**
+
 - Note the error message
 - Check hardware compatibility
 - Verify image was written correctly
 
 **USB not recognized:**
+
 - Some systems need USB Legacy support enabled
 - Try different USB ports
 - Ensure USB is formatted correctly (DD mode)
@@ -160,6 +168,7 @@ make debug
 ⚠️ **WARNING:** Using `dd` command can destroy data if wrong device is selected!
 
 Always:
+
 1. Double-check device name with `lsblk` or `fdisk -l`
 2. Ensure USB drive is unmounted before writing
 3. Verify the device path (should be like `/dev/sdb`, NOT `/dev/sdb1`)

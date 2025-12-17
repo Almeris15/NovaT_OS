@@ -87,4 +87,10 @@ int vfs_unlink(const char* path);
 /* Read directory entries */
 int vfs_readdir(const char* path);
 
+/* Create directory (currently only memfs) */
+int vfs_mkdir(const char* path, uint32_t mode);
+
+/* Create empty memfs file/dir (helper) */
+int vfs_create_mem(const char* path, int is_dir, uint32_t mode);
+
 #endif

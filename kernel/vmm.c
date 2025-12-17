@@ -3,6 +3,7 @@
 #include "heap.h"
 #include "panic.h"
 #include "serial.h"
+#include "task.h"
 #include <string.h>
 
 static page_table_t* kernel_page_table = NULL;
@@ -15,6 +16,19 @@ void vmm_init(void) {
     kernel_page_table = (page_table_t*)malloc(sizeof(page_table_t));
     ASSERT(kernel_page_table != NULL);
     kernel_page_table->pml4 = (uint64_t*)cr3;
+    
+    /* Enable NX (No-Execute) if supported: set EFER.NXE */
+    const uint32_t MSR_EFER = 0xC0000080;
+    const uint64_t EFER_NXE = (1ULL << 11);
+    uint64_t efer_low, efer_high;
+    uint64_t efer;
+    __asm__ __volatile__("rdmsr" : "=a"(efer_low), "=d"(efer_high) : "c"(MSR_EFER));
+    efer = (efer_high << 32) | efer_low;
+    if ((efer & EFER_NXE) == 0) {
+        efer |= EFER_NXE;
+        __asm__ __volatile__("wrmsr" : : "c"(MSR_EFER), "a"((uint32_t)efer), "d"((uint32_t)(efer >> 32)));
+        serial_puts("[vmm] Enabled EFER.NXE for DEP\n");
+    }
     
     serial_puts("[vmm] Initialized virtual memory manager\n");
 }
@@ -198,12 +212,23 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
                 PANIC("Out of physical memory");
             }
             
-            /* Determine flags based on access */
-            uint64_t flags = PTE_PRESENT | PTE_USER;
+            /* Determine flags based on access; default NX for demand-paged (stack/heap) */
+            uint64_t flags = PTE_PRESENT | PTE_USER | PAGE_NX;
             if (error_code & 0x2) {  /* Write access */
                 flags |= PTE_WRITE;
             }
             
+            /* Stack guard page detection: do not grow into guard */
+            task_t* t = task_current();
+            if (t && t->ring == 3 && t->user_stack_base) {
+                uint64_t guard_lo = t->user_stack_base;
+                uint64_t guard_hi = guard_lo + 4096; /* one page guard */
+                if (page_addr >= guard_lo && page_addr < guard_hi) {
+                    serial_printf("[vmm] Stack overflow into guard page at 0x%x\n", page_addr);
+                    PANIC("Stack overflow");
+                }
+            }
+
             /* Map the page */
             if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {
                 paging_free_frame(paddr);

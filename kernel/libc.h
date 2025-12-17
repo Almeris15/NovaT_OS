@@ -19,6 +19,10 @@ typedef uint32_t pid_t;
 #define SYS_UNLINK  8
 #define SYS_EXEC    9
 #define SYS_FORK    10
+#define SYS_WAIT    11
+#define SYS_KILL    12
+#define SYS_SIGNAL  13
+#define SYS_PIPE    14
 
 /* Standard file descriptors */
 #define STDIN_FILENO  0
@@ -93,12 +97,45 @@ int stat(const char* path, vfs_stat_t* st);
 int unlink(const char* path);
 int exec(const char* path);
 int fork(void);
+int wait(int* status_out);
+int kill(pid_t pid, int signum);
+int signal(int signum, void* handler);
+int pipe(int fds[2]);
 
 /* Simple string functions */
 size_t strlen(const char* s);
 char* strcpy(char* dest, const char* src);
 void* memcpy(void* dest, const void* src, size_t n);
 void* memset(void* s, int c, size_t n);
+
+/* Environment variables */
+const char* getenv(const char* name);
+int setenv(const char* name, const char* value, int overwrite);
+int unsetenv(const char* name);
+int putenv(char* string);
+
+/* Additional string functions */
+int strcmp(const char* s1, const char* s2);
+int strncmp(const char* s1, const char* s2, size_t n);
+char* strcat(char* dest, const char* src);
+char* strncat(char* dest, const char* src, size_t n);
+char* strdup(const char* s);
+
+/* Memory allocation */
+void* malloc(size_t size);
+void* calloc(size_t nmemb, size_t size);
+void* realloc(void* ptr, size_t size);
+void free(void* ptr);
+
+/* Printf-style output */
+int printf(const char* fmt, ...);
+int sprintf(char* buf, const char* fmt, ...);
+int snprintf(char* buf, size_t size, const char* fmt, ...);
+
+/* Utility functions */
+int abs(int x);
+int min(int a, int b);
+int max(int a, int b);
 
 /* Type definitions */
 typedef uint32_t pid_t;

@@ -31,7 +31,7 @@ ASM_SOURCES := kernel_entry.asm gdt.asm idt.asm syscall.asm
 ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(ASM_SOURCES))
 
 # C source files
-C_SOURCES := kernel.c console.c paging.c timer.c heap.c keyboard.c task.c \
+C_SOURCES := kernel.c console.c framebuffer.c debug.c paging.c timer.c heap.c keyboard.c task.c \
              ipc.c sync.c serial.c panic.c syscall.c vmm.c usermode.c \
              string.c gdt.c idt.c block.c elf.c libc.c shell.c \
              drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c

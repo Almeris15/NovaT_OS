@@ -56,6 +56,8 @@ $kerDir = Join-Path $repoRoot 'kernel'
 $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
     $kerC = Join-Path $kerDir 'kernel.c'
     $consoleC = Join-Path $kerDir 'console.c'
+    $framebufferC = Join-Path $kerDir 'framebuffer.c'
+    $debugC = Join-Path $kerDir 'debug.c'
     $pagingC = Join-Path $kerDir 'paging.c'
     $timerC = Join-Path $kerDir 'timer.c'
     $heapC = Join-Path $kerDir 'heap.c'
@@ -88,6 +90,8 @@ $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
     $kerEntryObj = Join-Path $buildDir 'kernel_entry.o'
     $kerObj = Join-Path $buildDir 'kernel.o'
     $consoleObj = Join-Path $buildDir 'console.o'
+    $framebufferObj = Join-Path $buildDir 'framebuffer.o'
+    $debugObj = Join-Path $buildDir 'debug.o'
     $pagingObj = Join-Path $buildDir 'paging.o'
     $timerObj = Join-Path $buildDir 'timer.o'
     $heapObj = Join-Path $buildDir 'heap.o'
@@ -135,6 +139,12 @@ $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
 
     Write-Host '[build] Compiling console.c (x86_64-elf-gcc)'
     x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $consoleC -o $consoleObj
+
+    Write-Host '[build] Compiling framebuffer.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $framebufferC -o $framebufferObj
+
+    Write-Host '[build] Compiling debug.c (x86_64-elf-gcc)'
+    x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $debugC -o $debugObj
 
     Write-Host '[build] Compiling paging.c (x86_64-elf-gcc)'
     x86_64-elf-gcc -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib -mno-red-zone -mcmodel=kernel -c $pagingC -o $pagingObj
@@ -207,7 +217,7 @@ $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
 
     Write-Host '[build] Linking kernel.elf (x86_64-elf-ld)'
     x86_64-elf-ld -n -T $ldScript -o $kerElf `
-        $kerEntryObj $kerObj $consoleObj $pagingObj $timerObj $heapObj $keyboardObj $taskObj $ipcObj $syncObj `
+        $kerEntryObj $kerObj $consoleObj $framebufferObj $debugObj $pagingObj $timerObj $heapObj $keyboardObj $taskObj $ipcObj $syncObj `
         $serialObj $panicObj $syscallCObj $syscallAsmObj $vmmObj $usermodeObj $stringObj $gdtCObj $gdtAsmObj $idtCObj $idtAsmObj `
         $blockObj $ataObj $vfsObj $btrfsObj $btrfsTreeObj $shellObj $elfObj $libcObj
 

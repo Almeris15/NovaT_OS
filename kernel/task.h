@@ -69,11 +69,20 @@ typedef struct task {
     uint64_t wake_tick;        /* When to wake if sleeping (timer ticks) */
     void* wait_obj;            /* Object this task is blocked on (e.g., semaphore) */
     struct task* wait_next;    /* Next task in a wait queue */
+    struct task* parent;       /* Parent task (for process hierarchy) */
+    struct task* first_child;  /* Head of singly-linked child list */
+    struct task* sibling_next; /* Next sibling in parent's child list */
+    int exit_code;             /* Exit status code when EXITING */
+    uint64_t user_stack_top;   /* User-mode stack top address */
+    uint64_t user_stack_base;  /* User-mode stack base (lowest address) */
     
     context_t context;         /* CPU register state for context switching */
     uint8_t* stack;            /* Kernel stack pointer */
     uint32_t stack_size;       /* Stack size in bytes */
     void* page_table;          /* Virtual memory page table (vmm.h type) */
+    
+    uint32_t pending_signals;  /* Bitmask of pending signals */
+    void* signal_handlers[32]; /* Signal handler pointers (sighandler_t) */
     
     struct task* next;         /* Linked list for ready queue */
 } task_t;
@@ -82,6 +91,7 @@ typedef struct task {
 task_t* task_create(const char* name);
 void task_set_entry(task_t* task, void (*entry)(void));
 void task_set_usermode(task_t* task);
+void task_set_args(task_t* task, int argc, uint64_t argv_ptr);
 task_t* task_get(uint32_t pid);
 void task_set_state(task_t* task, task_state_t state);
 task_t* task_current(void);

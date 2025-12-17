@@ -44,4 +44,8 @@ typedef struct {
 /* ELF loader API */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out);
 
+/* ELF loader with argc/argv */
+int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out, 
+                        int argc, const char** argv);
+
 #endif

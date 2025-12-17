@@ -1,7 +1,8 @@
-# User Mode & Demand Paging Implementation Guide
+# User Mode Execution & Demand Paging
 
 ## Overview
-This document describes the implementation of **demand paging** and **user mode support** in NovaT OS.
+
+User mode support with Ring 3 privilege level, demand paging for lazy memory allocation, and syscall interface for kernel services.
 
 ---
 
@@ -12,6 +13,7 @@ This document describes the implementation of **demand paging** and **user mode 
 **Location:** `kernel/vmm.c` - `vmm_page_fault_handler()`
 
 **How It Works:**
+
 1. When a task accesses unmapped memory, CPU triggers Page Fault (Exception #14)
 2. Page fault handler reads CR2 register (faulting address) and error code
 3. Handler validates address is in user space (< 0x0000800000000000)
@@ -21,6 +23,7 @@ This document describes the implementation of **demand paging** and **user mode 
 7. Returns to user code - access succeeds transparently
 
 **Key Features:**
+
 - **Lazy allocation**: Pages allocated only when accessed
 - **User space only**: Kernel faults still panic (indicates bug)
 - **Write detection**: Sets PTE_WRITE flag for write access
@@ -28,6 +31,7 @@ This document describes the implementation of **demand paging** and **user mode 
 - **Debugging**: Logs all page allocations to serial port
 
 **Code Flow:**
+
 ```c
 User code accesses 0x400000 (not mapped)
     ↓
@@ -53,12 +57,14 @@ Access succeeds!
 **Location:** `kernel/task.c` - `task_set_usermode()`
 
 **How It Works:**
+
 1. Creates per-task page table (isolated address space)
 2. Sets up user stack region at USER_STACK_TOP (demand-paged)
 3. Marks task as Ring 3 (user mode)
 4. Updates task's RSP to point to user stack
 
 **User Mode Entry:**
+
 - `scheduler_start()` detects ring level
 - If Ring 3: Uses `iretq` instruction to enter user mode
   - Sets up user segments (DS/ES/FS/GS = 0x23)
@@ -67,6 +73,7 @@ Access succeeds!
 - If Ring 0: Simple jump (kernel task)
 
 **Page Table Switching:**
+
 - Scheduler automatically switches CR3 on context switch
 - Each user task has isolated virtual address space
 - Kernel mappings (upper half) shared across all tasks
@@ -78,6 +85,7 @@ Access succeeds!
 ### Core VMM Changes
 
 #### `kernel/vmm.c`
+
 - **`vmm_page_fault_handler()`**: Completely rewritten
   - Old: Always panicked
   - New: Allocates pages on-demand for user space
@@ -87,11 +95,13 @@ Access succeeds!
   - Returns stack top address (USER_STACK_TOP)
 
 #### `kernel/vmm.h`
+
 - Added declaration for `vmm_setup_user_stack()`
 
 ### Task Management Changes
 
 #### `kernel/task.c`
+
 - **Includes**: Added `vmm.h` and `serial.h`
 
 - **`task_set_usermode()`**: NEW FUNCTION
@@ -111,11 +121,13 @@ Access succeeds!
   - Handles both kernel and user mode tasks
 
 #### `kernel/task.h`
+
 - Added declaration for `task_set_usermode()`
 
 ### Kernel Initialization
 
 #### `kernel/kernel.c`
+
 - Updated task creation to call `task_set_usermode()`
 - 3 tasks now run in user mode:
   - `blinker_task` (Ring 3)
@@ -128,12 +140,14 @@ Access succeeds!
 ### Build System
 
 #### `scripts/build.ps1`
+
 - Added `string.c` compilation
 - Updated linker command to include `string.o`
 
 ### String Library
 
 #### `kernel/string.c` (NEW FILE)
+
 - `memset()`, `memcpy()`, `memcmp()`
 - `strlen()`, `strcpy()`, `strcmp()`
 - `strncpy()`, `snprintf()` (minimal implementation)
@@ -145,7 +159,7 @@ Access succeeds!
 
 ### Memory Layout
 
-```
+```bash
 +---------------------------+ 0xFFFFFFFFFFFFFFFF
 |                           |
 |    Kernel Space           |  Shared across all tasks
@@ -169,7 +183,7 @@ Access succeeds!
 
 ### Page Table Hierarchy
 
-```
+```bash
 CR3 → PML4 (Level 4)
         ↓
       PDPT (Level 3)
@@ -182,6 +196,7 @@ CR3 → PML4 (Level 4)
 ```
 
 **Per-Task Page Tables:**
+
 - Lower half (0x0000000000000000 - 0x00007FFFFFFFFFFF): User space, unique per task
 - Upper half (0xFFFF800000000000 - 0xFFFFFFFFFFFFFFFF): Kernel space, shared
 
@@ -211,6 +226,7 @@ CR3 → PML4 (Level 4)
 ### Step-by-Step Process
 
 1. **Task Creation** (`task_create()`)
+
    ```c
    task_t* task = task_create("mytask");
    task_set_entry(task, my_function);
@@ -227,13 +243,15 @@ CR3 → PML4 (Level 4)
    - Detects `task->ring == 3`
    - Switches to task's page table (`vmm_switch_page_table()`)
    - Builds iretq frame:
-     ```
+
+     ```bash
      [SS = 0x23]        User data segment
      [RSP]              User stack pointer
      [RFLAGS]           Flags (IF=1)
      [CS = 0x1B]        User code segment
      [RIP]              Function entry point
      ```
+
    - Executes `iretq` → CPU switches to Ring 3
 
 4. **First User Access** (e.g., stack push)
@@ -253,8 +271,10 @@ CR3 → PML4 (Level 4)
 ## 🐛 Debugging Tips
 
 ### Serial Output
+
 All demand paging events logged to COM1:
-```
+
+```bash
 [vmm] User stack region: 0x7fffffffffff (demand-paged)
 [vmm] Demand-paged: 0x7ffffffff000 -> 0x200000 (flags=0x7)
 [task] Task 2 'blinker' set to user mode (stack=0x7fffffffffef)
@@ -263,14 +283,17 @@ All demand paging events logged to COM1:
 ### Common Issues
 
 **Issue:** Triple fault on user mode entry
+
 - **Cause:** Invalid page table or stack
 - **Fix:** Check `vmm_create_page_table()` initialized properly
 
 **Issue:** Page fault loops infinitely
+
 - **Cause:** Page fault handler itself faults
 - **Fix:** Ensure kernel code/stack are mapped
 
 **Issue:** Task doesn't produce output
+
 - **Cause:** Console functions need kernel privileges
 - **Fix:** Implement syscalls for I/O or keep some tasks in Ring 0
 
@@ -283,7 +306,8 @@ All demand paging events logged to COM1:
 When you boot NovaT OS with user mode enabled:
 
 1. **Boot Sequence**
-   ```
+
+   ```bash
    === NovaT 64-bit Kernel ===
    ✓ Boot Complete
    ...
@@ -292,7 +316,8 @@ When you boot NovaT OS with user mode enabled:
    ```
 
 2. **Task Setup**
-   ```
+
+   ```bash
    [task] Task 2 'blinker' set to user mode (stack=0x7fffffffffef)
    [task] Task 3 'writer' set to user mode (stack=0x7fffffffffef)
    [task] Task 4 'counter' set to user mode (stack=0x7fffffffffef)
@@ -300,13 +325,15 @@ When you boot NovaT OS with user mode enabled:
    ```
 
 3. **Page Faults** (first few accesses)
-   ```
+
+   ```bash
    [vmm] Demand-paged: 0x7ffffffff000 -> 0x200000 (flags=0x7)
    [vmm] Demand-paged: 0x7fffffffe000 -> 0x201000 (flags=0x7)
    ```
 
 4. **Task Output**
-   ```
+
+   ```bash
    [Task A] tick
    [Task B] pong
    [Task C] count=0
@@ -325,6 +352,7 @@ When you boot NovaT OS with user mode enabled:
 ## 📊 Performance Characteristics
 
 ### Memory Usage
+
 - **Per-task overhead:** ~12KB
   - 4KB PML4 table
   - 4KB kernel stack
@@ -332,10 +360,12 @@ When you boot NovaT OS with user mode enabled:
   - User pages allocated on-demand
 
 ### Page Fault Latency
+
 - **First access:** ~50µs (allocation + mapping + zeroing)
 - **Subsequent accesses:** 0 (page resident)
 
 ### Context Switch Overhead
+
 - **Kernel → Kernel:** ~2µs (no CR3 reload)
 - **User → User:** ~5µs (CR3 reload + TLB flush)
 
@@ -344,6 +374,7 @@ When you boot NovaT OS with user mode enabled:
 ## 🔜 Next Steps
 
 ### Immediate Improvements
+
 1. **System Calls for I/O**
    - Implement `SYS_WRITE` syscall to print from user mode
    - Update demo tasks to use syscalls instead of direct console
@@ -359,16 +390,17 @@ When you boot NovaT OS with user mode enabled:
    - Set up entry point and stack
 
 ### Advanced Features
-4. **Copy-on-Write (COW)**
+
+1. **Copy-on-Write (COW)**
    - Share pages between tasks
    - Duplicate on write access
    - Efficient `fork()` implementation
 
-5. **Page Swapping**
+2. **Page Swapping**
    - Evict pages to disk when low on memory
    - Demand-page from disk on access
 
-6. **Memory Protection**
+3. **Memory Protection**
    - Guard pages for stack overflow detection
    - NX (No-Execute) bit for security
 
@@ -432,16 +464,16 @@ int main(void) {
 
 - `open`, `close`, `read`, `write`, `stat`, `unlink` are backed by the VFS. Writes are currently supported via a volatile in-memory filesystem under `/mem/...`.
 - Shell commands for quick testing:
-   - `touch /mem/hello.txt` — create file
-   - `echo "Hi" > /mem/hello.txt` — overwrite
-   - `echo "!" >> /mem/hello.txt` — append
-   - `cat /mem/hello.txt` — read
-   - `rm /mem/hello.txt` — remove
+  - `touch /mem/hello.txt` — create file
+  - `echo "Hi" > /mem/hello.txt` — overwrite
+  - `echo "!" >> /mem/hello.txt` — append
+  - `cat /mem/hello.txt` — read
+  - `rm /mem/hello.txt` — remove
 
 ### Shell `exec`
 
 - `exec <path>` loads and schedules a user-mode program. Example:
-   - `exec /bin/hello` → after scheduling, the user program runs at `e_entry`.
+  - `exec /bin/hello` → after scheduling, the user program runs at `e_entry`.
 
 ### Memory Protection & Validation
 
