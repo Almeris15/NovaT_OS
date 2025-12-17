@@ -3,6 +3,7 @@
 #include "../block.h"
 #include "../serial.h"
 #include "../string.h"
+#include "../crypto.h"
 
 /* Internal helpers */
 static inline int min_int(int a, int b) { return a < b ? a : b; }
@@ -24,7 +25,7 @@ static int node_cache_next = 0;
 
 static int btrfs_verify_node(const btrfs_node_t* node) {
     if (!node || !node->hdr) return 0;
-    /* Basic structural checks instead of full checksum (stub) */
+    
     uint8_t level = node->hdr->level;
     uint32_t nritems = node->hdr->nritems;
     if (level > 7) return 0;
@@ -43,6 +44,27 @@ static int btrfs_verify_node(const btrfs_node_t* node) {
             if (payload_start + ih->size > node_size) return 0;
         }
     }
+    
+    /* Verify BLAKE2B checksum of the node */
+    uint8_t expected_csum[32];
+    memcpy(expected_csum, node->hdr->csum, 32);
+    
+    /* Zero out the checksum field for hashing (Btrfs does this) */
+    memset((uint8_t*)node->hdr->csum, 0, 32);
+    
+    /* Calculate BLAKE2B hash of node */
+    uint8_t calc_csum[32];
+    blake2b(calc_csum, 32, node->buf, 4096);
+    
+    /* Restore original checksum for reference */
+    memcpy((uint8_t*)node->hdr->csum, expected_csum, 32);
+    
+    /* Compare checksums */
+    if (memcmp(calc_csum, expected_csum, 32) != 0) {
+        serial_printf("[btrfs] Node checksum mismatch at 0x%llx\n", node->hdr->bytenr);
+        return 0;
+    }
+    
     return 1;
 }
 
@@ -66,8 +88,8 @@ int btrfs_load_node(uint64_t bytenr, btrfs_node_t* out) {
     }
     out->hdr = (btrfs_node_header_t*)out->buf;
     if (!btrfs_verify_node(out)) {
-        serial_puts("[btrfs] Node checksum invalid (stub)\n");
-        /* Continue for now */
+        serial_printf("[btrfs] Node verification failed at bytenr=0x%llx\n", bytenr);
+        return -1;  /* Fail on bad checksum */
     }
     /* Insert into cache */
     node_cache[node_cache_next].bytenr = bytenr;

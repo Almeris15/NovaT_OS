@@ -5,6 +5,7 @@
 #include "../heap.h"
 #include "../panic.h"
 #include "../string.h"
+#include "../crypto.h"
 
 static btrfs_fs_t btrfs_fs;
 static btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
@@ -35,12 +36,34 @@ int btrfs_mount(const char* device) {
     /* Copy superblock */
     memcpy(&btrfs_fs.sb, buffer, sizeof(btrfs_superblock_t));
     
-    /* Verify magic number - simplified check for initial impl */
+    /* Verify magic number */
     if (btrfs_fs.sb.magic[0] != 0x5F ||
         btrfs_fs.sb.magic[1] != 0x42 ||
         btrfs_fs.sb.magic[2] != 0x48) {
         serial_puts("[btrfs] Invalid superblock signature\n");
         return -1;
+    }
+    
+    /* Verify superblock checksum with BLAKE2B */
+    uint8_t expected_csum[32];
+    memcpy(expected_csum, btrfs_fs.sb.checksum, 32);
+    
+    /* Zero out checksum field for hashing */
+    memset(btrfs_fs.sb.checksum, 0, 32);
+    
+    /* Calculate BLAKE2B of superblock (first 4096 bytes) */
+    uint8_t calc_csum[32];
+    blake2b(calc_csum, 32, &btrfs_fs.sb, 4096);
+    
+    /* Restore checksum */
+    memcpy(btrfs_fs.sb.checksum, expected_csum, 32);
+    
+    /* Compare checksums */
+    if (memcmp(calc_csum, expected_csum, 32) != 0) {
+        serial_printf("[btrfs] Superblock checksum mismatch - filesystem may be corrupted\n");
+        /* Continue anyway but log warning */
+    } else {
+        serial_puts("[btrfs] Superblock checksum verified\n");
     }
     
     serial_printf("[btrfs] Filesystem mounted successfully\n");

@@ -13,9 +13,11 @@
 #define ATA_PRIMARY_CONTROL  0x3F6
 
 /* ATA Commands */
-#define ATA_CMD_READ_SECTORS   0x20
-#define ATA_CMD_WRITE_SECTORS  0x30
-#define ATA_CMD_IDENTIFY       0xEC
+#define ATA_CMD_READ_SECTORS    0x20   /* LBA28 Read */
+#define ATA_CMD_WRITE_SECTORS   0x30   /* LBA28 Write */
+#define ATA_CMD_READ_SECTORS_EXT  0x24 /* LBA48 Read */
+#define ATA_CMD_WRITE_SECTORS_EXT 0x34 /* LBA48 Write */
+#define ATA_CMD_IDENTIFY        0xEC
 
 /* Status bits */
 #define ATA_STATUS_BSY   0x80

@@ -3,7 +3,7 @@ CC = x86_64-elf-gcc
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 LDFLAGS = -static -Wl,-PIE -nostdlib -Wl,-Ttext=0x400000
 
-PROGRAMS = hello fibonacci test test_signals test_pipes test_fork test_args_env test_files
+PROGRAMS = hello fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor
 
 .PHONY: all clean
 
@@ -65,7 +65,28 @@ test_files: test_files.c ../kernel/libc.c
 	x86_64-elf-objcopy -O binary test_files test_files.bin
 	@echo "Built: test_files"
 
+calc: calc.c ../kernel/libc.c
+	$(CC) $(CFLAGS) -o calc.o calc.c
+	$(CC) $(CFLAGS) -o libc_calc.o ../kernel/libc.c
+	x86_64-elf-ld $(LDFLAGS) -o calc calc.o libc_calc.o
+	x86_64-elf-objcopy -O binary calc calc.bin
+	@echo "Built: calc"
+
+fileutil: fileutil.c ../kernel/libc.c
+	$(CC) $(CFLAGS) -o fileutil.o fileutil.c
+	$(CC) $(CFLAGS) -o libc_fileutil.o ../kernel/libc.c
+	x86_64-elf-ld $(LDFLAGS) -o fileutil fileutil.o libc_fileutil.o
+	x86_64-elf-objcopy -O binary fileutil fileutil.bin
+	@echo "Built: fileutil"
+
+editor: editor.c ../kernel/libc.c
+	$(CC) $(CFLAGS) -o editor.o editor.c
+	$(CC) $(CFLAGS) -o libc_editor.o ../kernel/libc.c
+	x86_64-elf-ld $(LDFLAGS) -o editor editor.o libc_editor.o
+	x86_64-elf-objcopy -O binary editor editor.bin
+	@echo "Built: editor"
+
 clean:
-	rm -f *.o hello fibonacci test test_signals test_pipes test_fork test_args_env test_files *.bin
+	rm -f *.o hello fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor *.bin
 	@echo "Cleaned"
 
