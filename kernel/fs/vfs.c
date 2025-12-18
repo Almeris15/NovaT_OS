@@ -5,8 +5,11 @@
 #include "../heap.h"
 #include "../string.h"
 #include "../pipe.h"
+#include "../task.h"
+#include "../signal.h"
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 #define VFS_MAX_FILESYSTEMS 4
 
@@ -156,7 +159,6 @@ int vfs_close(int fd) {
     
     /* Check if it's a pipe FD */
     extern int is_pipe_fd(int fd);
-    extern void pipe_close_end(void* pipe, int is_write_end);
     extern pipe_t pipes[64];
     if (is_pipe_fd(fd)) {
         int pipe_id = fd >> 1;
@@ -222,8 +224,6 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
         int result = pipe_write(&pipes[pipe_id], buffer, size);
         if (result < 0) {
             /* Broken pipe: send SIGPIPE to current task */
-            extern void signal_send(uint32_t target_pid, int signum);
-            extern task_t* task_current(void);
             task_t* cur = task_current();
             if (cur) signal_send(cur->pid, 13); /* SIGPIPE */
         }

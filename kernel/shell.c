@@ -8,6 +8,7 @@
 #include "fs/btrfs.h"
 #include "syscall.h"
 #include "paging.h"
+#include "task.h"
 
 #define SHELL_BUF 256
 #define MAX_PATH 256
@@ -88,7 +89,6 @@ static void cmd_mem(void) {
 }
 
 static void cmd_ps(void) {
-    extern void task_list_all(void);
     task_list_all();
 }
 
@@ -132,8 +132,7 @@ static void cmd_touch(const char* path) {
         console_write("touch: only supported under /mem (volatile)\n");
         return;
     }
-    extern int vfs_create_mem(const char* path);
-    if (vfs_create_mem(path) == 0) {
+    if (vfs_create_mem(path, 0, 0644) == 0) {
         console_printf("Created: %s\n", path);
     } else {
         console_printf("touch: failed: %s\n", path);
@@ -176,12 +175,10 @@ static void cmd_echo(int argc, char* argv[]) {
     if (!append) {
         /* Overwrite: unlink if exists, then create */
         vfs_unlink(path);
-        extern int vfs_create_mem(const char* path);
-        vfs_create_mem(path);
+        vfs_create_mem(path, 0, 0644);
     } else {
         /* Ensure exists for append */
-        extern int vfs_create_mem(const char* path);
-        vfs_create_mem(path);
+        vfs_create_mem(path, 0, 0644);
     }
     int fd = vfs_open(path);
     if (fd < 0) { console_write("echo: cannot open file\n"); return; }
@@ -304,8 +301,7 @@ static void cmd_mkdir(const char* path) {
     }
 
     /* For now, we create marker files as directories */
-    extern int vfs_create_mem(const char* p);
-    if (vfs_create_mem(full_path) == 0) {
+    if (vfs_create_mem(full_path, 0, 0644) == 0) {
         console_printf("Created directory: %s\n", full_path);
     } else {
         console_printf("mkdir: failed to create: %s\n", full_path);
@@ -350,8 +346,8 @@ static void cmd_kill(int argc, char* argv[]) {
 static void cmd_testpipe(void) {
     console_write("[Test] Creating pipe...\n");
     int fds[2];
-    extern int pipe(int fds[2]);
-    if (pipe(fds) != 0) {
+    extern int sys_pipe(int* fds);
+    if (sys_pipe(fds) != 0) {
         console_write("testpipe: pipe() failed\n");
         return;
     }
@@ -449,23 +445,6 @@ static void cmd_date(void) {
     uint64_t minutes = (seconds % 3600) / 60;
     uint64_t secs = seconds % 60;
     console_printf("Uptime: %llu hours %llu minutes %llu seconds\n", hours, minutes, secs);
-}
-
-static void cmd_exec(int argc, char* argv[]) {
-    if (argc < 1 || !argv[0] || !argv[0][0]) {
-        console_write("exec: missing path\n");
-        return;
-    }
-    const char* path = argv[0];
-    int prog_argc = argc - 1;  /* argc counts the command name, subtract it */
-    const char** prog_argv = (const char**)&argv[1];
-    
-    int rc = sys_exec_with_args(path, prog_argc, prog_argv);
-    if (rc != 0) {
-        console_write("exec: failed to load program\n");
-    } else {
-        console_write("exec: program loaded; will enter user mode on schedule\n");
-    }
 }
 
 void shell_run(void) {

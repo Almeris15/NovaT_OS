@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "vmm.h"
+#include "serial.h"
 
 /* IDT Gate Descriptor (64-bit is 16 bytes) */
 typedef struct {
@@ -69,6 +70,10 @@ void idt_init(void) {
     
     for (int i = 0; i < IDT_ENTRIES; i++) {
         idt_set_entry(i, isr_stub_table[i], 0x08, flags);
+        /* Set IST1 for double fault (vector 8) to use separate stack */
+        if (i == 8) {
+            idt[i].ist = 1;
+        }
     }
 
     /* Set IDT pointer */
@@ -86,7 +91,7 @@ void idt_install(void) {
 }
 
 /* Exception names for debugging */
-static const char* exception_names[] = {
+static const char* exception_names[] __attribute__((unused)) = {
     "Division by Zero",
     "Debug",
     "Non-maskable Interrupt",
@@ -111,6 +116,30 @@ static const char* exception_names[] = {
 
 /* Exception handler stub (called by asm stubs) */
 void exception_handler(int num, uint64_t err_code) {
+    /* Log to serial immediately */
+    serial_puts("\r\n[EXCEPTION] num=");
+    char buf[16];
+    int i = 0;
+    uint32_t n = num;
+    do {
+        buf[i++] = '0' + (n % 10);
+        n /= 10;
+    } while (n > 0);
+    while (i > 0) {
+        serial_putc(buf[--i]);
+    }
+    serial_puts(" err=");
+    i = 0;
+    uint64_t e = err_code;
+    do {
+        buf[i++] = '0' + (e % 10);
+        e /= 10;
+    } while (e > 0);
+    while (i > 0) {
+        serial_putc(buf[--i]);
+    }
+    serial_puts("\r\n");
+    
     /* Page fault (exception 14) */
     if (num == 14) {
         uint64_t cr2;
@@ -119,24 +148,10 @@ void exception_handler(int num, uint64_t err_code) {
         return;
     }
     
-    if (num < 20) {
-        volatile uint16_t* vga = (uint16_t*)0xB8000;
-        const char* name = exception_names[num];
-        
-        /* Print exception info */
-        const char* prefix = "EXCEPTION: ";
-        int col = 0;
-        for (const char* p = prefix; *p; p++, col++) {
-            vga[col] = (*p) | ((0x4C) << 8); /* Light Red on Red */
-        }
-        for (const char* p = name; *p; p++, col++) {
-            vga[col] = (*p) | ((0x4C) << 8);
-        }
-    }
-    
-    /* Halt */
+    /* Don't try to print to VGA during exception - causes more exceptions! */
+    /* Just halt */
     for (;;) {
-        __asm__ __volatile__("hlt");
+        __asm__ __volatile__("cli; hlt");
     }
 }
 

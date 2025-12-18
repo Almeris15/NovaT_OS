@@ -268,6 +268,7 @@ static void age_ready_tasks(void) {
 /* Save current context, pick next, and build a frame for a task switch. */
 uint64_t scheduler_tick(irq_frame_t* frame) {
     if (!current_task) {
+        /* No scheduler running yet */
         return 0;
     }
 

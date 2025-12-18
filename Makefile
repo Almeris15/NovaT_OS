@@ -33,8 +33,8 @@ ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(ASM_SOURCES))
 # C source files
 C_SOURCES := kernel.c console.c framebuffer.c debug.c paging.c timer.c heap.c keyboard.c task.c \
              ipc.c sync.c serial.c panic.c syscall.c vmm.c usermode.c \
-             string.c gdt.c idt.c block.c elf.c libc.c shell.c crypto.c \
-             drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c
+             string.c gdt.c idt.c block.c elf.c shell.c crypto.c cow.c signal.c pipe.c \
+             drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c fs/devfs.c
 
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
@@ -43,7 +43,7 @@ ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
 
 # QEMU configuration
 QEMU := qemu-system-x86_64
-QEMU_FLAGS := -cpu qemu64 -drive format=raw,file=$(OS_IMG) -m 128M
+QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 
 # Default target
@@ -55,7 +55,7 @@ $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
 # Assemble bootloader
-$(BOOT_BIN): $(BOOT_DIR)/boot.asm | $(BUILD_DIR)
+$(BOOT_BIN): $(BOOT_DIR)/boot.asm $(KERNEL_BIN) | $(BUILD_DIR)
 	@echo "[AS] Assembling bootloader: $<"
 	@$(AS) -f bin $< -o $@
 	@echo "[AS] ✓ Bootloader assembled successfully"
@@ -64,8 +64,9 @@ $(BOOT_BIN): $(BOOT_DIR)/boot.asm | $(BUILD_DIR)
 $(OS_IMG): $(BOOT_BIN) $(KERNEL_BIN)
 	@echo "[IMG] Creating disk image: $@"
 	@dd if=/dev/zero of=$@ bs=512 count=2880 status=none
-	@dd if=$(BOOT_BIN) of=$@ conv=notrunc status=none
-	@dd if=$(KERNEL_BIN) of=$@ bs=512 seek=1 conv=notrunc status=none
+	@dd if=$(BOOT_BIN) of=$@ conv=notrunc status=none bs=512 count=1
+	@dd if=$(BOOT_BIN) of=$@ conv=notrunc status=none bs=512 skip=1 seek=1
+	@dd if=$(KERNEL_BIN) of=$@ bs=512 seek=10 conv=notrunc status=none
 	@echo "[IMG] ✓ OS image created successfully"
 	@echo "======================================"
 	@echo "✓ BUILD SUCCESSFUL - NovaT_OS is ready!"
@@ -107,9 +108,9 @@ $(BUILD_DIR)/%.o: $(FS_DIR)/%.c | $(BUILD_DIR)
 .PHONY: run
 run: $(OS_IMG)
 	@echo "[QEMU] Launching NovaT_OS..."
-	@echo "[QEMU] Using curses display (terminal-based)"
-	@echo "[QEMU] Press Esc+2 for monitor, Esc+1 for console, Esc+3 to quit"
-	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -display curses
+	@echo "[QEMU] Press Ctrl+Alt+2 for monitor, Ctrl+Alt+1 for console"
+	@echo "[QEMU] Press Ctrl+C to quit"
+	@$(QEMU) $(QEMU_FLAGS)
 
 # Run in QEMU with serial output
 .PHONY: run-serial
@@ -118,7 +119,7 @@ run-serial: $(OS_IMG)
 	@echo "[QEMU] Press Ctrl+A then X to exit"
 	@echo "[QEMU] Note: OS uses VGA text mode, serial output may be limited"
 	@echo "========================================"
-	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic
+	@LC_ALL=C /usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic 2>/dev/null
 
 # Run in QEMU with debugging
 .PHONY: debug

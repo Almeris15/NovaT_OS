@@ -87,3 +87,14 @@ uint32_t paging_free_frames(void) {
     }
     return free;
 }
+
+/* Allocate a physical frame for CoW - returns physical address */
+uint64_t paging_allocate_frame(void) {
+    return (uint64_t)paging_alloc_frame();
+}
+
+/* Free a specific physical frame for CoW */
+void paging_free_frame_at(uint64_t paddr) {
+    if (paddr == 0) return;
+    paging_free_frame((uint32_t)paddr);
+}

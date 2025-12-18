@@ -182,7 +182,7 @@ void framebuffer_clear(color_t color) {
 /* Draw a character at specific position */
 void framebuffer_putchar(char c, uint32_t x, uint32_t y, color_t fg, color_t bg) {
     if (!fb_initialized) return;
-    if (c < 0 || c >= 128) c = '?';
+    if ((unsigned char)c >= 128) c = '?';
     
     const uint8_t* glyph = font_8x16[(uint8_t)c];
     

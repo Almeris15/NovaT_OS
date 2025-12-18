@@ -4,7 +4,7 @@
 #include "string.h"
 
 #define MAX_PIPES 64
-static pipe_t pipes[MAX_PIPES];
+pipe_t pipes[MAX_PIPES];  /* Non-static so vfs.c can access it */
 static int pipes_used = 0;
 
 int pipe_create(int* write_fd) {
@@ -26,12 +26,6 @@ int pipe_create(int* write_fd) {
     
     serial_printf("[pipe] Created pipe %d: read_fd=%d, write_fd=%d\n", pipe_id, read_fd, *write_fd);
     return read_fd;
-}
-
-static pipe_t* get_pipe(int fd) {
-    int pipe_id = fd >> 1;
-    if (pipe_id < 0 || pipe_id >= pipes_used) return NULL;
-    return &pipes[pipe_id];
 }
 
 int pipe_read(pipe_t* pipe, void* buffer, uint32_t size) {

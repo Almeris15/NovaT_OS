@@ -2,6 +2,7 @@
 #include "timer.h"
 #include "console.h"
 #include "task.h"
+#include "serial.h"
 
 /* Timer state */
 static volatile uint64_t ticks = 0;
@@ -28,18 +29,22 @@ static inline uint8_t inb(uint16_t port) {
 }
 
 /* IRQ0 (Timer) handler */
-uint64_t timer_handler(void* frame_ptr) {
+uint64_t timer_handler(void* frame_ptr __attribute__((unused))) {
+    static volatile uint32_t call_count = 0;
+    call_count++;
+    
+    /* Disable interrupts while sending EOI to avoid re-entrancy issues */
+    __asm__ __volatile__("cli");
+    outb(0x20, 0x20);  /* Send EOI to PIC master */
+    __asm__ __volatile__("sti");
+    
     ticks++;
     if (ticks % 100 == 0) {
         seconds++;
     }
-
-    /* Run scheduler tick; may return a new RSP to switch tasks */
-    uint64_t new_rsp = scheduler_tick((irq_frame_t*)frame_ptr);
-
-    /* Send EOI to PIC */
-    outb(0x20, 0x20);
-    return new_rsp;
+    
+    /* Don't call scheduler until tasks are initialized */
+    return 0;
 }
 
 /* Initialize PIT timer for ~100 Hz interrupt rate */

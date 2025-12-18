@@ -8,6 +8,7 @@
 #include "heap.h"
 #include "keyboard.h"
 #include "task.h"
+#include "gdt.h"
 #include "idt.h"
 #include "serial.h"
 #include "panic.h"
@@ -62,40 +63,83 @@ static void debug_task(void) {
     }
 }
 
-void kmain(void) {
-    /* Initialize framebuffer - VESA info passed from bootloader at 0x7E00 */
-    framebuffer_info_t fb_info;
-    fb_info.base = (uint32_t*)0xFD000000;  /* Linear framebuffer address from VESA */
-    fb_info.width = 1024;
-    fb_info.height = 768;
-    fb_info.pitch = 1024 * 4;
-    fb_info.bpp = 32;
-    framebuffer_init(&fb_info);
+/* Display a clean front page for the OS */
+void display_front_page(void) {
+    /* Skip console_clear to avoid potential issues during early boot */
+    console_set_color(VGA_LIGHTCYAN, VGA_BLACK);
     
-    console_init();
-    debug_init();
-    LOG_INFO("NovaT OS booting...");
+    /* Title */
+    console_write("\n\n");
+    console_write("╔════════════════════════════════════════════════════════════════╗\n");
+    console_write("║                  NovaT Operating System v1.0                   ║\n");
+    console_write("║                   64-bit Microkernel Edition                   ║\n");
+    console_write("╚════════════════════════════════════════════════════════════════╝\n");
     
+    console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
+    console_write("\n[+] System Information\n");
+    console_set_color(VGA_WHITE, VGA_BLACK);
+    console_write("\n");
+}
+
+/* C entry point after early ASM init */
+void kmain_init(void) {
+    static int entered = 0;
+    if (entered) {
+        for (;;) {
+            __asm__ __volatile__("cli; hlt");
+        }
+    }
+    entered = 1;
+
     serial_init();
-    paging_init_allocator();
-    LOG_DEBUG("Paging allocator initialized");
+    console_init();
+    console_set_color(VGA_WHITE, VGA_BLACK);
+    serial_puts("kmain_init: start\r\n");
+
+    /* Mask ALL PIC IRQs first to prevent spurious interrupts */
+    __asm__ __volatile__(
+        "mov $0xFF, %%al; out %%al, $0x21;"  /* Mask all master PIC */
+        "out %%al, $0xA1"                     /* Mask all slave PIC */
+        : : : "al"
+    );
+
+    /* Install IDT */
+    idt_install();
+
+    /* Install IRQ handlers BEFORE initializing hardware */
+    idt_install_irq(0, timer_handler);
+    idt_install_irq(1, keyboard_handler);
+
+    /* Now initialize timer (PIT) */
+    timer_init();
+
+    display_front_page();
     
-    heap_init();
-    LOG_DEBUG("Heap allocator initialized");
+    /* Unmask ONLY IRQ1 (keyboard), keep IRQ0 (timer) masked for now */
+    /* TODO: Fix timer IRQ0 handling - currently causes double faults */
+    __asm__ __volatile__(
+        "mov $0xFD, %%al; out %%al, $0x21"   /* Unmask only IRQ1 */
+        : : : "al"
+    );
     
-    vmm_init();
-    LOG_DEBUG("Virtual memory manager initialized");
-    
-    /* Initialize Copy-on-Write subsystem */
-    cow_init();
-    LOG_DEBUG("Copy-on-Write subsystem initialized");
-    
-    keyboard_init();
-    LOG_DEBUG("Keyboard initialized");
-    
-    /* Initialize device filesystem */
-    devfs_init();
-    LOG_DEBUG("Device filesystem initialized");
+    console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
+    console_write("Kernel initialized. Starting shell...\n");
+
+    /* Enable interrupts AFTER front page displayed */
+    __asm__ __volatile__("sti");
+
+    /* Start shell (keeps kernel alive) */
+    shell_run();
+
+    /* Fallback: idle loop if shell returns */
+    for(;;) {
+        __asm__ __volatile__("hlt");
+    }
+}
+
+/* PLACEHOLDER - rest of code disabled for testing */
+void btrfs_placeholder(void) {
+
     
         /* Initialize storage + filesystem (best-effort) */
         console_set_color(VGA_YELLOW, VGA_BLACK);

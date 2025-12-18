@@ -124,8 +124,8 @@ int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
         outb(ATA_PRIMARY_SECTOR, count & 0xFF);          /* Low byte */
         
         /* LBA address (high then low 24 bits) */
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 40) & 0xFF);  /* High */
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, ((uint64_t)lba >> 40) & 0xFF);  /* High */
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);
@@ -184,8 +184,8 @@ int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
         outb(ATA_PRIMARY_SECTOR, count & 0xFF);          /* Low byte */
         
         /* LBA address (high then low 24 bits) */
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 40) & 0xFF);  /* High */
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, ((uint64_t)lba >> 40) & 0xFF);  /* High */
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);

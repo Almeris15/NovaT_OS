@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "keyboard.h"
 #include "console.h"
+#include "serial.h"
 
 /* Keyboard state */
 static char key_buffer[256];
@@ -39,6 +40,10 @@ static inline void outb(uint16_t port, uint8_t value) {
 /* Keyboard IRQ handler (IRQ1) */
 uint64_t keyboard_handler(void* frame_ptr) {
     (void)frame_ptr; /* Unused for now */
+    
+    /* Send EOI to PIC first */
+    outb(0x20, 0x20);
+    
     uint8_t scancode = inb(0x60);
     uint8_t released = scancode & 0x80;
     scancode &= 0x7F;
@@ -71,15 +76,10 @@ uint64_t keyboard_handler(void* frame_ptr) {
                 key_buffer[buffer_tail] = ch;
                 buffer_tail = (buffer_tail + 1) % 256;
                 buffer_count++;
-                
-                /* Echo to console */
-                console_putchar(ch);
             }
         }
     }
     
-    /* Send EOI to PIC */
-    outb(0x20, 0x20);
     return 0; /* Do not request stack switch */
 }
 
@@ -100,6 +100,9 @@ uint8_t keyboard_available(void) {
 
 /* Get next key (blocking) */
 char keyboard_getchar(void) {
+    /* Ensure interrupts are enabled while waiting */
+    __asm__ __volatile__("sti");
+    
     while (!keyboard_available()) {
         __asm__ __volatile__("hlt");
     }

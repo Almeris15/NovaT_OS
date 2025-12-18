@@ -109,12 +109,27 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 
 ## Status
 
-- Signal framework
-- Pipe IPC
-- Device files (/dev/null, /dev/zero, /dev/random)
-- Copy-on-write fork
-- Environment variables
-- Enhanced shell (top, date)
-- 5 test programs
+**Working:**
+- ✅ Bootloader (BIOS LBA, 198 sectors)
+- ✅ 64-bit kernel (long mode, paging, GDT/IDT)
+- ✅ VGA console with front page display
+- ✅ Keyboard interrupts (IRQ1) and shell
+- ✅ Signal framework, pipe IPC, device files
+- ✅ Copy-on-write fork, environment variables
+- ✅ Enhanced shell (18 commands)
+- ✅ 5 test programs
 
-## Build
+**Known Issues:**
+- ⚠️ Timer IRQ (IRQ0) disabled – causes double faults (see **Timer IRQ Issue** below)
+- ⚠️ Scheduler not running (no preemptive multitasking yet)
+
+## Timer IRQ Issue
+
+The timer interrupt (IRQ0 from PIT) currently causes a double fault exception when fired by real hardware. The manual `int $0x20` instruction works perfectly, but hardware timer events fail during interrupt processing. This is likely due to:
+- Stack alignment or corruption in the IRQ dispatch assembly
+- Interrupt frame format issues specific to hardware delivery timing
+- CPU state synchronization with QEMU
+
+**Workaround:** Timer remains masked; system uses keyboard interrupts instead.
+
+**Fix Required:** Debug the `irq_common` assembly routine in `kernel/idt.asm` to identify stack/memory corruption during hardware IRQ delivery.

@@ -159,8 +159,8 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     
     for (uint64_t va = stack_page_start; va < stack_page_end; va += 4096ULL) {
         /* Check if page already mapped before allocating */
-        pte_t* pte = vmm_get_pte((page_table_t*)task->page_table, va);
-        if (!pte || !(*pte & PTE_PRESENT)) {
+        uint64_t existing = vmm_get_physical((page_table_t*)task->page_table, va);
+        if (!existing) {
             uint64_t paddr = paging_alloc_frame();
             if (!paddr) {
                 serial_puts("[elf] OOM mapping argv stack\n");
