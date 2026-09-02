@@ -27,6 +27,17 @@ log_level_t debug_get_level(void);
 /* Log a message at specified level */
 void debug_log(log_level_t level, const char* file, int line, const char* func, const char* fmt, ...);
 
+/* Boot-phase tracking: announce a boot phase and optionally pause execution
+ * if a pause phase is configured. This centralizes high-level boot progress
+ * logging so tests can advance/inspect phases reliably. */
+void debug_phase(const char* phase);
+
+/* Configure a phase name to pause on (exact match). Pass NULL to disable. */
+void debug_set_pause_phase(const char* phase_name);
+
+/* Continue from a paused phase (clears the pause flag). */
+void debug_continue_phase(void);
+
 /* Convenience macros for logging */
 #define LOG_TRACE(...) debug_log(LOG_TRACE, __FILE__, __LINE__, __func__, __VA_ARGS__)
 #define LOG_DEBUG(...) debug_log(LOG_DEBUG, __FILE__, __LINE__, __func__, __VA_ARGS__)

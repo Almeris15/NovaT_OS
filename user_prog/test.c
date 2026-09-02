@@ -1,13 +1,13 @@
 /* Test program that exercises multiple features */
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 int main(int argc, const char** argv) {
     printf("=== Test Program ===\n");
-    printf("PID: %d\n", getpid());
+    printf("PID: %u\n", getpid());
     
     /* Test string functions */
     char buf[128];
-    strcpy(buf, "Hello ");
+    strlcpy(buf, "Hello ", sizeof(buf));
     strcat(buf, "World");
     printf("String concat: %s\n", buf);
     
@@ -24,7 +24,7 @@ int main(int argc, const char** argv) {
     if (argc > 1) {
         printf("Your arguments:\n");
         for (int i = 1; i < argc; i++) {
-            printf("  %d: '%s' (len=%d)\n", i, argv[i], strlen(argv[i]));
+            printf("  %d: '%s' (len=%zu)\n", i, argv[i], strlen(argv[i]));
         }
     }
     
@@ -35,5 +35,4 @@ int main(int argc, const char** argv) {
     
     printf("Test complete!\n");
     exit(0);
-    return 0;
 }

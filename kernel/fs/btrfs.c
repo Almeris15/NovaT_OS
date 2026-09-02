@@ -27,15 +27,16 @@ int btrfs_mount(const char* device) {
     btrfs_fs.device = device;
 
     /* Read superblock (assume at LBA 0) via block layer */
-    uint8_t buffer[512];
-    if (block_read(device, 0, 1, buffer) != 1) {
+    uint8_t buffer[4096];
+    /* Read full 4KB superblock (some btrfs metadata spans the full sector) */
+    if (block_read(device, 0, 8, buffer) != 8) {
         serial_puts("[btrfs] Failed to read superblock\n");
         return -1;
     }
-    
-    /* Copy superblock */
+
+    /* Copy minimal superblock structure into runtime state */
     memcpy(&btrfs_fs.sb, buffer, sizeof(btrfs_superblock_t));
-    
+
     /* Verify magic number */
     if (btrfs_fs.sb.magic[0] != 0x5F ||
         btrfs_fs.sb.magic[1] != 0x42 ||
@@ -46,16 +47,17 @@ int btrfs_mount(const char* device) {
     
     /* Verify superblock checksum with BLAKE2B */
     uint8_t expected_csum[32];
-    memcpy(expected_csum, btrfs_fs.sb.checksum, 32);
-    
-    /* Zero out checksum field for hashing */
-    memset(btrfs_fs.sb.checksum, 0, 32);
-    
-    /* Calculate BLAKE2B of superblock (first 4096 bytes) */
+    /* Copy expected checksum from the raw buffer (checksum is at start) */
+    memcpy(expected_csum, buffer, 32);
+
+    /* Zero out checksum bytes in the copy used for hashing */
+    memset(buffer, 0, 32);
+
+    /* Calculate BLAKE2B of the raw superblock (4 KiB) */
     uint8_t calc_csum[32];
-    blake2b(calc_csum, 32, &btrfs_fs.sb, 4096);
-    
-    /* Restore checksum */
+    blake2b(calc_csum, 32, buffer, 4096);
+
+    /* Restore checksum in runtime copy */
     memcpy(btrfs_fs.sb.checksum, expected_csum, 32);
     
     /* Compare checksums */
@@ -67,8 +69,9 @@ int btrfs_mount(const char* device) {
     }
     
     serial_printf("[btrfs] Filesystem mounted successfully\n");
-    serial_printf("[btrfs] Total size: %d bytes\n", btrfs_fs.sb.total_bytes);
-    serial_printf("[btrfs] Used: %d bytes\n", btrfs_fs.sb.bytes_used);
+    /* total_bytes / bytes_used are 64-bit; print as hex to avoid mismatched va_arg */
+    serial_printf("[btrfs] Total size: %lu bytes\n", (unsigned long)btrfs_fs.sb.total_bytes);
+    serial_printf("[btrfs] Used: %lu bytes\n", (unsigned long)btrfs_fs.sb.bytes_used);
     serial_printf("[btrfs] Sector size: %d, Node size: %d\n",
                  btrfs_fs.sb.sectorsize, btrfs_fs.sb.nodesize);
     
@@ -80,7 +83,7 @@ int btrfs_mount(const char* device) {
 int btrfs_read_inode(uint64_t inode_num, btrfs_inode_item_t* inode) {
     if (!inode) return -1;
     
-    serial_printf("[btrfs] Reading inode %d\n", inode_num);
+    serial_printf("[btrfs] Reading inode %llu\n", (unsigned long long)inode_num);
 
     btrfs_key_t key = { .objectid = inode_num, .type = BTRFS_INODE_ITEM, .offset = 0 };
     btrfs_search_result_t res;
@@ -140,7 +143,8 @@ int btrfs_read(int fd, void* buffer, uint32_t size) {
     uint64_t file_size = open_files[fd].size;
     if (pos >= file_size) return 0;
 
-    serial_printf("[btrfs] Reading %d bytes from inode %d at offset %d\n", size, inode_num, pos);
+    serial_printf("[btrfs] Reading %u bytes from inode %llu at offset %llu\n", size,
+                  (unsigned long long)inode_num, (unsigned long long)pos);
 
     uint32_t remaining = size;
     uint8_t* out = (uint8_t*)buffer;
@@ -312,12 +316,18 @@ int btrfs_readdir(const char* path) {
         if (btrfs_leaf_get_item(&res.leaf, i, &ih) != 0) break;
         if (ih.key.objectid != dir_inode || ih.key.type != BTRFS_DIR_ITEM) continue;
         btrfs_dir_item_t* di = (btrfs_dir_item_t*)btrfs_leaf_item_ptr(&res.leaf, &ih);
+        if (!di) continue;
         const char* nm = (const char*)((uint8_t*)di + sizeof(btrfs_dir_item_t));
         char name_buf[256];
         int len = (di->name_len < 255) ? di->name_len : 255;
-        memcpy(name_buf, nm, len);
-        name_buf[len] = '\0';
-        serial_printf("[btrfs]  - %s (inode=%d)\n", name_buf, (uint64_t)di->location);
+        size_t copy_len = (size_t)len;
+        if (safe_memcpy(name_buf, sizeof(name_buf) - 1, nm, copy_len) != 0) {
+            /* Truncate if overflow would occur */
+            copy_len = sizeof(name_buf) - 1;
+            memcpy(name_buf, nm, copy_len);
+        }
+        name_buf[copy_len] = '\0';
+        serial_printf("[btrfs]  - %s (inode=%lu)\n", name_buf, (unsigned long)di->location);
     }
     return 0;
 }

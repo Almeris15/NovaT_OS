@@ -7,15 +7,31 @@
 #include <string.h>
 
 static page_table_t* kernel_page_table = NULL;
+static page_table_t kernel_page_table_storage;
+
+/* Small helper to print 64-bit hex via serial without relying on printf */
+static void serial_puthex64(uint64_t v) {
+    char buf[19];
+    const char *hex = "0123456789ABCDEF";
+    buf[0] = '0'; buf[1] = 'x';
+    for (int i = 0; i < 16; ++i) {
+        buf[17 - i] = hex[v & 0xF];
+        v >>= 4;
+    }
+    buf[18] = '\0';
+    serial_puts(buf);
+}
 
 void vmm_init(void) {
     /* Get current page table (set up by bootloader) */
     uint64_t cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
     
-    kernel_page_table = (page_table_t*)malloc(sizeof(page_table_t));
-    ASSERT(kernel_page_table != NULL);
-    kernel_page_table->pml4 = (uint64_t*)cr3;
+    /* Use static storage for the kernel page table wrapper to avoid using
+     * malloc during early initialization.
+     */
+    kernel_page_table = &kernel_page_table_storage;
+    kernel_page_table->pml4 = (uint64_t*)(cr3 + KERNEL_BASE);
     
     /* Enable NX (No-Execute) if supported: set EFER.NXE */
     const uint32_t MSR_EFER = 0xC0000080;
@@ -31,6 +47,36 @@ void vmm_init(void) {
     }
     
     serial_puts("[vmm] Initialized virtual memory manager\n");
+    /* Print configured physical bounds for sanity checks */
+    serial_puts("[vmm] PHYS_MEMORY_START="); serial_puthex64(PHYS_MEMORY_START);
+    serial_puts(" PHYS_MEMORY_END="); serial_puthex64(PHYS_MEMORY_END);
+    serial_puts("\n");
+}
+
+/* Helper: check that a physical frame value is within expected bounds. */
+static int phys_in_range(uint64_t phys) {
+    if (phys < PHYS_MEMORY_START) return 0;
+    if (phys >= PHYS_MEMORY_END) return 0;
+    return 1;
+}
+
+/* Safe write helper for page-table entries. Validates that when the
+ * present bit is set the physical frame being written lies within the
+ * expected early-boot physical memory range. This helps catch writes of
+ * kernel-virtual pointers or other corrupted values into page-table slots.
+ */
+static void safe_write_pte(uint64_t *entry, uint64_t value, const char *tag) {
+    if (value & PTE_PRESENT) {
+        uint64_t phys = value & ~0xFFFULL;
+        if (!phys_in_range(phys)) {
+            serial_puts("[vmm] BAD PTE WRITE: "); serial_puts(tag);
+            serial_puts(" val="); serial_puthex64(value);
+            serial_puts(" phys="); serial_puthex64(phys);
+            serial_puts("\n");
+            PANIC("Invalid PTE write");
+        }
+    }
+    *entry = value;
 }
 
 page_table_t* vmm_create_page_table(void) {
@@ -44,13 +90,13 @@ page_table_t* vmm_create_page_table(void) {
         return NULL;
     }
     
-    pt->pml4 = (uint64_t*)pml4_frame;
+    pt->pml4 = (uint64_t*)(pml4_frame + KERNEL_BASE);
     memset((void*)pt->pml4, 0, 4096);
     
     /* Copy kernel mappings (upper half) from kernel page table */
     if (kernel_page_table) {
         for (int i = 256; i < 512; i++) {
-            pt->pml4[i] = kernel_page_table->pml4[i];
+            safe_write_pte(&pt->pml4[i], kernel_page_table->pml4[i], "create:copy_kernel_pml4");
         }
     }
     
@@ -63,29 +109,40 @@ void vmm_destroy_page_table(page_table_t* pt) {
     /* Free user-space page tables (lower half only) */
     for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
         if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) continue;
-        
-        uint64_t* pdpt = (uint64_t*)(pt->pml4[pml4_idx] & ~0xFFF);
+
+        uint64_t pdpt_phys = pt->pml4[pml4_idx] & ~0xFFF;
+        uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
         for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
             if (!(pdpt[pdpt_idx] & PTE_PRESENT)) continue;
-            
-            uint64_t* pd = (uint64_t*)(pdpt[pdpt_idx] & ~0xFFF);
+
+            uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
+            uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
             for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
                 if (!(pd[pd_idx] & PTE_PRESENT)) continue;
-                
-                uint64_t* pt_table = (uint64_t*)(pd[pd_idx] & ~0xFFF);
-                paging_free_frame((uint64_t)pt_table);
+
+                uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
+                /* pt_table is mapped at kernel virtual alias; we don't need
+                 * the pt_table pointer here, only to free the physical frame.
+                 */
+                paging_free_frame(pt_phys);
             }
-            paging_free_frame((uint64_t)pd);
+            paging_free_frame(pd_phys);
         }
-        paging_free_frame((uint64_t)pdpt);
+        paging_free_frame(pdpt_phys);
     }
-    
-    paging_free_frame((uint64_t)pt->pml4);
+
+    /* Free the PML4 frame itself (pt->pml4 is a kernel-virtual pointer) */
+    {
+        uint64_t pml4_phys = (uint64_t)pt->pml4 - KERNEL_BASE;
+        paging_free_frame(pml4_phys);
+    }
     free(pt);
 }
 
 int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags) {
     if (!pt) return -1;
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] vaddr="); serial_puthex64(vaddr););
+    VMM_DEBUG_BLOCK(serial_puts(" paddr="); serial_puthex64(paddr); serial_puts("\n"););
     
     /* Extract indices */
     uint64_t pml4_idx = (vaddr >> 39) & 0x1FF;
@@ -95,36 +152,66 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     
     /* Get or create PDPT */
     uint64_t* pdpt;
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pml4["); serial_puthex64(pml4_idx); serial_puts("] = "); serial_puthex64(pt->pml4[pml4_idx]); serial_puts("\n"););
     if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
+        VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PDPT -> phys="); serial_puthex64(frame); serial_puts("\n"););
         if (!frame) return -1;
-        memset((void*)frame, 0, 4096);
-        pt->pml4[pml4_idx] = frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER);
+        /* Clear the newly allocated frame via kernel virtual mapping */
+        memset((void*)(frame + KERNEL_BASE), 0, 4096);
+        safe_write_pte(&pt->pml4[pml4_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pdpt");
     }
-    pdpt = (uint64_t*)(pt->pml4[pml4_idx] & ~0xFFF);
+    {
+        uint64_t pml4_phys = pt->pml4[pml4_idx] & ~0xFFF;
+        if (!phys_in_range(pml4_phys)) {
+            serial_puts("[vmm] SANITY FAIL: pml4 entry physical out-of-range: "); serial_puthex64(pml4_phys); serial_puts("\n");
+            PANIC("pml4 entry physical out-of-range");
+        }
+        pdpt = (uint64_t*)(pml4_phys + KERNEL_BASE);
+    }
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pdpt entry = "); serial_puthex64(pdpt[pdpt_idx]); serial_puts("\n"););
     
     /* Get or create PD */
     uint64_t* pd;
     if (!(pdpt[pdpt_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
+        VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PD -> phys="); serial_puthex64(frame); serial_puts("\n"););
         if (!frame) return -1;
-        memset((void*)frame, 0, 4096);
-        pdpt[pdpt_idx] = frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER);
+        memset((void*)(frame + KERNEL_BASE), 0, 4096);
+        safe_write_pte(&pdpt[pdpt_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pd");
     }
-    pd = (uint64_t*)(pdpt[pdpt_idx] & ~0xFFF);
+    {
+        uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
+        if (!phys_in_range(pd_phys)) {
+            serial_puts("[vmm] SANITY FAIL: pdpt entry physical out-of-range: "); serial_puthex64(pd_phys); serial_puts("\n");
+            PANIC("pdpt entry physical out-of-range");
+        }
+        pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+    }
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pd entry = "); serial_puthex64(pd[pd_idx]); serial_puts("\n"););
     
     /* Get or create PT */
     uint64_t* pt_table;
     if (!(pd[pd_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
+        VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PT -> phys="); serial_puthex64(frame); serial_puts("\n"););
         if (!frame) return -1;
-        memset((void*)frame, 0, 4096);
-        pd[pd_idx] = frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER);
+        memset((void*)(frame + KERNEL_BASE), 0, 4096);
+        safe_write_pte(&pd[pd_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pt");
     }
-    pt_table = (uint64_t*)(pd[pd_idx] & ~0xFFF);
+    {
+        uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
+        if (!phys_in_range(pt_phys)) {
+            serial_puts("[vmm] SANITY FAIL: pd entry physical out-of-range: "); serial_puthex64(pt_phys); serial_puts("\n");
+            PANIC("pd entry physical out-of-range");
+        }
+        pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
+    }
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pt_table["); serial_puthex64(pt_idx); serial_puts("] existing = "); serial_puthex64(pt_table[pt_idx]); serial_puts("\n"););
     
     /* Map page */
-    pt_table[pt_idx] = (paddr & ~0xFFF) | flags;
+    safe_write_pte(&pt_table[pt_idx], (paddr & ~0xFFF) | flags, "map:map_page");
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] wrote pt_table["); serial_puthex64(pt_idx); serial_puts("] = "); serial_puthex64(pt_table[pt_idx]); serial_puts("\n"););
     
     /* Flush TLB for this address */
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
@@ -141,15 +228,18 @@ void vmm_unmap_page(page_table_t* pt, uint64_t vaddr) {
     uint64_t pt_idx   = (vaddr >> 12) & 0x1FF;
     
     if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) return;
-    uint64_t* pdpt = (uint64_t*)(pt->pml4[pml4_idx] & ~0xFFF);
-    
+    uint64_t pdpt_phys = pt->pml4[pml4_idx] & ~0xFFF;
+    uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+
     if (!(pdpt[pdpt_idx] & PTE_PRESENT)) return;
-    uint64_t* pd = (uint64_t*)(pdpt[pdpt_idx] & ~0xFFF);
-    
+    uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
+    uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+
     if (!(pd[pd_idx] & PTE_PRESENT)) return;
-    uint64_t* pt_table = (uint64_t*)(pd[pd_idx] & ~0xFFF);
+    uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
+    uint64_t* pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
     
-    pt_table[pt_idx] = 0;
+    safe_write_pte(&pt_table[pt_idx], 0, "unmap:pt_clear");
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
 }
 
@@ -162,13 +252,16 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
     uint64_t pt_idx   = (vaddr >> 12) & 0x1FF;
     
     if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) return 0;
-    uint64_t* pdpt = (uint64_t*)(pt->pml4[pml4_idx] & ~0xFFF);
-    
+    uint64_t pdpt_phys = pt->pml4[pml4_idx] & ~0xFFF;
+    uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+
     if (!(pdpt[pdpt_idx] & PTE_PRESENT)) return 0;
-    uint64_t* pd = (uint64_t*)(pdpt[pdpt_idx] & ~0xFFF);
-    
+    uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
+    uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+
     if (!(pd[pd_idx] & PTE_PRESENT)) return 0;
-    uint64_t* pt_table = (uint64_t*)(pd[pd_idx] & ~0xFFF);
+    uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
+    uint64_t* pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
     
     if (!(pt_table[pt_idx] & PTE_PRESENT)) return 0;
     
@@ -177,18 +270,19 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
 
 void vmm_switch_page_table(page_table_t* pt) {
     if (!pt) return;
-    __asm__ __volatile__("mov %0, %%cr3" : : "r"((uint64_t)pt->pml4) : "memory");
+    /* pt->pml4 is a kernel-virtual pointer (phys + KERNEL_BASE). CR3 expects a
+     * physical address, so subtract KERNEL_BASE to obtain the frame physical.
+     */
+    uint64_t pml4_phys = (uint64_t)pt->pml4 - KERNEL_BASE;
+    __asm__ __volatile__("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
 }
 
 page_table_t* vmm_get_current_page_table(void) {
-    uint64_t cr3;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
-    
-    page_table_t* pt = (page_table_t*)malloc(sizeof(page_table_t));
-    if (pt) {
-        pt->pml4 = (uint64_t*)cr3;
-    }
-    return pt;
+    /* Return the kernel's current page table wrapper. Avoid malloc here
+     * because this function may be called very early during init when the
+     * heap is not yet available.
+     */
+    return kernel_page_table;
 }
 
 void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
@@ -196,7 +290,10 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
     uint64_t cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
     page_table_t pt_wrapper;
-    pt_wrapper.pml4 = (uint64_t*)cr3;
+    /* Convert CR3 (physical PML4 frame) into the kernel virtual alias so
+     * vmm_map_page and other helpers can dereference page-table entries.
+     */
+    pt_wrapper.pml4 = (uint64_t*)(cr3 + KERNEL_BASE);
     
     /* Check if page not present */
     if (!(error_code & 0x1)) {
@@ -248,6 +345,31 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
     /* Invalid page fault - log details and panic */
     serial_printf("[vmm] FATAL Page fault at 0x%x (error code: 0x%x)\n", 
                  faulting_addr, error_code);
+
+    /* Dump the page-table entries for the faulting address to aid diagnosis */
+    uint64_t fp_pml4 = (faulting_addr >> 39) & 0x1FF;
+    uint64_t fp_pdpt = (faulting_addr >> 30) & 0x1FF;
+    uint64_t fp_pd   = (faulting_addr >> 21) & 0x1FF;
+    uint64_t fp_pt   = (faulting_addr >> 12) & 0x1FF;
+    serial_puts("[vmm] Fault indices: PML4="); serial_puthex64(fp_pml4);
+    serial_puts(" PDPT="); serial_puthex64(fp_pdpt);
+    serial_puts(" PD="); serial_puthex64(fp_pd);
+    serial_puts(" PT="); serial_puthex64(fp_pt); serial_puts("\n");
+
+    uint64_t pml4_entry = pt_wrapper.pml4[fp_pml4];
+    serial_puts("[vmm] pml4[idx] = "); serial_puthex64(pml4_entry); serial_puts("\n");
+    if (pml4_entry & PTE_PRESENT) {
+        uint64_t *pdpt = (uint64_t*)((pml4_entry & ~0xFFF) + KERNEL_BASE);
+        serial_puts("[vmm] pdpt[idx] = "); serial_puthex64(pdpt[fp_pdpt]); serial_puts("\n");
+        if (pdpt[fp_pdpt] & PTE_PRESENT) {
+            uint64_t *pd = (uint64_t*)(((pdpt[fp_pdpt]) & ~0xFFF) + KERNEL_BASE);
+            serial_puts("[vmm] pd[idx] = "); serial_puthex64(pd[fp_pd]); serial_puts("\n");
+            if (pd[fp_pd] & PTE_PRESENT) {
+                uint64_t *pt_table = (uint64_t*)(((pd[fp_pd]) & ~0xFFF) + KERNEL_BASE);
+                serial_puts("[vmm] pt[idx] = "); serial_puthex64(pt_table[fp_pt]); serial_puts("\n");
+            }
+        }
+    }
     
     if (!(error_code & 0x1)) {
         serial_puts("[vmm] Page not present\n");
@@ -273,7 +395,7 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
     
     /* Copy user-space mappings (lower half) */
     for (int i = 0; i < 256; i++) {
-        dst->pml4[i] = src->pml4[i];
+        safe_write_pte(&dst->pml4[i], src->pml4[i], "clone:copy_pml4_user");
     }
     
     return dst;
@@ -287,7 +409,11 @@ int vmm_setup_user_stack(page_table_t* pt, uint64_t* stack_top_out) {
     /* Pages will be allocated on-demand via page faults */
     
     *stack_top_out = USER_STACK_TOP;
-    serial_printf("[vmm] User stack region: 0x%x (demand-paged)\n", USER_STACK_TOP);
+    /* Emit a compact COM1 breadcrumb instead of a formatted hex print
+     * here — formatted output in this hot early path has previously
+     * caused truncation during debugging. Use the breadcrumb to confirm
+     * we reached this point. */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'U', %%al; out %%al, %%dx" ::: "dx", "al");
     
     return 0;
 }

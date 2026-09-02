@@ -442,25 +442,28 @@ setup_page_tables:
     ; Setup PML4 (at 0x70000)
     mov dword [0x70000], 0x71003  ; Point to PDPT, present+write
     mov dword [0x70004], 0         ; High dword
+    ; Mirror lower-half PML4 entry into upper half (PML4[511]) so the
+    ; kernel high-half virtual range maps the same physical memory. This
+    ; allows the kernel to access physical addresses via KERNEL_BASE + paddr.
+    mov dword [0x70000 + 256*8], 0x71003
+    mov dword [0x70000 + 256*8 + 4], 0
 
     ; Setup PDPT (at 0x71000)
     mov dword [0x71000], 0x72003  ; Point to first PD, present+write
     mov dword [0x71004], 0         ; High dword
-
-    ; Setup first PD (at 0x72000) - for first 2MB (0x000000-0x200000)
-    mov dword [0x72000], 0x73003  ; Point to first PT, present+write
-    mov dword [0x72004], 0         ; High dword
-
-    ; Setup first PT (at 0x73000) - map first 512 pages (2MB: 0x000000-0x200000)
-    mov edi, 0x73000
-    mov eax, 0x003         ; Present + Write
-    mov ecx, 512
-.map_pt1:
+    ; Setup first PD (at 0x72000) - map low physical memory using 2MB pages
+    ; Map enough entries to cover early physical memory (map first 16MB)
+    mov edi, 0x72000
+    mov ebx, 0x0          ; starting physical base
+    mov ecx, 8            ; 8 entries * 2MB = 16MB
+.map_pd_2mb:
+    mov eax, ebx
+    or eax, 0x83          ; Present + Write + PS (page-size = 2MB)
     mov dword [edi], eax
-    mov dword [edi + 4], 0  ; High dword
+    mov dword [edi + 4], 0
+    add ebx, 0x200000
     add edi, 8
-    add eax, 0x1000
-    loop .map_pt1
+    loop .map_pd_2mb
 
     ret
 

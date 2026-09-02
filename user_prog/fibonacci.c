@@ -1,5 +1,5 @@
 /* Fibonacci program using malloc and printf */
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 int main(int argc, const char** argv) {
     printf("Fibonacci Generator\n");

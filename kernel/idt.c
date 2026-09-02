@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "vmm.h"
+#include "paging.h"
 #include "serial.h"
 
 /* IDT Gate Descriptor (64-bit is 16 bytes) */
@@ -22,18 +23,43 @@ typedef struct {
 
 #define IDT_ENTRIES 256
 
-static idt_entry_t idt[IDT_ENTRIES];
+/* Note: we no longer use a static `idt[]` in BSS. The IDT is built into
+ * a runtime-allocated page (`idt_rt`) and `idt_ptr` references that page. */
 static idt_ptr_t idt_ptr;
 
-/* Helper: Create an IDT gate descriptor */
-static void idt_set_entry(int index, uint64_t offset, uint16_t selector, uint8_t flags) {
-    idt[index].offset_low  = offset & 0xFFFF;
-    idt[index].offset_mid  = (offset >> 16) & 0xFFFF;
-    idt[index].offset_high = (offset >> 32) & 0xFFFFFFFF;
-    idt[index].selector    = selector;
-    idt[index].ist         = 0;
-    idt[index].flags       = flags;
-    idt[index].reserved    = 0;
+/* Bounded spin control (diagnostic): loop briefly after loading IDT so
+ * COM1 breadcrumbs reach the serial log before a possible crash. The
+ * loop is bounded to avoid hanging the VM indefinitely. */
+volatile int idt_load_spin_timeout = 1000000;
+
+/* Safe hex printer to avoid varargs during early boot (top-level helper) */
+static void print_hex64(uint64_t v) {
+    const char *hex = "0123456789ABCDEF";
+    serial_puts("0x");
+    for (int hi = 15; hi >= 0; --hi) {
+        uint8_t nib = (v >> (hi * 4)) & 0xF;
+        serial_putc(hex[nib]);
+    }
+}
+
+/* Very-early COM1 helpers local to this file so we can emit deterministic
+ * byte-by-byte breadcrumbs even if higher-level serial code is unavailable.
+ */
+static inline void com1_putc(char c) {
+    __asm__ __volatile__("mov %0, %%al; mov $0x3F8, %%dx; out %%al, %%dx" :: "r"((unsigned char)c) : "al", "dx");
+}
+
+static void com1_puts(const char *s) {
+    while (*s) com1_putc(*s++);
+}
+
+static void com1_hex64(uint64_t v) {
+    const char *hex = "0123456789ABCDEF";
+    com1_puts("0x");
+    for (int hi = 15; hi >= 0; --hi) {
+        uint8_t nib = (v >> (hi * 4)) & 0xF;
+        com1_putc(hex[nib]);
+    }
 }
 
 /* Default interrupt handler (stub) */
@@ -55,7 +81,22 @@ static uint64_t default_irq_handler(void* frame) {
 
 /* Initialize IDT with interrupt stub handlers */
 void idt_init(void) {
-    memset(idt, 0, sizeof(idt));
+    /* Breadcrumb: entered idt_init */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'0', %%al; out %%al, %%dx" ::: "dx", "al");
+    /* Build the IDT into a page allocated at runtime in the higher-half
+     * address space. Allocate a physical frame and map it to a chosen
+     * high-half virtual address so we can write the descriptors into an
+     * address that is guaranteed to be present in the page tables. */
+    /* Instead of allocating a new higher-half page for the IDT, write
+     * the IDT directly into the low identity-mapped area at physical
+     * 0x90000 (accessed via the kernel high-half alias). This avoids
+     * early page-table allocation/mapping complexity while we stabilize
+     * boot ordering. */
+    uint64_t idt_virt = KERNEL_BASE + 0x90000;
+    idt_entry_t *idt_rt = (idt_entry_t *)idt_virt;
+    memset(idt_rt, 0, IDT_ENTRIES * sizeof(idt_entry_t));
+    /* Breadcrumb: after memset of low IDT alias */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'2', %%al; out %%al, %%dx" ::: "dx", "al");
 
     /* Initialize IRQ handler table to a safe default */
     for (int i = 0; i < 16; i++) {
@@ -63,31 +104,88 @@ void idt_init(void) {
     }
 
     /* Set all 256 interrupt handlers
-       - selector: code segment (0 in long mode)
+       - selector: code segment (0x08)
        - flags: P=1, DPL=0, Type=0xE (64-bit interrupt gate)
     */
     uint8_t flags = 0x8E; /* P=1, DPL=0, Type=0xE */
-    
     for (int i = 0; i < IDT_ENTRIES; i++) {
-        idt_set_entry(i, isr_stub_table[i], 0x08, flags);
-        /* Set IST1 for double fault (vector 8) to use separate stack */
-        if (i == 8) {
-            idt[i].ist = 1;
+        /* Emit sparse progress markers inside the loop to avoid spamming */
+        if (i == 0) {
+            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'a', %%al; out %%al, %%dx" ::: "dx", "al");
+        } else if (i == (IDT_ENTRIES/2)) {
+            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'b', %%al; out %%al, %%dx" ::: "dx", "al");
+        } else if (i == (IDT_ENTRIES-1)) {
+            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'c', %%al; out %%al, %%dx" ::: "dx", "al");
         }
+        /* The assembly `isr_stub_table` contains absolute addresses for
+         * the ISR stubs as emitted by the assembler/linker. Adding
+         * `KERNEL_BASE` here double-applies the higher-half alias and
+         * produces incorrect handler addresses, which can cause invalid
+         * IDT descriptors and faults. Use the linked addresses directly. */
+        uint64_t real_offset = (uint64_t)isr_stub_table[i];
+        idt_rt[i].offset_low  = real_offset & 0xFFFF;
+        idt_rt[i].offset_mid  = (real_offset >> 16) & 0xFFFF;
+        idt_rt[i].offset_high = (real_offset >> 32) & 0xFFFFFFFF;
+        idt_rt[i].selector    = 0x08;
+        /* Use IST1 for Double Fault (vector 8) so the CPU switches to
+         * the dedicated IST stack defined in the TSS. This prevents
+         * double-faults from attempting to use the possibly-corrupted
+         * current stack and avoids a triple-fault reboot. */
+        idt_rt[i].ist         = (i == 8) ? 1 : 0;
+        idt_rt[i].flags       = flags;
+        idt_rt[i].reserved    = 0;
     }
 
-    /* Set IDT pointer */
-    idt_ptr.offset = (uint64_t)&idt;
-    idt_ptr.size   = sizeof(idt) - 1;
+    /* Breadcrumb: finished filling runtime IDT entries */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'3', %%al; out %%al, %%dx" ::: "dx", "al");
+
+    /* Set IDT pointer to the runtime address we just populated */
+    idt_ptr.offset = (uint64_t)idt_rt;
+    idt_ptr.size   = IDT_ENTRIES * sizeof(idt_entry_t) - 1;
+
+    /* Diagnostic: print first few isr_stub_table entries and raw IDT entries
+     * to validate that descriptors point to the expected runtime addresses.
+     * Use the kernel's simple %x printing to avoid complex varargs issues.
+     */
+    /* Diagnostic dump disabled to avoid triggering faults during early
+     * stabilization. Emit a short COM1 breadcrumb instead so we know this
+     * stage was reached. Re-enable the full diagnostic only when the
+     * IDT/ISR addresses are confirmed correct. */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'Z', %%al; out %%al, %%dx" ::: "dx", "al");
+
+    /* We're already writing into the low IDT alias, so no extra copy needed. */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'4', %%al; out %%al, %%dx" ::: "dx", "al");
 }
 
-/* Assembly function (declared in idt.asm) */
+/* Assembly functions (declared in idt.asm) */
 extern void idt_load(idt_ptr_t* ptr);
+/* New raw loader: idt_load_raw(offset, size) - builds packed descriptor in assembly */
+extern void idt_load_raw(uint64_t offset, uint16_t size);
+/* Read IDTR into memory: read_idtr(dest) writes 10-byte descriptor at dest */
+extern void read_idtr(void* dest);
 
 /* Public function to set up and load the IDT */
 void idt_install(void) {
     idt_init();
-    idt_load(&idt_ptr);
+    /* Build a local IDT descriptor on the stack and load it. Using a
+     * stack-resident descriptor avoids relying on the global `idt_ptr`
+     * memory location being mapped at the moment `lidt` executes. The
+     * descriptor contains the runtime (higher-half) address already set
+     * in idt_init(). */
+    idt_ptr_t tmp;
+    tmp.size = idt_ptr.size;
+    tmp.offset = idt_ptr.offset;
+    /* Minimal IDT load sequence (diagnostics suppressed). We still try
+     * a low-IDT load first as a safety fallback then load the intended
+     * runtime IDT. Emit compact COM1 breadcrumbs to observe progress. */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'L', %%al; out %%al, %%dx" ::: "dx", "al");
+    idt_load_raw(0x90000, tmp.size);
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'h', %%al; out %%al, %%dx" ::: "dx", "al");
+    idt_load_raw(tmp.offset, tmp.size);
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'F', %%al; out %%al, %%dx" ::: "dx", "al");
+    /* Bounded spin so breadcrumbs flush */
+    volatile int t = idt_load_spin_timeout;
+    while (t-- > 0) { __asm__ __volatile__("pause"); }
 }
 
 /* Exception names for debugging */
@@ -139,6 +237,83 @@ void exception_handler(int num, uint64_t err_code) {
         serial_putc(buf[--i]);
     }
     serial_puts("\r\n");
+    /* Print current RSP for debugging */
+    uint64_t cur_rsp = 0;
+    __asm__ __volatile__("mov %%rsp, %0" : "=r" (cur_rsp));
+    /* Print RSP in hex (16 nibbles) */
+    serial_puts("RSP=0x");
+    for (int hi = 15; hi >= 0; --hi) {
+        uint8_t nib = (cur_rsp >> (hi * 4)) & 0xF;
+        char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
+        serial_putc(c);
+    }
+    serial_puts("\r\n");
+    /* Print saved RIP (return instruction pointer) from the interrupt frame
+     * The ISR stub pushes registers (15 regs = 120 bytes), then the stub
+     * had pushed interrupt number and error code (16 bytes). The CPU-pushed
+     * return RIP is located just above those, at offset +136 from cur RSP.
+     */
+    uint64_t saved_rip = 0;
+    saved_rip = *((uint64_t*)(cur_rsp + 136));
+    serial_puts("Saved RIP=0x");
+    for (int hi = 15; hi >= 0; --hi) {
+        uint8_t nib = (saved_rip >> (hi * 4)) & 0xF;
+        char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
+        serial_putc(c);
+    }
+    serial_puts("\r\n");
+    /* Print CR3 (current page-table base) for early debugging */
+    uint64_t cr3 = 0;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+    serial_puts("CR3=");
+    print_hex64(cr3);
+    serial_puts("\r\n");
+
+    /* Emit a compact deterministic COM1 fallback block so QEMU serial
+     * capture records register/state even if higher-level serial fails. */
+    com1_puts("\n===EXC_START===\n");
+    com1_puts("SavedRIP="); com1_hex64(saved_rip); com1_puts("\n");
+    com1_puts("CR3="); com1_hex64(cr3); com1_puts("\n");
+    com1_puts("RSP="); com1_hex64(cur_rsp); com1_puts("\n");
+    com1_puts("===EXC_END===\n");
+    /* Dump a few qwords at RSP for inspection */
+    for (int q = 0; q < 6; ++q) {
+        uint64_t val = *((uint64_t*)(cur_rsp + q * 8));
+        serial_puts("M[");
+        /* print index */
+        serial_putc('0' + (q % 10));
+        serial_puts("]=0x");
+        for (int hi = 15; hi >= 0; --hi) {
+            uint8_t nib = (val >> (hi * 4)) & 0xF;
+            char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
+            serial_putc(c);
+        }
+        serial_puts("\r\n");
+    }
+    /* Also dump the words near the pushed interrupt frame (where the
+     * interrupt number/error code and the CPU-pushed RIP/CS/RFLAGS live).
+     * These are located at offsets +120..+200 from the current RSP after
+     * the register pushes (8-byte words). Printing these helps locate the
+     * saved RIP and CS for a faulting frame.
+     */
+    serial_puts("Frame words (offset from RSP):\r\n");
+    for (int off = 120; off <= 200; off += 8) {
+        uint64_t val = *((uint64_t*)(cur_rsp + off));
+        /* print offset */
+        serial_puts("  +");
+        /* print decimal offset */
+        uint32_t dec = off;
+        char bufd[16]; int di = 0; uint32_t nd = dec;
+        do { bufd[di++] = '0' + (nd % 10); nd /= 10; } while (nd > 0);
+        while (di > 0) serial_putc(bufd[--di]);
+        serial_puts(": 0x");
+        for (int hi = 15; hi >= 0; --hi) {
+            uint8_t nib = (val >> (hi * 4)) & 0xF;
+            char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
+            serial_putc(c);
+        }
+        serial_puts("\r\n");
+    }
     
     /* Page fault (exception 14) */
     if (num == 14) {
@@ -153,6 +328,22 @@ void exception_handler(int num, uint64_t err_code) {
     for (;;) {
         __asm__ __volatile__("cli; hlt");
     }
+}
+
+/* IRQ breadcrumb called from assembly IRQ stub; prints IRQ number and saved RIP */
+void irq_breadcrumb(int irq) {
+    /* Print IRQ number */
+    serial_puts("[IRQ] num=");
+    serial_printf("%d", irq);
+    serial_puts(" ");
+
+    /* Get current RSP and saved RIP from the interrupt frame */
+    uint64_t cur_rsp = 0;
+    __asm__ __volatile__("mov %%rsp, %0" : "=r" (cur_rsp));
+    uint64_t saved_rip = *((uint64_t*)(cur_rsp + 136));
+
+    serial_puts("saved_rip=");
+    serial_printf("%x\n", saved_rip);
 }
 
 /* Install an IRQ handler */

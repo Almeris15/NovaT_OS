@@ -1,5 +1,8 @@
 # Build artifacts
 build/
+user_programs/build/
+*.o
+*.elf
 *.bin
 *.img
 *.iso

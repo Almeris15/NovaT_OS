@@ -17,6 +17,13 @@ void* memcpy(void* dest, const void* src, size_t n) {
     return dest;
 }
 
+int safe_memcpy(void* dest, size_t dest_size, const void* src, size_t n) {
+    if (n > dest_size) return -1;
+    /* Use existing memcpy implementation */
+    memcpy(dest, src, n);
+    return 0;
+}
+
 int memcmp(const void* s1, const void* s2, size_t n) {
     const unsigned char* p1 = (const unsigned char*)s1;
     const unsigned char* p2 = (const unsigned char*)s2;
@@ -95,4 +102,15 @@ char* strchr(const char* s, int c) {
         return (char*)s;
     }
     return NULL;
+}
+
+/* Safe copy that always NUL-terminates. Returns length of src. */
+size_t strlcpy(char* dest, const char* src, size_t size) {
+    size_t src_len = 0;
+    while (src[src_len]) src_len++;
+    if (size == 0) return src_len;
+    size_t copy_len = (src_len >= size) ? (size - 1) : src_len;
+    for (size_t i = 0; i < copy_len; i++) dest[i] = src[i];
+    dest[copy_len] = '\0';
+    return src_len;
 }

@@ -102,8 +102,8 @@ void ata_init(void) {
         serial_printf("[ata] LBA28 only: ");
     }
     
-    serial_printf("Disk: %lld sectors (%.1f MB)\n", 
-                 disk_sector_count, 
+    serial_printf("Disk: %llu sectors (%.1f MB)\n",
+                 disk_sector_count,
                  disk_sector_count / 2048.0f);
 }
 
@@ -117,18 +117,16 @@ int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
     
     if (use_lba48 && lba >= (1ULL << 28)) {
         /* LBA48 extended read command */
-        /* Write high-order bytes first, then low-order bytes */
+        /* Write sector count (low then high byte) */
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
         
-        /* Sector count (high then low byte) */
-        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);  /* High byte */
-        outb(ATA_PRIMARY_SECTOR, count & 0xFF);          /* Low byte */
-        
-        /* LBA address (high then low 24 bits) */
-        outb(ATA_PRIMARY_CYLINDER + 1, ((uint64_t)lba >> 40) & 0xFF);  /* High */
+        /* LBA address (extended then basic) */
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
         
         /* Device select: 0xE0 = LBA mode, drive 0 */
@@ -139,11 +137,11 @@ int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
         
         serial_printf("[ata] Reading %d sectors from LBA48 0x%llx\n", count, (uint64_t)lba);
     } else {
-        /* LBA28 read command (original implementation) */
+        /* LBA28 read command */
         outb(ATA_PRIMARY_SECTOR, count);
-        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);
-        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));  /* LBA mode, drive 0 */
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
         
         /* Issue LBA28 read command */
         outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_SECTORS);
@@ -178,17 +176,18 @@ int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
     
     if (use_lba48 && lba >= (1ULL << 28)) {
         /* LBA48 extended write command */
+        /* Write sector count (low then high byte) */
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
         
-        /* Sector count (high then low byte) */
-        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);  /* High byte */
-        outb(ATA_PRIMARY_SECTOR, count & 0xFF);          /* Low byte */
-        
-        /* LBA address (high then low 24 bits) */
-        outb(ATA_PRIMARY_CYLINDER + 1, ((uint64_t)lba >> 40) & 0xFF);  /* High */
+        /* LBA address (extended then basic) */
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
         outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
         
         /* Device select: 0xE0 = LBA mode, drive 0 */
@@ -199,12 +198,10 @@ int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
         
         serial_printf("[ata] Writing %d sectors to LBA48 0x%llx\n", count, (uint64_t)lba);
     } else {
-        /* LBA28 write command (original implementation) */
-        
-        /* Set LBA and sector count */
+        /* LBA28 write command */
         outb(ATA_PRIMARY_SECTOR, count);
-        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
         outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
         
         /* Issue LBA28 write command */

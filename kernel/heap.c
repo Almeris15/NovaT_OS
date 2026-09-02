@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <string.h>
+#include "serial.h"
 
 /* Simple Heap Allocator using first-fit algorithm */
 
@@ -19,10 +20,13 @@ static uint32_t heap_used = 0;
 
 /* Initialize heap with one large free block */
 void heap_init(void) {
+    serial_puts("[heap] heap_init start\n");
     heap_start->size = HEAP_SIZE;
     heap_start->free = 1;
     heap_start->next = 0;
-    heap_used = sizeof(block_t);
+    /* No allocations yet */
+    heap_used = 0;
+    serial_puts("[heap] heap_init done\n");
 }
 
 /* Allocate memory */
@@ -63,6 +67,11 @@ void free(void* ptr) {
     if (!ptr) return;
     
     block_t* block = (block_t*)((uint8_t*)ptr - sizeof(block_t));
+    /* Only update accounting if block was previously allocated */
+    if (!block->free) {
+        if (heap_used >= block->size) heap_used -= block->size;
+        else heap_used = 0;
+    }
     block->free = 1;
     
     /* Coalesce with next block if free */
@@ -107,7 +116,7 @@ void* realloc(void* ptr, uint32_t size) {
 }
 
 /* Get heap usage stats */
-void heap_get_stats(uint32_t* used, uint32_t* free) {
-    *used = heap_used;
-    *free = HEAP_SIZE - heap_used;
+void heap_get_stats(uint32_t* used, uint32_t* free_out) {
+    if (used) *used = heap_used;
+    if (free_out) *free_out = (HEAP_SIZE > heap_used) ? (HEAP_SIZE - heap_used) : 0;
 }

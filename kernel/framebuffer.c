@@ -119,6 +119,51 @@ static const uint8_t font_8x16[256][16] = {
     /* Extended ASCII (common symbols) */
     [0x80] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, /* Null */
     [0xFF] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, /* Full block */
+    /* Box-drawing glyphs mapped into extended range 0xC0..0xCA */
+    [0xC0] = { /* U+2500 BOX DRAWINGS LIGHT HORIZONTAL '─' */
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
+    },
+    [0xC1] = { /* U+2502 BOX DRAWINGS LIGHT VERTICAL '│' */
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18
+    },
+    [0xC2] = { /* U+250C '┌' */
+        0xFF,0xFF,0x80,0x80,0x80,0x80,0x80,0x80,
+        0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    },
+    [0xC3] = { /* U+2510 '┐' */
+        0xFF,0xFF,0x01,0x01,0x01,0x01,0x01,0x01,
+        0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01
+    },
+    [0xC4] = { /* U+2514 '└' */
+        0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,
+        0x80,0x80,0x80,0x80,0x80,0xFF,0xFF,0xFF
+    },
+    [0xC5] = { /* U+2518 '┘' */
+        0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,
+        0x01,0x01,0x01,0x01,0x01,0xFF,0xFF,0xFF
+    },
+    [0xC6] = { /* U+251C '├' */
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0x18,0x18,0x18
+    },
+    [0xC7] = { /* U+2524 '┤' */
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0x18,0x18,0x18
+    },
+    [0xC8] = { /* U+252C '┬' */
+        0xFF,0xFF,0xFF,0xFF,0xFF,0x18,0x18,0x18,
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18
+    },
+    [0xC9] = { /* U+2534 '┴' */
+        0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
+    },
+    [0xCA] = { /* U+253C '┼' */
+        0x18,0x18,0x18,0x18,0xFF,0xFF,0xFF,0xFF,
+        0xFF,0xFF,0xFF,0xFF,0x18,0x18,0x18,0x18
+    },
 };
 
 /* Framebuffer state */
@@ -180,11 +225,10 @@ void framebuffer_clear(color_t color) {
 }
 
 /* Draw a character at specific position */
-void framebuffer_putchar(char c, uint32_t x, uint32_t y, color_t fg, color_t bg) {
+void framebuffer_putchar(uint8_t c, uint32_t x, uint32_t y, color_t fg, color_t bg) {
     if (!fb_initialized) return;
-    if ((unsigned char)c >= 128) c = '?';
-    
-    const uint8_t* glyph = font_8x16[(uint8_t)c];
+
+    const uint8_t* glyph = font_8x16[c];
     
     for (uint32_t row = 0; row < CHAR_HEIGHT; row++) {
         uint8_t line = glyph[row];
@@ -213,7 +257,7 @@ void framebuffer_write_string(const char* str, uint32_t x, uint32_t y, color_t f
             continue;
         }
         
-        framebuffer_putchar(str[i], cur_x, y, fg, bg);
+        framebuffer_putchar((uint8_t)str[i], cur_x, y, fg, bg);
         cur_x += CHAR_WIDTH;
         
         if (cur_x + CHAR_WIDTH > fb_info.width) {
@@ -261,7 +305,7 @@ void fb_console_clear(void) {
     framebuffer_clear(console_bg);
 }
 
-void fb_console_putchar(char c) {
+void fb_console_putchar(uint8_t c) {
     if (!fb_initialized) return;
     
     if (c == '\n') {
@@ -295,9 +339,47 @@ void fb_console_putchar(char c) {
 
 void fb_console_write(const char* str) {
     if (!str) return;
-    
+
     for (size_t i = 0; str[i]; i++) {
-        fb_console_putchar(str[i]);
+        unsigned char b = (unsigned char)str[i];
+        if (b < 0x80) {
+            fb_console_putchar((uint8_t)b);
+            continue;
+        }
+
+        /* Decode a small subset of UTF-8 for box-drawing characters used
+         * on the front page. Most box-drawing characters are encoded as
+         * three-byte sequences starting with 0xE2 0x94 0xXX. We map a few
+         * common codepoints into the extended font slots 0xC0..0xCA. */
+        if (b == 0xE2 && str[i+1] && str[i+2]) {
+            unsigned char b2 = (unsigned char)str[i+1];
+            unsigned char b3 = (unsigned char)str[i+2];
+            if (b2 == 0x94) {
+                uint8_t glyph = 0;
+                switch (b3) {
+                    case 0x80: glyph = 0xC0; break; /* U+2500 ─ */
+                    case 0x82: glyph = 0xC1; break; /* U+2502 │ */
+                    case 0x8C: glyph = 0xC2; break; /* U+250C ┌ */
+                    case 0x90: glyph = 0xC3; break; /* U+2510 ┐ */
+                    case 0x94: glyph = 0xC4; break; /* U+2514 └ */
+                    case 0x98: glyph = 0xC5; break; /* U+2518 ┘ */
+                    case 0x9C: glyph = 0xC6; break; /* U+251C ├ */
+                    case 0xA4: glyph = 0xC7; break; /* U+2524 ┤ */
+                    case 0xAC: glyph = 0xC8; break; /* U+252C ┬ */
+                    case 0xB4: glyph = 0xC9; break; /* U+2534 ┴ */
+                    case 0xBC: glyph = 0xCA; break; /* U+253C ┼ */
+                    default: glyph = 0; break;
+                }
+                if (glyph) {
+                    fb_console_putchar(glyph);
+                    i += 2; /* consumed 3 bytes */
+                    continue;
+                }
+            }
+        }
+
+        /* Fallback: print '?' for unknown multibyte sequences */
+        fb_console_putchar((uint8_t)'?');
     }
 }
 

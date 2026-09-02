@@ -1,11 +1,10 @@
 /* calc.c - Simple calculator for NovaT OS */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <ctype.h>
+#include "libc/libc.h"
 
 #define MAXLINE 256
+
+static int isdigit(int c) { return c >= '0' && c <= '9'; }
 
 static int atoi(const char* s) {
     int n = 0, neg = 0;
@@ -17,10 +16,9 @@ static int atoi(const char* s) {
     return neg ? -n : n;
 }
 
-static void ltoa(long n, char* s) {
+static void ltoa(long n, char* s, size_t size) {
     if (n == 0) {
-        *s++ = '0';
-        *s = '\0';
+        strlcpy(s, "0", size);
         return;
     }
     int neg = (n < 0);
@@ -33,15 +31,20 @@ static void ltoa(long n, char* s) {
         n /= 10;
     }
     if (neg) *--p = '-';
-    strcpy(s, p);
+    strlcpy(s, p, size);
 }
 
 static int parse_expr(const char* expr, long* result) {
-    /* Simple expression: num op num (no precedence) */
-    long a, b;
-    char op;
-    int n = sscanf(expr, "%ld %c %ld", &a, &op, &b);
-    if (n != 3) return -1;
+    long a = 0, b = 0;
+    char op = 0;
+    int n = 0;
+    while (*expr == ' ') expr++;
+    while (*expr >= '0' && *expr <= '9') { a = a * 10 + (*expr - '0'); expr++; n++; }
+    while (*expr == ' ') expr++;
+    if (*expr == '+' || *expr == '-' || *expr == '*' || *expr == '/') { op = *expr; expr++; }
+    while (*expr == ' ') expr++;
+    while (*expr >= '0' && *expr <= '9') { b = b * 10 + (*expr - '0'); expr++; n++; }
+    if (n < 2) return -1;
     
     switch (op) {
         case '+': *result = a + b; return 0;
@@ -89,7 +92,7 @@ int main(int argc, char* argv[]) {
     }
     
     char result_str[32];
-    ltoa(result, result_str);
+    ltoa(result, result_str, sizeof(result_str));
     printf("Result: %s\n", result_str);
     
     return 0;

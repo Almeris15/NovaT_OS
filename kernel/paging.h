@@ -3,6 +3,20 @@
 
 #include <stdint.h>
 
+#ifndef KERNEL_BASE
+#define KERNEL_BASE 0xFFFF800000000000ULL
+#endif
+
+/* Expose physical memory bounds used by the early boot allocator so
+ * runtime checks in the VMM can validate page-table physical frames.
+ */
+#ifndef PHYS_MEMORY_START
+#define PHYS_MEMORY_START 0x00070000ULL
+#endif
+#ifndef PHYS_MEMORY_END
+#define PHYS_MEMORY_END   0x00800000ULL
+#endif
+
 /* Page Table Entry Flags */
 #define PAGE_PRESENT        0x001
 #define PAGE_WRITE          0x002
@@ -16,8 +30,8 @@
 #define PAGE_NX             0x8000000000000000
 
 /* Paging API */
-uint32_t paging_alloc_frame(void);
-void paging_free_frame(uint32_t addr);
+uint64_t paging_alloc_frame(void);
+void paging_free_frame(uint64_t addr);
 void paging_map_page(uint64_t* page_table, uint64_t vaddr, uint64_t paddr, uint64_t flags);
 uint64_t* paging_create_page_table(void);
 void paging_init_allocator(void);

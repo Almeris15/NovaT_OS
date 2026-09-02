@@ -1,164 +1,150 @@
 /* fileutil.c - File utilities for NovaT OS */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "libc/libc.h"
 
 #define MAXLINE 1024
 
-void print_usage(const char* prog) {
-    printf("Usage: %s <command> [args]\n", prog);
-    printf("  Commands:\n");
-    printf("    size <file>      - Show file size\n");
-    printf("    copy <src> <dst> - Copy file\n");
-    printf("    dump <file>      - Hex dump file\n");
-    printf("    type <file>      - Display file contents\n");
+static int file_size_fd(int fd) {
+    char buf[MAXLINE];
+    int total = 0;
+    int n;
+    while ((n = read(fd, buf, MAXLINE)) > 0) {
+        total += n;
+    }
+    close(fd);
+    return total;
 }
 
 int cmd_size(const char* filename) {
-    FILE* f = fopen(filename, "r");
-    if (!f) {
+    int fd = open(filename);
+    if (fd < 0) {
         printf("Error: Cannot open %s\n", filename);
         return 1;
     }
-    
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fclose(f);
-    
-    printf("%s: %ld bytes\n", filename, size);
+    int size = file_size_fd(fd);
+    printf("%s: %d bytes\n", filename, size);
     return 0;
 }
 
 int cmd_type(const char* filename) {
-    FILE* f = fopen(filename, "r");
-    if (!f) {
+    int fd = open(filename);
+    if (fd < 0) {
         printf("Error: Cannot open %s\n", filename);
         return 1;
     }
-    
     char buf[MAXLINE];
-    while (fgets(buf, sizeof(buf), f)) {
+    int n;
+    while ((n = read(fd, buf, MAXLINE - 1)) > 0) {
+        buf[n] = '\0';
         printf("%s", buf);
     }
-    fclose(f);
+    close(fd);
     printf("\n");
     return 0;
 }
 
 int cmd_copy(const char* src, const char* dst) {
-    FILE* in = fopen(src, "r");
-    if (!in) {
+    int in_fd = open(src);
+    if (in_fd < 0) {
         printf("Error: Cannot open source %s\n", src);
         return 1;
     }
-    
-    FILE* out = fopen(dst, "w");
-    if (!out) {
+    int out_fd = open(dst);
+    if (out_fd < 0) {
         printf("Error: Cannot open destination %s\n", dst);
-        fclose(in);
+        close(in_fd);
         return 1;
     }
-    
     char buf[MAXLINE];
-    int bytes = 0;
     int total = 0;
-    while ((bytes = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, bytes, out) != bytes) {
+    int n;
+    while ((n = read(in_fd, buf, MAXLINE)) > 0) {
+        if (write(out_fd, buf, n) != n) {
             printf("Error: Write failed\n");
-            fclose(in);
-            fclose(out);
+            close(in_fd);
+            close(out_fd);
             return 1;
         }
-        total += bytes;
+        total += n;
     }
-    
-    fclose(in);
-    fclose(out);
+    close(in_fd);
+    close(out_fd);
     printf("Copied %d bytes from %s to %s\n", total, src, dst);
     return 0;
 }
 
 int cmd_dump(const char* filename) {
-    FILE* f = fopen(filename, "r");
-    if (!f) {
+    int fd = open(filename);
+    if (fd < 0) {
         printf("Error: Cannot open %s\n", filename);
         return 1;
     }
-    
     unsigned char buf[16];
-    int bytes = 0;
     int offset = 0;
-    
-    while ((bytes = fread(buf, 1, 16, f)) > 0) {
+    int n;
+    while ((n = read(fd, buf, 16)) > 0) {
         printf("%04x: ", offset);
-        
-        /* Hex bytes */
-        for (int i = 0; i < 16; i++) {
-            if (i < bytes) {
-                printf("%02x ", buf[i]);
-            } else {
-                printf("   ");
-            }
-            if (i == 7) printf(" ");
+        for (int i = 0; i < n; i++) {
+            printf("%02x ", buf[i]);
         }
-        
-        /* ASCII representation */
+        for (int i = n; i < 16; i++) {
+            printf("   ");
+        }
         printf(" |");
-        for (int i = 0; i < bytes; i++) {
+        for (int i = 0; i < n; i++) {
             unsigned char c = buf[i];
             printf("%c", (c >= 32 && c < 127) ? c : '.');
         }
         printf("|\n");
-        
-        offset += bytes;
+        offset += n;
     }
-    
-    fclose(f);
+    close(fd);
     return 0;
 }
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        print_usage(argv[0]);
+        printf("Usage: %s <command> [args]\n", argv[0]);
+        printf("  Commands:\n");
+        printf("    size <file>      - Show file size\n");
+        printf("    copy <src> <dst> - Copy file\n");
+        printf("    dump <file>      - Hex dump file\n");
+        printf("    type <file>      - Display file contents\n");
         return 1;
     }
-    
-    const char* cmd = argv[1];
-    
-    if (strcmp(cmd, "size") == 0) {
+
+    if (strcmp(argv[1], "size") == 0) {
         if (argc < 3) {
             printf("Usage: fileutil size <file>\n");
             return 1;
         }
         return cmd_size(argv[2]);
     }
-    
-    if (strcmp(cmd, "type") == 0) {
+
+    if (strcmp(argv[1], "type") == 0) {
         if (argc < 3) {
             printf("Usage: fileutil type <file>\n");
             return 1;
         }
         return cmd_type(argv[2]);
     }
-    
-    if (strcmp(cmd, "copy") == 0) {
+
+    if (strcmp(argv[1], "copy") == 0) {
         if (argc < 4) {
             printf("Usage: fileutil copy <src> <dst>\n");
             return 1;
         }
         return cmd_copy(argv[2], argv[3]);
     }
-    
-    if (strcmp(cmd, "dump") == 0) {
+
+    if (strcmp(argv[1], "dump") == 0) {
         if (argc < 3) {
             printf("Usage: fileutil dump <file>\n");
             return 1;
         }
         return cmd_dump(argv[2]);
     }
-    
-    printf("Unknown command: %s\n", cmd);
-    print_usage(argv[0]);
+
+    printf("Unknown command: %s\n", argv[1]);
     return 1;
 }

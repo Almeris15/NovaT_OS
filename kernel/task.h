@@ -3,6 +3,10 @@
 
 #include <stdint.h>
 
+/* User segment selectors (GDT entries: user code = index 3, user data = index 4) */
+#define USER_CS_SELECTOR 0x1B
+#define USER_SS_SELECTOR 0x23
+
 /* Task states */
 typedef enum {
     TASK_READY = 0,
@@ -33,6 +37,8 @@ typedef struct irq_frame {
     uint64_t rip;
     uint64_t cs;
     uint64_t rflags;
+    uint64_t rsp; /* Stack pointer for privilege-change iretq (if returning to ring 3) */
+    uint64_t ss;  /* Stack segment selector for privilege-change iretq */
 } irq_frame_t;
 
 /* CPU register context for task switching */

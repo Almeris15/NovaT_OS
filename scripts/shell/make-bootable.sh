@@ -5,7 +5,7 @@ set -euo pipefail
 # Creates a hybrid bootable image
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$PROJECT_ROOT/build"
 USB_OUTPUT="$BUILD_DIR/NovaT_OS-bootable.img"
 
@@ -48,8 +48,6 @@ echo "[USB]    Burn build/NovaT_OS.iso to CD/DVD"
 echo ""
 echo "[USB] 4. VirtualBox:"
 echo "[USB]    - Create new VM (Type: Other, 64-bit)"
-echo "[USB]    - Add $USB_OUTPUT as floppy or raw disk"
-echo "[USB]    - Or use build/NovaT_OS.iso as CD-ROM"
 echo ""
 echo "[USB] 5. VMware:"
 echo "[USB]    - Use $USB_OUTPUT as raw disk image"

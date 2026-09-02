@@ -20,10 +20,11 @@ syscall_entry:
     push r14
     push r15
     
-    ; Arguments already in: rdi (syscall_num), rsi, rdx, r10, r8, r9
-    ; Move r10 to rcx for C calling convention
+    ; Arguments already in: rsi (arg1), rdx (arg2), r10 (arg3), r8 (arg5), r9 (arg6)
+    ; Move syscall number (rax) to rdi (1st C argument) and arg3 (rdx) to rcx (4th C argument)
+    mov rdi, rax
     mov rcx, r10
-    
+
     ; Call C handler: syscall_handler(rdi, rsi, rdx, rcx, r8, r9)
     call syscall_handler
     

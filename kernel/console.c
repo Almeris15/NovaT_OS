@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "framebuffer.h"
+#include "serial.h"
 
 /* Use framebuffer mode instead of legacy VGA text mode */
 #define USE_FRAMEBUFFER 0
@@ -210,7 +211,11 @@ void console_write(const char* str) {
     fb_console_write(str);
 #else
     for (size_t i = 0; str[i] != '\0'; i++) {
-        console_putchar(str[i]);
+        char c = str[i];
+        console_putchar(c);
+        /* Mirror VGA console output to serial for easier headless debugging */
+        if (c == '\n') serial_putc('\r');
+        serial_putc(c);
     }
 #endif
 }

@@ -100,7 +100,7 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 ## Syscalls
 
 | Syscall | Purpose |
-|---------|---------|
+| --------- | --------- |
 | SYS_SIGNAL (37) | Register signal handler |
 | SYS_KILL (41) | Send signal to process |
 | SYS_PIPE (33) | Create pipe for IPC |
@@ -110,6 +110,7 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 ## Status
 
 **Working:**
+
 - ✅ Bootloader (BIOS LBA, 198 sectors)
 - ✅ 64-bit kernel (long mode, paging, GDT/IDT)
 - ✅ VGA console with front page display
@@ -120,12 +121,14 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 - ✅ 5 test programs
 
 **Known Issues:**
+
 - ⚠️ Timer IRQ (IRQ0) disabled – causes double faults (see **Timer IRQ Issue** below)
 - ⚠️ Scheduler not running (no preemptive multitasking yet)
 
 ## Timer IRQ Issue
 
 The timer interrupt (IRQ0 from PIT) currently causes a double fault exception when fired by real hardware. The manual `int $0x20` instruction works perfectly, but hardware timer events fail during interrupt processing. This is likely due to:
+
 - Stack alignment or corruption in the IRQ dispatch assembly
 - Interrupt frame format issues specific to hardware delivery timing
 - CPU state synchronization with QEMU

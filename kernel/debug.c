@@ -1,10 +1,14 @@
 #include "debug.h"
 #include "serial.h"
 #include <stdarg.h>
+#include <string.h>
 
 /* Current log level */
 static log_level_t current_log_level = LOG_INFO;
 static int debug_initialized = 0;
+/* Pause control for boot phases */
+static const char* pause_phase = NULL;
+static volatile int pause_continue = 0;
 
 /* Log level names */
 static const char* log_level_names[] = {
@@ -29,7 +33,47 @@ void debug_init(void) {
 void debug_set_level(log_level_t level) {
     if (level <= LOG_NONE) {
         current_log_level = level;
-        LOG_INFO("Log level set to %d", level);
+        /* Avoid calling LOG_* macros here (they call back into debug_log)
+         * because debug_set_level may be called very early in boot and
+         * nested logging has caused issues. Emit a single COM1 breadcrumb
+         * indicating the new level instead. */
+        char mark = '?';
+        switch (level) {
+            case LOG_TRACE: mark = 'T'; break;
+            case LOG_DEBUG: mark = 'D'; break;
+            case LOG_INFO:  mark = 'I'; break;
+            case LOG_WARN:  mark = 'W'; break;
+            case LOG_ERROR: mark = 'E'; break;
+            case LOG_FATAL: mark = 'F'; break;
+            case LOG_NONE:  mark = 'N'; break;
+            default: mark = '?'; break;
+        }
+        __asm__ __volatile__("mov $0x3F8, %%dx; mov %0, %%al; out %%al, %%dx" :: "r"(mark) : "dx", "al");
+    }
+}
+
+void debug_set_pause_phase(const char* phase_name) {
+    pause_phase = phase_name;
+    pause_continue = 0;
+    if (phase_name) {
+        LOG_INFO("Debug pause phase set to %s", phase_name);
+    } else {
+        LOG_INFO("Debug pause phase cleared");
+    }
+}
+
+void debug_continue_phase(void) {
+    pause_continue = 1;
+}
+
+void debug_phase(const char* phase) {
+    LOG_INFO("BOOT_PHASE: %s", phase);
+    if (pause_phase && strcmp(pause_phase, phase) == 0) {
+        LOG_INFO("Paused at phase '%s' - waiting for continue...", phase);
+        while (!pause_continue) {
+            __asm__ __volatile__("pause");
+        }
+        LOG_INFO("Continuing from phase '%s'", phase);
     }
 }
 

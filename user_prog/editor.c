@@ -1,11 +1,16 @@
 /* editor.c - Simple text editor for NovaT OS */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "libc/libc.h"
 
 #define MAXLINES 256
 #define MAXLINE  1024
+
+static int atoi(const char* s) {
+    int n = 0, neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s - '0'); s++; }
+    return neg ? -n : n;
+}
 
 static char* lines[MAXLINES];
 static int numlines = 0;
@@ -35,100 +40,108 @@ void list_lines(void) {
 }
 
 int save_file(const char* filename) {
-    FILE* f = fopen(filename, "w");
-    if (!f) {
+    int fd = open(filename);
+    if (fd < 0) {
         printf("Error: Cannot create %s\n", filename);
         return 1;
     }
-    
     for (int i = 0; i < numlines; i++) {
-        fprintf(f, "%s\n", lines[i]);
+        write(fd, lines[i], strlen(lines[i]));
+        write(fd, "\n", 1);
     }
-    fclose(f);
-    strcpy(current_file, filename);
+    close(fd);
+    strlcpy(current_file, filename, sizeof(current_file));
     printf("Saved %d lines to %s\n", numlines, filename);
     return 0;
 }
 
 int open_file(const char* filename) {
-    FILE* f = fopen(filename, "r");
-    if (!f) {
+    int fd = open(filename);
+    if (fd < 0) {
         printf("Error: Cannot open %s\n", filename);
         return 1;
     }
-    
-    /* Clear existing lines */
-    for (int i = 0; i < numlines; i++) {
-        free(lines[i]);
-    }
+    for (int i = 0; i < numlines; i++) free(lines[i]);
     numlines = 0;
-    
     char buf[MAXLINE];
-    while (fgets(buf, sizeof(buf), f) && numlines < MAXLINES) {
-        /* Remove trailing newline */
-        int len = strlen(buf);
-        if (len > 0 && buf[len - 1] == '\n') {
-            buf[len - 1] = '\0';
+    int total = 0;
+    char* pos = buf;
+    int n;
+    while ((n = read(fd, buf + total, MAXLINE - total - 1)) > 0) {
+        total += n;
+        buf[total] = '\0';
+        pos = buf;
+        while (*pos) {
+            char* nl = strchr(pos, '\n');
+            if (!nl) {
+                int len = strlen(pos);
+                lines[numlines] = (char*)malloc(len + 1);
+                if (lines[numlines]) {
+                    strlcpy(lines[numlines], pos, len + 1);
+                    numlines++;
+                }
+                break;
+            }
+            int len = nl - pos;
+            lines[numlines] = (char*)malloc(len + 1);
+            if (lines[numlines]) {
+                strlcpy(lines[numlines], pos, len + 1);
+                numlines++;
+            }
+            pos = nl + 1;
+            if (numlines >= MAXLINES) break;
         }
-        
-        lines[numlines] = (char*)malloc(strlen(buf) + 1);
-        if (!lines[numlines]) {
-            printf("Out of memory\n");
-            fclose(f);
-            return 1;
-        }
-        strcpy(lines[numlines], buf);
-        numlines++;
+        if (numlines >= MAXLINES) break;
+        total = 0;
     }
-    
-    fclose(f);
-    strcpy(current_file, filename);
+    close(fd);
+    strlcpy(current_file, filename, sizeof(current_file));
     printf("Loaded %d lines from %s\n", numlines, filename);
     return 0;
 }
 
 int main(int argc, char* argv[]) {
     printf("NovaT Editor v1.0\n");
-    
+
     if (argc > 1) {
         if (open_file(argv[1]) != 0) {
             printf("Starting with empty file\n");
         }
     }
-    
+
     char input[MAXLINE];
     while (1) {
         printf("> ");
-        if (!fgets(input, sizeof(input), stdin)) break;
-        
+        int n = read(0, input, MAXLINE - 1);
+        if (n <= 0) break;
+        input[n] = '\0';
         /* Remove trailing newline */
         int len = strlen(input);
         if (len > 0 && input[len - 1] == '\n') {
             input[len - 1] = '\0';
+            len--;
         }
-        
-        if (strlen(input) == 0) continue;
-        
+        if (len == 0) continue;
+
         char cmd = input[0];
         char* args = input + 2;
-        
+
         switch (cmd) {
             case 'l':
                 list_lines();
                 break;
-            
-            case 'n':
+            case 'n': {
                 if (numlines >= MAXLINES) {
                     printf("Editor full\n");
                 } else {
                     lines[numlines] = (char*)malloc(strlen(args) + 1);
                     if (lines[numlines]) {
-                        strcpy(lines[numlines], args);
+                        strlcpy(lines[numlines], args, strlen(args) + 1);
                         printf("Line %d added\n", ++numlines);
                     }
                 }
                 break;
-            
+            }
             case 'd': {
                 int line_num = atoi(args) - 1;
                 if (line_num < 0 || line_num >= numlines) {
@@ -143,7 +156,6 @@ int main(int argc, char* argv[]) {
                 }
                 break;
             }
-            
             case 'e': {
                 int line_num = atoi(args) - 1;
                 char* text = strchr(args, ' ');
@@ -157,41 +169,34 @@ int main(int argc, char* argv[]) {
                         free(lines[line_num]);
                         lines[line_num] = (char*)malloc(strlen(text) + 1);
                         if (lines[line_num]) {
-                            strcpy(lines[line_num], text);
+                            strlcpy(lines[line_num], text, strlen(text) + 1);
                             printf("Line %d updated\n", line_num + 1);
                         }
                     }
                 }
                 break;
             }
-            
             case 's':
                 save_file(args);
                 break;
-            
             case 'o':
                 open_file(args);
                 break;
-            
             case 'c':
                 for (int i = 0; i < numlines; i++) free(lines[i]);
                 numlines = 0;
                 printf("Cleared\n");
                 break;
-            
             case 'h':
                 print_help();
                 break;
-            
             case 'q':
                 printf("Goodbye\n");
                 for (int i = 0; i < numlines; i++) free(lines[i]);
                 return 0;
-            
             default:
                 printf("Unknown command: %c\n", cmd);
         }
     }
-    
     return 0;
 }

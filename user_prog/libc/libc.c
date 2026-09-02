@@ -1,0 +1,564 @@
+/* relocated userland libc (moved from kernel/libc.c) */
+#include "libc.h"
+
+/* Generic syscall wrapper */
+uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    uint64_t ret;
+    __asm__ __volatile__(
+        "mov %5, %%r10\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(num), "S"(a1), "d"(a2), "r"(a3), "r"(a4)
+        : "rcx", "r11", "memory", "r10", "r8", "r9"
+    );
+    return ret;
+}
+
+/* Exit the current process */
+void exit(int code) {
+    _syscall1(SYS_EXIT, (uint64_t)code);
+    /* Should not return */
+    for (;;) {
+        __asm__ __volatile__("hlt");
+    }
+}
+
+/* Write to a file descriptor */
+int write(int fd, const void* buf, size_t count) {
+    return (int)_syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)buf, (uint64_t)count);
+}
+
+/* Read from a file descriptor */
+int read(int fd, void* buf, size_t count) {
+    return (int)_syscall3(SYS_READ, (uint64_t)fd, (uint64_t)buf, (uint64_t)count);
+}
+
+/* Get current process ID */
+pid_t getpid(void) {
+    return (pid_t)_syscall0(SYS_GETPID);
+}
+
+/* Yield CPU to another task */
+int yield(void) {
+    _syscall0(SYS_YIELD);
+    return 0;
+}
+
+int open(const char* path) {
+    return (int)_syscall1(SYS_OPEN, (uint64_t)path);
+}
+
+int close(int fd) {
+    return (int)_syscall1(SYS_CLOSE, (uint64_t)fd);
+}
+
+int stat(const char* path, vfs_stat_t* st) {
+    return (int)_syscall2(SYS_STAT, (uint64_t)path, (uint64_t)st);
+}
+
+int unlink(const char* path) {
+    return (int)_syscall1(SYS_UNLINK, (uint64_t)path);
+}
+
+int exec(const char* path) {
+    return (int)_syscall1(SYS_EXEC, (uint64_t)path);
+}
+
+int fork(void) {
+    return (int)_syscall0(SYS_FORK);
+}
+
+int wait(int* status_out) {
+    return (int)_syscall1(SYS_WAIT, (uint64_t)status_out);
+}
+
+int kill(pid_t pid, int signum) {
+    return (int)_syscall2(SYS_KILL, (uint64_t)pid, (uint64_t)signum);
+}
+
+int signal(int signum, void* handler) {
+    return (int)_syscall2(SYS_SIGNAL, (uint64_t)signum, (uint64_t)handler);
+}
+
+int pipe(int fds[2]) {
+    return (int)_syscall1(SYS_PIPE, (uint64_t)fds);
+}
+
+/* ============ Environment Variables ============ */
+
+#define MAX_ENV_VARS 64
+typedef struct { char* name; char* value; } env_kv_t;
+static env_kv_t __env[MAX_ENV_VARS];
+
+static int __env_find(const char* name) {
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (__env[i].name && strcmp(__env[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+const char* getenv(const char* name) {
+    if (!name || !*name) return NULL;
+    int idx = __env_find(name);
+    return (idx >= 0) ? __env[idx].value : NULL;
+}
+
+int setenv(const char* name, const char* value, int overwrite) {
+    if (!name || !*name || !value) return -1;
+    int idx = __env_find(name);
+    if (idx >= 0) {
+        if (!overwrite) return 0;
+        /* Replace existing */
+        size_t nlen = strlen(name) + 1;
+        size_t vlen = strlen(value) + 1;
+        char* ndup = (char*)malloc(nlen);
+        char* vdup = (char*)malloc(vlen);
+        if (!ndup || !vdup) { if (ndup) free(ndup); return -1; }
+        memcpy(ndup, name, nlen);
+        memcpy(vdup, value, vlen);
+        if (__env[idx].name) free(__env[idx].name);
+        if (__env[idx].value) free(__env[idx].value);
+        __env[idx].name = ndup;
+        __env[idx].value = vdup;
+        return 0;
+    }
+    /* Insert new */
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (!__env[i].name) {
+            size_t nlen = strlen(name) + 1;
+            size_t vlen = strlen(value) + 1;
+            char* ndup = (char*)malloc(nlen);
+            char* vdup = (char*)malloc(vlen);
+            if (!ndup || !vdup) { if (ndup) free(ndup); return -1; }
+            memcpy(ndup, name, nlen);
+            memcpy(vdup, value, vlen);
+            __env[i].name = ndup;
+            __env[i].value = vdup;
+            return 0;
+        }
+    }
+    return -1; /* No space */
+}
+
+int unsetenv(const char* name) {
+    if (!name || !*name) return -1;
+    int idx = __env_find(name);
+    if (idx < 0) return 0;
+    if (__env[idx].name) { free(__env[idx].name); __env[idx].name = NULL; }
+    if (__env[idx].value) { free(__env[idx].value); __env[idx].value = NULL; }
+    return 0;
+}
+
+int putenv(char* string) {
+    if (!string) return -1;
+    /* Format: NAME=VALUE */
+    char* eq = NULL;
+    for (char* p = string; *p; p++) { if (*p == '=') { eq = p; break; } }
+    if (!eq) return -1;
+    *eq = '\0';
+    int rc = setenv(string, eq + 1, 1);
+    *eq = '=';
+    return rc;
+}
+
+/* ============ String Functions ============ */
+
+size_t strlen(const char* s) {
+    size_t len = 0;
+    while (s && s[len]) len++;
+    return len;
+}
+
+char* strcpy(char* dest, const char* src) {
+    char* orig = dest;
+    while (*src) {
+        *dest++ = *src++;
+    }
+    *dest = '\0';
+    return orig;
+}
+
+int strcmp(const char* s1, const char* s2) {
+    while (*s1 && *s2 && *s1 == *s2) {
+        s1++;
+        s2++;
+    }
+    return (unsigned char)*s1 - (unsigned char)*s2;
+}
+
+int strncmp(const char* s1, const char* s2, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (!s1[i] || !s2[i] || s1[i] != s2[i])
+            return (unsigned char)s1[i] - (unsigned char)s2[i];
+    }
+    return 0;
+}
+
+char* strcat(char* dest, const char* src) {
+    while (*dest) dest++;
+    while (*src) {
+        *dest++ = *src++;
+    }
+    *dest = '\0';
+    return dest;
+}
+
+char* strncat(char* dest, const char* src, size_t n) {
+    while (*dest) dest++;
+    for (size_t i = 0; i < n && src[i]; i++) {
+        *dest++ = src[i];
+    }
+    *dest = '\0';
+    return dest;
+}
+
+char* strdup(const char* s) {
+    size_t len = strlen(s) + 1;
+    char* dup = (char*)malloc(len);
+    if (dup) memcpy(dup, s, len);
+    return dup;
+}
+
+/* Safe copy that always NUL-terminates. Returns length of src. */
+size_t strlcpy(char* dest, const char* src, size_t size) {
+    size_t src_len = 0;
+    while (src[src_len]) src_len++;
+    if (size == 0) return src_len;
+    size_t copy_len = (src_len >= size) ? (size - 1) : src_len;
+    for (size_t i = 0; i < copy_len; i++) dest[i] = src[i];
+    dest[copy_len] = '\0';
+    return src_len;
+}
+
+void* memcpy(void* dest, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dest;
+    const uint8_t* s = (const uint8_t*)src;
+    for (size_t i = 0; i < n; i++) {
+        d[i] = s[i];
+    }
+    return dest;
+}
+
+void* memset(void* s, int c, size_t n) {
+    uint8_t* p = (uint8_t*)s;
+    for (size_t i = 0; i < n; i++) {
+        p[i] = (uint8_t)c;
+    }
+    return s;
+}
+
+/* ============ Memory Allocation ============ */
+
+/* Simple heap allocator - uses a free list */
+#define HEAP_SIZE (64 * 1024)  /* 64KB heap for user programs */
+#define ALLOC_MAGIC 0xDEADBEEF
+
+typedef struct alloc_header {
+    uint32_t magic;
+    size_t size;
+    int is_free;
+    struct alloc_header* next;
+} alloc_header_t;
+
+static uint8_t __heap[HEAP_SIZE] = {0};
+static alloc_header_t* __heap_free_list = NULL;
+
+static void __heap_init(void) {
+    if (__heap_free_list) return;  /* Already initialized */
+    alloc_header_t* hdr = (alloc_header_t*)__heap;
+    hdr->magic = ALLOC_MAGIC;
+    hdr->size = HEAP_SIZE - sizeof(alloc_header_t);
+    hdr->is_free = 1;
+    hdr->next = NULL;
+    __heap_free_list = hdr;
+}
+
+void* malloc(size_t size) {
+    if (size == 0) return NULL;
+    if (!__heap_free_list) __heap_init();
+
+    alloc_header_t* curr = __heap_free_list;
+    alloc_header_t* best = NULL;
+
+    /* Find best-fit free block */
+    while (curr) {
+        if (curr->is_free && curr->size >= size) {
+            if (!best || curr->size < best->size) {
+                best = curr;
+            }
+        }
+        curr = curr->next;
+    }
+
+    if (!best) return NULL;  /* Out of memory */
+
+    /* Split block if large enough */
+    if (best->size > size + sizeof(alloc_header_t) + 16) {
+        alloc_header_t* new_hdr = (alloc_header_t*)((uint8_t*)best + sizeof(alloc_header_t) + size);
+        new_hdr->magic = ALLOC_MAGIC;
+        new_hdr->size = best->size - size - sizeof(alloc_header_t);
+        new_hdr->is_free = 1;
+        new_hdr->next = best->next;
+        best->next = new_hdr;
+        best->size = size;
+    }
+
+    best->is_free = 0;
+    return (void*)((uint8_t*)best + sizeof(alloc_header_t));
+}
+
+void free(void* ptr) {
+    if (!ptr) return;
+    alloc_header_t* hdr = (alloc_header_t*)((uint8_t*)ptr - sizeof(alloc_header_t));
+    if (hdr->magic != ALLOC_MAGIC) return;  /* Invalid pointer */
+    hdr->is_free = 1;
+
+    /* Coalesce adjacent free blocks */
+    alloc_header_t* curr = __heap_free_list;
+    while (curr && curr->next) {
+        if (curr->is_free && curr->next->is_free) {
+            curr->size += sizeof(alloc_header_t) + curr->next->size;
+            curr->next = curr->next->next;
+        } else {
+            curr = curr->next;
+        }
+    }
+}
+
+void* calloc(size_t nmemb, size_t size) {
+    size_t total = nmemb * size;
+    void* ptr = malloc(total);
+    if (ptr) {
+        memset(ptr, 0, total);
+    }
+    return ptr;
+}
+
+void* realloc(void* ptr, size_t size) {
+    if (!ptr) return malloc(size);
+    if (size == 0) { free(ptr); return NULL; }
+
+    alloc_header_t* hdr = (alloc_header_t*)((uint8_t*)ptr - sizeof(alloc_header_t));
+    if (hdr->magic != ALLOC_MAGIC) return NULL;
+
+    if (hdr->size >= size) return ptr;  /* Block is large enough */
+
+    void* new_ptr = malloc(size);
+    if (!new_ptr) return NULL;
+    memcpy(new_ptr, ptr, hdr->size);
+    free(ptr);
+    return new_ptr;
+}
+
+/* ============ Printf Implementation ============ */
+
+static int __vsnprintf(char* buf, size_t size, const char* fmt, __builtin_va_list args) {
+    size_t written = 0;
+    const char* p = fmt;
+
+    while (*p && written < size - 1) {
+        if (*p != '%') {
+            buf[written++] = *p++;
+            continue;
+        }
+
+        p++;  /* Skip '%' */
+        if (!*p) break;
+
+        /* Support length prefix 'l' for 64-bit values (e.g. %lu, %ld, %lx) */
+        if (*p == 'l' && *(p + 1)) {
+            p++;
+            switch (*p) {
+            case 'd': {
+                long val = __builtin_va_arg(args, long);
+                char nbuf[32];
+                int nlen = 0;
+                if (val < 0) {
+                    buf[written++] = '-';
+                    val = -val;
+                }
+                if (val == 0) {
+                    nbuf[nlen++] = '0';
+                } else {
+                    long tmp = val;
+                    while (tmp > 0) {
+                        nbuf[nlen++] = '0' + (tmp % 10);
+                        tmp /= 10;
+                    }
+                }
+                for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                    buf[written++] = nbuf[i];
+                }
+                break;
+            }
+            case 'u': {
+                unsigned long val = __builtin_va_arg(args, unsigned long);
+                char nbuf[32];
+                int nlen = 0;
+                if (val == 0) {
+                    nbuf[nlen++] = '0';
+                } else {
+                    unsigned long tmp = val;
+                    while (tmp > 0) {
+                        nbuf[nlen++] = '0' + (tmp % 10);
+                        tmp /= 10;
+                    }
+                }
+                for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                    buf[written++] = nbuf[i];
+                }
+                break;
+            }
+            case 'x': {
+                unsigned long val = __builtin_va_arg(args, unsigned long);
+                const char* hex = "0123456789abcdef";
+                char nbuf[32];
+                int nlen = 0;
+                if (val == 0) {
+                    nbuf[nlen++] = '0';
+                } else {
+                    unsigned long tmp = val;
+                    while (tmp > 0) {
+                        nbuf[nlen++] = hex[tmp & 0xF];
+                        tmp >>= 4;
+                    }
+                }
+                for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                    buf[written++] = nbuf[i];
+                }
+                break;
+            }
+            default:
+                buf[written++] = *p;
+                break;
+            }
+            p++;
+            continue;
+        }
+
+        switch (*p) {
+        case 'd': {
+            int val = __builtin_va_arg(args, int);
+            char nbuf[32];
+            int nlen = 0;
+            if (val < 0) {
+                buf[written++] = '-';
+                val = -val;
+            }
+            if (val == 0) {
+                nbuf[nlen++] = '0';
+            } else {
+                int tmp = val;
+                while (tmp > 0) {
+                    nbuf[nlen++] = '0' + (tmp % 10);
+                    tmp /= 10;
+                }
+            }
+            for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                buf[written++] = nbuf[i];
+            }
+            break;
+        }
+        case 's': {
+            const char* str = __builtin_va_arg(args, const char*);
+            while (*str && written < size - 1) {
+                buf[written++] = *str++;
+            }
+            break;
+        }
+        case 'c': {
+            int val = __builtin_va_arg(args, int);
+            buf[written++] = (char)val;
+            break;
+        }
+        case 'x': {
+            unsigned int val = __builtin_va_arg(args, unsigned int);
+            const char* hex = "0123456789abcdef";
+            char nbuf[16];
+            int nlen = 0;
+            if (val == 0) {
+                nbuf[nlen++] = '0';
+            } else {
+                while (val > 0) {
+                    nbuf[nlen++] = hex[val & 0xF];
+                    val >>= 4;
+                }
+            }
+            for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                buf[written++] = nbuf[i];
+            }
+            break;
+        }
+        case 'u': {
+            unsigned int val = __builtin_va_arg(args, unsigned int);
+            char nbuf[16];
+            int nlen = 0;
+            if (val == 0) {
+                nbuf[nlen++] = '0';
+            } else {
+                unsigned int tmp = val;
+                while (tmp > 0) {
+                    nbuf[nlen++] = '0' + (tmp % 10);
+                    tmp /= 10;
+                }
+            }
+            for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
+                buf[written++] = nbuf[i];
+            }
+            break;
+        }
+        case '%':
+            buf[written++] = '%';
+            break;
+        default:
+            buf[written++] = *p;
+            break;
+        }
+        p++;
+    }
+
+    if (written < size) {
+        buf[written] = '\0';
+    }
+    return (int)written;
+}
+
+int snprintf(char* buf, size_t size, const char* fmt, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, fmt);
+    int ret = __vsnprintf(buf, size, fmt, args);
+    __builtin_va_end(args);
+    return ret;
+}
+
+int sprintf(char* buf, const char* fmt, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, fmt);
+    int ret = __vsnprintf(buf, 65536, fmt, args);  /* Large buffer */
+    __builtin_va_end(args);
+    return ret;
+}
+
+int printf(const char* fmt, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, fmt);
+    char buf[1024];
+    int ret = __vsnprintf(buf, sizeof(buf), fmt, args);
+    __builtin_va_end(args);
+    write(STDOUT_FILENO, buf, ret);
+    return ret;
+}
+
+/* ============ Utility Functions ============ */
+
+int abs(int x) {
+    return x < 0 ? -x : x;
+}
+
+int min(int a, int b) {
+    return a < b ? a : b;
+}
+
+int max(int a, int b) {
+    return a > b ? a : b;
+}

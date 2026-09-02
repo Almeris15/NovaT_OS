@@ -23,7 +23,7 @@ typedef struct { uint64_t bytenr; uint8_t buf[4096]; int valid; } node_cache_ent
 static node_cache_entry_t node_cache[8];
 static int node_cache_next = 0;
 
-static int btrfs_verify_node(const btrfs_node_t* node) {
+static int btrfs_verify_node(btrfs_node_t* node) {
     if (!node || !node->hdr) return 0;
     
     uint8_t level = node->hdr->level;
@@ -61,7 +61,7 @@ static int btrfs_verify_node(const btrfs_node_t* node) {
     
     /* Compare checksums */
     if (memcmp(calc_csum, expected_csum, 32) != 0) {
-        serial_printf("[btrfs] Node checksum mismatch at 0x%llx\n", node->hdr->bytenr);
+        serial_printf("[btrfs] Node checksum mismatch at 0x%llx\n", (unsigned long long)node->hdr->bytenr);
         return 0;
     }
     
@@ -83,7 +83,7 @@ int btrfs_load_node(uint64_t bytenr, btrfs_node_t* out) {
     /* Read 4096 bytes from physical bytenr using block layer (512-byte sectors) */
     uint32_t lba = (uint32_t)(bytenr / 512ULL);
     if (block_read(fs->device, lba, 8, out->buf) != 8) {
-        serial_printf("[btrfs] Failed to read node at bytenr=0x%x\n", bytenr);
+        serial_printf("[btrfs] Failed to read node at bytenr=0x%llx\n", (unsigned long long)bytenr);
         return -1;
     }
     out->hdr = (btrfs_node_header_t*)out->buf;
@@ -276,18 +276,19 @@ int btrfs_dir_lookup(uint64_t dir_inode, const char* name, uint64_t* child_inode
     btrfs_path_t path; int idx = 0;
     if (btrfs_tree_search_ge(fs->root_lba, &key, &path, &idx) != 0) return -1;
 
+    size_t name_len = strlen(name);
     for (;;) {
         btrfs_node_t* leaf = &path.nodes[0];
         int n = btrfs_leaf_nritems(leaf);
         for (int i = (idx < 0 ? 0 : idx); i < n; i++) {
             btrfs_item_t ih;
             if (btrfs_leaf_get_item(leaf, i, &ih) != 0) break;
-            if (ih.key.objectid != dir_inode) return -1; /* moved past this directory */
+            if (ih.key.objectid != dir_inode) return -1;
             if (ih.key.type != BTRFS_DIR_ITEM) continue;
             btrfs_dir_item_t* di = (btrfs_dir_item_t*)btrfs_leaf_item_ptr(leaf, &ih);
             const char* entry_name = (const char*)((uint8_t*)di + sizeof(btrfs_dir_item_t));
             int len = (int)di->name_len;
-            if ((int)strlen(name) == len && memcmp(entry_name, name, (size_t)len) == 0) {
+            if ((int)name_len == len && memcmp(entry_name, name, (size_t)len) == 0) {
                 *child_inode_out = di->location;
                 return 0;
             }

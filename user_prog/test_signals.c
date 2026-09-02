@@ -3,7 +3,7 @@
  * Tests: signal registration, signal delivery, signal masking
  */
 
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 /* Signal numbers (from kernel syscall.h) */
 #define SIGTERM 15
@@ -11,22 +11,7 @@
 #define SIGUSR1 10
 #define SIGUSR2 12
 
-/* Syscall numbers */
-#define SYS_SIGNAL 37
-#define SYS_KILL   41
-#define SYS_GETPID 20
-
-int getpid(void) {
-    return syscall(SYS_GETPID);
-}
-
-int kill(int pid, int sig) {
-    return syscall(SYS_KILL, pid, sig);
-}
-
-int signal(int sig, void* handler) {
-    return syscall(SYS_SIGNAL, sig, handler);
-}
+/* Use libc wrappers for getpid/kill/signal declared in libc/libc.h */
 
 volatile int signal_received = 0;
 volatile int signal_number = 0;
@@ -34,7 +19,7 @@ volatile int signal_number = 0;
 void signal_handler_usr1(int sig) {
     signal_received = 1;
     signal_number = sig;
-    write(1, "Got SIGUSR1!\n", 12);
+    write(1, "Got SIGUSR1!\n", 13);
 }
 
 void signal_handler_term(int sig) {

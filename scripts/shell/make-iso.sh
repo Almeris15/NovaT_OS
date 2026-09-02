@@ -5,7 +5,7 @@ set -euo pipefail
 # Creates a bootable ISO image for deployment
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$PROJECT_ROOT/build"
 ISO_DIR="$BUILD_DIR/iso"
 ISO_OUTPUT="$BUILD_DIR/NovaT_OS.iso"

@@ -194,9 +194,9 @@ int sys_close(int fd) {
 int sys_stat(const char* path, void* user_stat) {
     vfs_stat_t st;
     if (vfs_stat(path, &st) != 0) return -1;
-    /* Copy to user-provided buffer */
+    /* Copy to user-provided buffer (validate and use bounded copy) */
     if (!is_user_ptr(user_stat, sizeof(vfs_stat_t))) return -1;
-    memcpy(user_stat, &st, sizeof(vfs_stat_t));
+    if (safe_memcpy(user_stat, sizeof(vfs_stat_t), &st, sizeof(vfs_stat_t)) != 0) return -1;
     return 0;
 }
 

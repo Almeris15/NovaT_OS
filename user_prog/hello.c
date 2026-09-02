@@ -1,5 +1,5 @@
 /* Simple hello world program with argc/argv support */
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 int main(int argc, const char** argv) {
     printf("Hello from user mode!\n");
@@ -12,7 +12,7 @@ int main(int argc, const char** argv) {
     /* Test malloc */
     char* buf = (char*)malloc(256);
     if (buf) {
-        strcpy(buf, "This string was allocated with malloc");
+        strlcpy(buf, "This string was allocated with malloc", 256);
         printf("Allocated: %s\n", buf);
         free(buf);
     }

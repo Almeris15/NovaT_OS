@@ -1,11 +1,13 @@
 #include <stdint.h>
 #include <string.h>
 #include "task.h"
+#include "debug.h"
 #include "heap.h"
 #include "console.h"
 #include "vmm.h"
 #include "serial.h"
 #include "timer.h"
+#include "tss.h"
 
 /* Global task state */
 static task_t* task_head = NULL;
@@ -176,8 +178,13 @@ void task_set_usermode(task_t* task) {
     task->context.rsp = user_stack_top - 16;  /* Leave some red zone */
     task->context.rbp = user_stack_top - 16;
     
-    serial_printf("[task] Task %d '%s' set to user mode (stack=0x%x)\n",
-                 task->pid, task->name, task->context.rsp);
+    /* Avoid heavy formatted logging here (early user-mode setup). Emit a
+     * compact COM1 breadcrumb containing a single-letter marker and the PID
+     * low nibble so we can observe progress without risking varargs/stack
+     * corruption from nested prints. */
+    char pid_char = '0' + (task->pid % 10);
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'T', %%al; out %%al, %%dx" ::: "dx", "al");
+    serial_putc(pid_char);
 }
 
 /* Get task by PID */
@@ -335,9 +342,17 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     best_ready->state = TASK_RUNNING;
     current_task = best_ready;
     task_t* next = best_ready;
+    /* Scheduler breadcrumb for debugging */
+    if (debug_get_level() <= LOG_DEBUG) {
+        serial_printf("[sched] switch: -> pid=%u name=%s\n", next->pid, next->name);
+    }
     
     /* Switch page table if user mode */
     if (next->ring == 3 && next->page_table) {
+        /* Update TSS.RSP0 to the next task's kernel stack so interrupts
+         * that arrive while running in user mode will use the correct
+         * kernel stack. */
+        tss_set_rsp0((uint64_t)next->stack + next->stack_size);
         vmm_switch_page_table((page_table_t*)next->page_table);
     }
 
@@ -361,8 +376,18 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     nf->int_no = frame->int_no;
     nf->err_code = frame->err_code;
     nf->rip = next->context.rip;
-    nf->cs = frame->cs;
+    /* Set appropriate CS/SS for privilege transition. For user-mode tasks
+     * we must return with user CS/SS selectors so that iretq performs a
+     * privilege-level change. For kernel tasks, preserve the current CS. */
+    if (next->ring == 3) {
+        nf->cs = USER_CS_SELECTOR;
+    } else {
+        nf->cs = frame->cs;
+    }
     nf->rflags = next->context.rflags ? next->context.rflags : 0x202;
+    /* Provide RSP/SS for iretq when returning to user mode. */
+    nf->rsp = next->context.rsp;
+    nf->ss = (next->ring == 3) ? USER_SS_SELECTOR : 0;
 
     /* Return the new stack pointer to irq_common so it restores next task */
     return (uint64_t)nf;
@@ -370,6 +395,8 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
 
 /* Jump into the first task (non-returning). */
 void scheduler_start(task_t* first_task) {
+    /* Breadcrumb: indicate scheduler_start was reached */
+    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'S', %%al; out %%al, %%dx" ::: "dx", "al");
     if (!first_task) {
         return;
     }
@@ -380,20 +407,55 @@ void scheduler_start(task_t* first_task) {
     if ((current_task->context.rflags & 0x200) == 0) {
         current_task->context.rflags |= 0x200;
     }
+    /* If the first task is a user-mode task, we need to switch page tables
+     * and perform a privilege-level change using `iretq`. Build the stack
+     * layout expected by `iretq` (RIP, CS, RFLAGS, RSP, SS) by pushing
+     * the fields in reverse order, then execute `iretq`. For kernel-mode
+     * tasks, continue using a direct jump into the entry point. */
+    if (current_task->ring == 3 && current_task->page_table) {
+        /* Set TSS.RSP0 to this task's kernel stack so interrupts will use it. */
+        tss_set_rsp0((uint64_t)current_task->stack + current_task->stack_size);
+        /* Switch to the task's page table so the user stack and code are mapped */
+        vmm_switch_page_table((page_table_t*)current_task->page_table);
 
-    /* Set stack and jump to task entry. This does not return. */
-    __asm__ __volatile__(
-        "mov %0, %%rsp\n"
-        "mov %1, %%rbp\n"
-        "pushq %2\n"
-        "popfq\n"
-        "jmp *%3\n"
-        :
-        : "r"(current_task->context.rsp),
-          "r"(current_task->context.rbp),
-          "r"(current_task->context.rflags),
-          "r"(current_task->context.rip)
-        : "memory");
+        /* Build the iret frame and return to user mode. */
+        uint64_t user_rsp = current_task->context.rsp;
+        uint64_t user_rflags = current_task->context.rflags ? current_task->context.rflags : 0x202;
+        uint64_t user_rip = current_task->context.rip;
+        uint64_t user_cs = (uint64_t)USER_CS_SELECTOR;
+        uint64_t user_ss = (uint64_t)USER_SS_SELECTOR;
+
+        /* Breadcrumb: mark just before performing the iretq to user mode */
+        __asm__ __volatile__("mov $0x3F8, %%dx; mov $'R', %%al; out %%al, %%dx" ::: "dx", "al");
+        __asm__ __volatile__(
+            "cli\n"
+            "pushq %0\n"   /* push SS */
+            "pushq %1\n"   /* push RSP */
+            "pushq %2\n"   /* push RFLAGS */
+            "pushq %3\n"   /* push CS */
+            "pushq %4\n"   /* push RIP */
+            "iretq\n"
+            :
+            : "r"(user_ss), "r"(user_rsp), "r"(user_rflags), "r"(user_cs), "r"(user_rip)
+            : "memory");
+        /* iretq does not return */
+        for (;;) __asm__ __volatile__("hlt");
+    }
+
+        /* Kernel-mode task: mark and then set stack and jump to task entry. This does not return. */
+        __asm__ __volatile__("mov $0x3F8, %%dx; mov $'K', %%al; out %%al, %%dx" ::: "dx", "al");
+        __asm__ __volatile__(
+                "mov %0, %%rsp\n"
+                "mov %1, %%rbp\n"
+                "pushq %2\n"
+                "popfq\n"
+                "jmp *%3\n"
+                :
+                : "r"(current_task->context.rsp),
+                    "r"(current_task->context.rbp),
+                    "r"(current_task->context.rflags),
+                    "r"(current_task->context.rip)
+                : "memory");
 }
 
 /* Next ready task after a given node (round-robin) */

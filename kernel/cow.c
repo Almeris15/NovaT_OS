@@ -56,8 +56,9 @@ int cow_handle_fault(uint64_t vaddr) {
     }
     
     /* Copy old page to new page */
-    uint8_t* old_page = (uint8_t*)paddr;
-    uint8_t* new_page = (uint8_t*)new_paddr;
+    /* Convert physical frames into kernel virtual aliases before copying */
+    uint8_t* old_page = (uint8_t*)(paddr + KERNEL_BASE);
+    uint8_t* new_page = (uint8_t*)(new_paddr + KERNEL_BASE);
     for (int i = 0; i < 4096; i++) {
         new_page[i] = old_page[i];
     }
@@ -72,7 +73,7 @@ int cow_handle_fault(uint64_t vaddr) {
     
     serial_printf("[cow] CoW fault at 0x%lx: copied to 0x%lx\n", vaddr, new_paddr);
     
-    free(pt);
+    /* Do not free the page-table wrapper returned by vmm_get_current_page_table() */
     return 0;
 }
 

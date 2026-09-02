@@ -3,6 +3,7 @@
 #include "console.h"
 #include "task.h"
 #include "serial.h"
+#include "debug.h"
 
 /* Timer state */
 static volatile uint64_t ticks = 0;
@@ -32,17 +33,22 @@ static inline uint8_t inb(uint16_t port) {
 uint64_t timer_handler(void* frame_ptr __attribute__((unused))) {
     static volatile uint32_t call_count = 0;
     call_count++;
-    
-    /* Disable interrupts while sending EOI to avoid re-entrancy issues */
-    __asm__ __volatile__("cli");
     outb(0x20, 0x20);  /* Send EOI to PIC master */
-    __asm__ __volatile__("sti");
-    
     ticks++;
     if (ticks % 100 == 0) {
         seconds++;
     }
-    
+    /* Emit a light heartbeat every 100 ticks (~1s) to verify timer IRQs
+     * when runtime debug level is set to LOG_DEBUG or more verbose. */
+    if ((ticks % 100) == 0) {
+        if (debug_get_level() <= LOG_DEBUG) {
+            serial_printf("[timer] heartbeat ticks=%lu seconds=%u\n", (unsigned long)ticks, (unsigned)seconds);
+        }
+        /* Also emit a minimal COM1 breadcrumb so we observe IRQs even if
+         * higher-level serial formatting is unreliable. */
+        __asm__ __volatile__("mov $0x3F8, %%dx; mov $'H', %%al; out %%al, %%dx" ::: "dx", "al");
+    }
+    /* Minimal handler: avoid printing every tick to keep serial usable */
     /* Don't call scheduler until tasks are initialized */
     return 0;
 }

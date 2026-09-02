@@ -32,20 +32,16 @@ Usage:
 ```bash
 exec /fibonacci
 exec /fibonacci 20
-```
-
-### test
 
 Comprehensive test program covering:
 
 - String functions (strlen, strcmp, strcat, strcpy)
 - Memory functions (malloc, free)
-- printf with format specifiers (%d, %s, %x)
-- Utility functions (abs, min, max)
 - argc/argv parsing
 
 Usage:
 
+Each program links against `libc/libc.c` which provides:
 ```bash
 exec /test
 exec /test verbose
@@ -167,12 +163,12 @@ This produces ELF64 executable binaries that can be loaded into NovaT OS user mo
 All programs follow this pattern:
 
 ```c
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 int main(int argc, const char** argv) {
-    // Your code here
-    exit(0);
-    return 0;
+  // Your code here
+  exit(0);
+  return 0;
 }
 ```
 
@@ -184,7 +180,7 @@ int main(int argc, const char** argv) {
 
 ## libc Integration
 
-Each program links against `../kernel/libc.c` which provides:
+Each program links against `libc/libc.c` which provides:
 
 - Standard syscalls (write, read, exit, yield, fork, exec, open, close, etc.)
 - Standard library functions:
@@ -208,7 +204,7 @@ This will output detailed information about function behavior and argv parsing.
 To create new user programs:
 
 1. Create a new `.c` file in this directory
-2. Include `#include "../kernel/libc.h"`
+2. Include `#include "libc/libc.h"`
 3. Implement `int main(int argc, const char** argv)`
 4. Call `exit(0)` to terminate
 5. Update the Makefile with a new target
@@ -217,11 +213,11 @@ To create new user programs:
 Example:
 
 ```c
-#include "../kernel/libc.h"
+#include "libc/libc.h"
 
 int main(int argc, const char** argv) {
-    printf("Hello from my program\n");
-    exit(0);
-    return 0;
+  printf("Hello from my program\n");
+  exit(0);
+  return 0;
 }
 ```

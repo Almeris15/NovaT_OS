@@ -38,14 +38,14 @@ typedef uint32_t color_t;
 void framebuffer_init(framebuffer_info_t* info);
 void framebuffer_clear(color_t color);
 void framebuffer_putpixel(uint32_t x, uint32_t y, color_t color);
-void framebuffer_putchar(char c, uint32_t x, uint32_t y, color_t fg, color_t bg);
+void framebuffer_putchar(uint8_t c, uint32_t x, uint32_t y, color_t fg, color_t bg);
 void framebuffer_write_string(const char* str, uint32_t x, uint32_t y, color_t fg, color_t bg);
 void framebuffer_scroll_up(uint32_t lines);
 
 /* Text console emulation */
 void fb_console_init(void);
 void fb_console_clear(void);
-void fb_console_putchar(char c);
+void fb_console_putchar(uint8_t c);
 void fb_console_write(const char* str);
 void fb_console_set_color(color_t fg, color_t bg);
 void fb_console_get_cursor(uint32_t* x, uint32_t* y);

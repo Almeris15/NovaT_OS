@@ -38,7 +38,7 @@ typedef struct {
     int is_memfs;
     uint32_t pos;
     int mem_index; /* index into memfs_files if is_memfs */
-    int btrfs_fd;  /* underlying fd if btrfs */
+    intptr_t btrfs_fd;  /* underlying fd if btrfs, or device path pointer */
 } vfs_open_t;
 
 #define VFS_MAX_OPEN 64
@@ -105,7 +105,7 @@ int vfs_open(const char* path) {
                 vfs_open_table[fd].is_memfs = 2; /* Mark as device */
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
-                vfs_open_table[fd].btrfs_fd = (int)(intptr_t)path;
+                vfs_open_table[fd].btrfs_fd = (intptr_t)path;
                 return fd;
             }
         }
@@ -156,8 +156,15 @@ int vfs_open(const char* path) {
 
 int vfs_close(int fd) {
     if (fd < 0) return -1;
+    if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        if (!vfs_open_table[fd].is_memfs && vfs_open_table[fd].btrfs_fd >= 0) {
+            btrfs_close_file((int)vfs_open_table[fd].btrfs_fd);
+        }
+        vfs_open_table[fd].in_use = 0;
+        return 0;
+    }
     
-    /* Check if it's a pipe FD */
+    /* Check pipe FDs only after VFS lookup misses */
     extern int is_pipe_fd(int fd);
     extern pipe_t pipes[64];
     if (is_pipe_fd(fd)) {
@@ -167,21 +174,36 @@ int vfs_close(int fd) {
         return 0;
     }
     
-    serial_printf("[vfs] Closing fd %d\n", fd);
-    if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
-        if (!vfs_open_table[fd].is_memfs && vfs_open_table[fd].btrfs_fd >= 0) {
-            btrfs_close_file(vfs_open_table[fd].btrfs_fd);
-        }
-        vfs_open_table[fd].in_use = 0;
-        return 0;
-    }
     return -1;
 }
 
 int vfs_read(int fd, void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
     
-    /* Check if it's a pipe FD (special encoding) */
+    if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        /* Handle device files */
+        if (vfs_open_table[fd].is_memfs == 2) {
+            const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
+            extern int devfs_read(const char* path, void* buffer, uint32_t size);
+            return devfs_read(path, buffer, size);
+        }
+        
+        if (vfs_open_table[fd].is_memfs) {
+            memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+            if (f->is_dir) return -1;
+            uint32_t pos = vfs_open_table[fd].pos;
+            uint32_t avail = (pos < f->size) ? (f->size - pos) : 0;
+            uint32_t to_copy = (size < avail) ? size : avail;
+            if (to_copy == 0) return 0;
+            memcpy(buffer, f->data + pos, to_copy);
+            vfs_open_table[fd].pos += to_copy;
+            return (int)to_copy;
+        } else {
+            return btrfs_read((int)vfs_open_table[fd].btrfs_fd, buffer, size);
+        }
+    }
+    
+    /* Check pipe FDs only after VFS lookup misses */
     extern int is_pipe_fd(int fd);
     extern pipe_t pipes[64];
     if (is_pipe_fd(fd)) {
@@ -189,73 +211,54 @@ int vfs_read(int fd, void* buffer, uint32_t size) {
         return pipe_read(&pipes[pipe_id], buffer, size);
     }
     
-    if (fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
-    
-    /* Handle device files */
-    if (vfs_open_table[fd].is_memfs == 2) {
-        const char* path = (const char*)(intptr_t)vfs_open_table[fd].btrfs_fd;
-        extern int devfs_read(const char* path, void* buffer, uint32_t size);
-        return devfs_read(path, buffer, size);
-    }
-    
-    if (vfs_open_table[fd].is_memfs) {
-        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
-        if (f->is_dir) return -1;
-        uint32_t pos = vfs_open_table[fd].pos;
-        uint32_t avail = (pos < f->size) ? (f->size - pos) : 0;
-        uint32_t to_copy = (size < avail) ? size : avail;
-        if (to_copy == 0) return 0;
-        memcpy(buffer, f->data + pos, to_copy);
-        vfs_open_table[fd].pos += to_copy;
-        return (int)to_copy;
-    } else {
-        return btrfs_read(vfs_open_table[fd].btrfs_fd, buffer, size);
-    }
+    return -1;
 }
 
 int vfs_write(int fd, const void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
-    
-    /* Check if it's a pipe FD (special encoding) */
+
+    if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        /* Handle device files */
+        if (vfs_open_table[fd].is_memfs == 2) {
+            const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
+            extern int devfs_write(const char* path, const void* buffer, uint32_t size);
+            return devfs_write(path, buffer, size);
+        }
+
+        if (vfs_open_table[fd].is_memfs) {
+            memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+            if (f->is_dir) return -1;
+            uint32_t newsize = vfs_open_table[fd].pos + size;
+            if (newsize < vfs_open_table[fd].pos || newsize < size) return -1;
+            uint8_t* nd = (uint8_t*)malloc(newsize);
+            if (!nd) return -1;
+            if (f->data && f->size) memcpy(nd, f->data, f->size);
+            memcpy(nd + vfs_open_table[fd].pos, buffer, size);
+            if (f->data) free(f->data);
+            f->data = nd;
+            f->size = newsize;
+            vfs_open_table[fd].pos += size;
+            return (int)size;
+        } else {
+            serial_puts("[vfs] write: underlying fs is read-only\n");
+            return -1;
+        }
+    }
+
+    /* Check pipe FDs only after VFS lookup misses */
     extern int is_pipe_fd(int fd);
     extern pipe_t pipes[64];
     if (is_pipe_fd(fd)) {
         int pipe_id = fd >> 1;
         int result = pipe_write(&pipes[pipe_id], buffer, size);
         if (result < 0) {
-            /* Broken pipe: send SIGPIPE to current task */
             task_t* cur = task_current();
-            if (cur) signal_send(cur->pid, 13); /* SIGPIPE */
+            if (cur) signal_send(cur->pid, 13);
         }
         return result;
     }
-    
-    if (fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
-    
-    /* Handle device files */
-    if (vfs_open_table[fd].is_memfs == 2) {
-        const char* path = (const char*)(intptr_t)vfs_open_table[fd].btrfs_fd;
-        extern int devfs_write(const char* path, const void* buffer, uint32_t size);
-        return devfs_write(path, buffer, size);
-    }
-    
-    if (vfs_open_table[fd].is_memfs) {
-        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
-        if (f->is_dir) return -1;
-        uint32_t newsize = vfs_open_table[fd].pos + size;
-        uint8_t* nd = (uint8_t*)malloc(newsize);
-        if (!nd) return -1;
-        if (f->data && f->size) memcpy(nd, f->data, f->size);
-        memcpy(nd + vfs_open_table[fd].pos, buffer, size);
-        if (f->data) free(f->data);
-        f->data = nd;
-        f->size = newsize;
-        vfs_open_table[fd].pos += size;
-        return (int)size;
-    } else {
-        serial_puts("[vfs] write: underlying fs is read-only\n");
-        return -1;
-    }
+
+    return -1;
 }
 
 int vfs_stat(const char* path, vfs_stat_t* stat) {
@@ -359,7 +362,14 @@ int vfs_readdir(const char* path) {
         char prefix[256];
         strncpy(prefix, path, sizeof(prefix)-1);
         prefix[sizeof(prefix)-1] = '\0';
-        if (prefix[plen-1] != '/') { prefix[plen] = '/'; prefix[plen+1] = '\0'; plen++; }
+        plen = strlen(prefix);
+        if (plen > 0 && prefix[plen-1] != '/') {
+            if (plen < sizeof(prefix) - 2) {
+                prefix[plen] = '/';
+                prefix[plen+1] = '\0';
+                plen++;
+            }
+        }
         for (int i = 0; i < MEMFS_MAX_FILES; i++) {
             if (!memfs_files[i].in_use) continue;
             if (strncmp(memfs_files[i].path, prefix, plen) != 0) continue;

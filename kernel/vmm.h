@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "task.h"
+#include "paging.h"
 
 /* Page table entry flags */
 #define PTE_PRESENT    (1 << 0)
@@ -11,10 +12,16 @@
 #define PTE_ACCESSED   (1 << 5)
 #define PTE_DIRTY      (1 << 6)
 
-/* Virtual memory regions */
 #define USER_STACK_TOP    0x00007FFFFFFFFFFF
 #define USER_STACK_SIZE   (2 * 1024 * 1024)  /* 2MB */
-#define KERNEL_BASE       0xFFFF800000000000
+/* KERNEL_BASE is defined in paging.h to keep a single authoritative value */
+
+/* Centralized runtime-controlled VMM debug block. Uses the debug subsystem
+ * so debug verbosity can be configured at runtime rather than compile-time.
+ */
+#include "debug.h"
+
+#define VMM_DEBUG_BLOCK(x) do { if (debug_get_level() <= LOG_DEBUG) { x; } } while(0)
 
 /* Page table structure (64-bit) */
 typedef struct {

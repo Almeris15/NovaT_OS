@@ -77,6 +77,11 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         if (phdr.p_type != PT_LOAD) {
             continue; /* Skip non-loadable segments */
         }
+        /* Sanity: filesz should not exceed memsz */
+        if (phdr.p_filesz > phdr.p_memsz) {
+            serial_puts("[elf] Program header filesz > memsz\n");
+            return -1;
+        }
         serial_printf("[elf] Loading segment %d: vaddr=0x%lx, filesz=%lu, memsz=%lu\n",
                       i, phdr.p_vaddr, phdr.p_filesz, phdr.p_memsz);
 
@@ -150,7 +155,16 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
        Use a safe default: 0x7FFF0000 as stack base (can grow down from there)
        Place argv data near top of user space, working downward */
     uint64_t stack_base = 0x7FFF0000;
+    /* Prevent underflow and ensure argv area stays in user space */
+    if ((uint64_t)total_stack_needed >= stack_base) {
+        serial_puts("[elf] argv data too large for stack\n");
+        return -1;
+    }
     uint64_t argv_ptr = stack_base - total_stack_needed;
+    if (argv_ptr + total_stack_needed >= KERNEL_BASE) {
+        serial_puts("[elf] argv placement would cross into kernel space\n");
+        return -1;
+    }
     
     /* Map the stack region if not already mapped */
     uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
@@ -181,7 +195,16 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     for (int i = 0; i < argc; i++) {
         if (argv[i]) {
             size_t len = strlen(argv[i]) + 1;
-            memcpy((void*)string_ptr, argv[i], len);
+            /* Guard the destination size when copying argv strings */
+            size_t dest_size = (size_t)(stack_base - string_ptr);
+            if (len > dest_size) {
+                serial_puts("[elf] argv string too large\n");
+                return -1;
+            }
+            if (safe_memcpy((void*)string_ptr, dest_size, argv[i], len) != 0) {
+                serial_puts("[elf] safe_memcpy failed for argv\n");
+                return -1;
+            }
             argv_array[i] = string_ptr;
             string_ptr += len;
         } else {

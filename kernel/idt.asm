@@ -4,10 +4,46 @@ GLOBAL idt_load
 GLOBAL isr_stub_table
 GLOBAL irq_handlers
 
+GLOBAL idt_load_raw
+GLOBAL read_idtr
+
 ; idt_load(idt_ptr_t* ptr)
 ;   - Load IDT (64-bit)
 idt_load:
+    ; Emit a small COM1 breadcrumb before and after LIDT so we can observe
+    ; whether the IDT load executed even if C-level logging is unreliable.
+    mov dx, 0x3F8
+    mov al, '<'
+    out dx, al
     lidt [rdi]              ; RDI = first argument (System V AMD64 ABI)
+    mov al, '>'
+    out dx, al
+    ret
+
+; idt_load_raw(offset (rdi), size (rsi))
+; Build a packed 10-byte IDT descriptor on the stack and load it.
+idt_load_raw:
+    mov dx, 0x3F8
+    mov al, '<'
+    out dx, al
+    sub rsp, 16
+    ; store size (word) at [rsp]
+    mov word [rsp], si
+    ; store 8-byte offset at [rsp+2]
+    mov qword [rsp+2], rdi
+    lidt [rsp]
+    add rsp, 16
+    mov al, '>'
+    out dx, al
+    ret
+
+; read_idtr(dest)
+; Store the current IDTR (limit + base) into memory at dest (10 bytes)
+read_idtr:
+    mov dx, 0x3F8
+    mov al, 'r'
+    out dx, al
+    sidt [rdi]
     ret
 
 ; ============================================================
@@ -15,6 +51,7 @@ idt_load:
 ; ============================================================
 
 EXTERN exception_handler
+EXTERN irq_breadcrumb
 
 ; Macro to create ISR stubs for exceptions with error code
 %macro ISR_ERR 1
@@ -69,8 +106,14 @@ ISR_NOERR i
 %endrep
 
 ; IRQ handlers (32-47, mapped from PIC IRQs 0-15)
-%assign i 32
-%rep 16
+; Special-case vector 32 (IRQ0 / PIT) to add a serial breadcrumb before jumping
+isr_stub_32:
+    push qword 0            ; no error code
+    push qword 32           ; interrupt number
+    jmp irq_common
+
+%assign i 33
+%rep 15
 isr_stub_%+i:
     push qword 0            ; no error code
     push qword i            ; interrupt number
@@ -158,6 +201,14 @@ irq_common:
     ; Get IRQ number
     mov rdi, [rsp + 120]    ; interrupt number = 32 + IRQ
     sub rdi, 32             ; convert to IRQ number (0-15)
+
+    ; Breadcrumb: call into C to log IRQ arrival and saved RIP
+    ; Also emit a minimal byte to COM1 directly (assembly) so we can
+    ; observe the IRQ arrival even if higher-level C logging fails.
+    mov dx, 0x3F8
+    mov al, 'I'
+    out dx, al
+    call irq_breadcrumb
     
     ; Call IRQ handler with frame pointer in RDI
     lea rax, [rel irq_handlers]

@@ -99,12 +99,16 @@ tss64:
 align 16
 ist1_stack:
     times 8192 db 0
+GLOBAL ist1_stack
+GLOBAL ist1_stack_top
 ist1_stack_top:
 
 ; Kernel RSP0 stack (16KB)
 align 16
 kernel_stack:
     times 16384 db 0
+GLOBAL kernel_stack
+GLOBAL kernel_stack_top
 kernel_stack_top:
 
 EXTERN gdt_load

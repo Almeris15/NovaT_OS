@@ -46,6 +46,51 @@ void serial_printf(const char* fmt, ...) {
     for (const char* p = fmt; *p; p++) {
         if (*p == '%' && *(p + 1)) {
             p++;
+            /* Support length prefix 'l' for 64-bit values (e.g. %lu, %ld, %lx) */
+            if (*p == 'l' && *(p + 1)) {
+                p++;
+                switch (*p) {
+                    case 'd': {
+                        long val = va_arg(args, long);
+                        if (val < 0) { serial_putc('-'); val = -val; }
+                        char buf[32] = {0}; int idx = 0;
+                        if (val == 0) buf[idx++] = '0';
+                        while (val > 0) { buf[idx++] = '0' + (val % 10); val /= 10; }
+                        for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
+                        break;
+                    }
+                    case 'u': {
+                        unsigned long val = va_arg(args, unsigned long);
+                        char buf[32] = {0}; int idx = 0;
+                        if (val == 0) buf[idx++] = '0';
+                        while (val > 0) { buf[idx++] = '0' + (val % 10); val /= 10; }
+                        for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
+                        break;
+                    }
+                    case 'x': {
+                        uint64_t value = va_arg(args, uint64_t);
+                        const char hex[] = "0123456789abcdef";
+                        char buf[20] = {0};
+                        int idx = 0;
+                        if (value == 0) {
+                            serial_puts("0x0");
+                        } else {
+                            while (value > 0) {
+                                buf[idx++] = hex[value & 0xF];
+                                value >>= 4;
+                            }
+                            serial_puts("0x");
+                            for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
+                        }
+                        break;
+                    }
+                    default:
+                        /* fall-through to default handling below */
+                        break;
+                }
+                continue;
+            }
+
             switch (*p) {
                 case 'd': {
                     int value = va_arg(args, int);
@@ -66,6 +111,14 @@ void serial_printf(const char* fmt, ...) {
                     for (int i = idx - 1; i >= 0; i--) {
                         serial_putc(buf[i]);
                     }
+                    break;
+                }
+                case 'u': {
+                    unsigned int value = va_arg(args, unsigned int);
+                    char buf[16] = {0}; int idx = 0;
+                    if (value == 0) buf[idx++] = '0';
+                    while (value > 0) { buf[idx++] = '0' + (value % 10); value /= 10; }
+                    for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
                     break;
                 }
                 case 'x': {

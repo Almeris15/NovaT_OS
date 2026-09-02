@@ -10,6 +10,8 @@ AS := /usr/bin/nasm
 BUILD_DIR := build
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
+SCRIPTS_SH_DIR := scripts/shell
+SCRIPTS_PS_DIR := scripts/powershell
 DRIVERS_DIR := $(KERNEL_DIR)/drivers
 FS_DIR := $(KERNEL_DIR)/fs
 
@@ -20,21 +22,51 @@ KERNEL_BIN := $(BUILD_DIR)/kernel.bin
 OS_IMG := $(BUILD_DIR)/os.img
 
 # Compiler flags
-CFLAGS := -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib \
-          -mno-red-zone -mcmodel=kernel -I$(KERNEL_DIR) \
-          -Wall -Wextra -O2 -fno-stack-protector
+# Optimization level (override by setting DEBUG=1 when invoking make)
+OPTIMIZE := -O2
+DEBUG ?= 0
+ifeq ($(DEBUG),1)
+OPTIMIZE := -Og -g
+endif
 
-LDFLAGS := -n -T $(KERNEL_DIR)/linker.ld -nostdlib
+CFLAGS := -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib \
+		  -mno-red-zone -mcmodel=kernel -I$(KERNEL_DIR) \
+		  -Wall -Wextra $(OPTIMIZE) -fno-stack-protector -fno-omit-frame-pointer
+
+# Enable optional VMM debug prints at build time by setting VMM_DEBUG=1
+VMM_DEBUG ?= 0
+ifeq ($(VMM_DEBUG),1)
+CFLAGS += -DVMM_DEBUG=1
+endif
+
+ifeq ($(MINIMAL),1)
+CFLAGS += -DMINIMAL
+endif
+
+LDFLAGS := -n -T $(KERNEL_DIR)/linker.ld -nostdlib -Map=$(BUILD_DIR)/kernel.map
 
 # Assembly files (NASM)
+# Allow a minimal build for faster iteration: set `MINIMAL=1` when invoking make
+MINIMAL ?= 0
+EXTRA_MINIMAL_SOURCES ?=
+ifeq ($(MINIMAL),1)
+ASM_SOURCES := kernel_entry.asm gdt.asm idt.asm
+else
 ASM_SOURCES := kernel_entry.asm gdt.asm idt.asm syscall.asm
+endif
 ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(ASM_SOURCES))
 
 # C source files
+ifeq ($(MINIMAL),1)
+# Minimal kernel sources: essential entry, basic drivers and core subsystems
+C_SOURCES := kernel.c console.c serial.c panic.c gdt.c idt.c paging.c pic.c tss.c \
+			 task.c timer.c debug.c heap.c string.c vmm.c keyboard.c minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+else
 C_SOURCES := kernel.c console.c framebuffer.c debug.c paging.c timer.c heap.c keyboard.c task.c \
-             ipc.c sync.c serial.c panic.c syscall.c vmm.c usermode.c \
-             string.c gdt.c idt.c block.c elf.c shell.c crypto.c cow.c signal.c pipe.c \
-             drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c fs/devfs.c
+			 ipc.c sync.c serial.c panic.c syscall.c vmm.c usermode.c tss.c pic.c \
+			 string.c gdt.c idt.c block.c elf.c shell.c crypto.c cow.c signal.c pipe.c \
+			 drivers/ata.c fs/vfs.c fs/btrfs.c fs/btrfs_tree.c fs/devfs.c
+endif
 
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
@@ -42,7 +74,8 @@ C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
 
 # QEMU configuration
-QEMU := qemu-system-x86_64
+QEMU := /usr/bin/qemu-system-x86_64
+# Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
 QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 
@@ -107,27 +140,27 @@ $(BUILD_DIR)/%.o: $(FS_DIR)/%.c | $(BUILD_DIR)
 # Run in QEMU
 .PHONY: run
 run: $(OS_IMG)
-	@echo "[QEMU] Launching NovaT_OS..."
-	@echo "[QEMU] Press Ctrl+Alt+2 for monitor, Ctrl+Alt+1 for console"
-	@echo "[QEMU] Press Ctrl+C to quit"
-	@$(QEMU) $(QEMU_FLAGS)
+	@echo "[RUN] Delegating to $(SCRIPTS_SH_DIR)/run.sh"
+	@bash $(SCRIPTS_SH_DIR)/run.sh
 
 # Run in QEMU with serial output
 .PHONY: run-serial
 run-serial: $(OS_IMG)
-	@echo "[QEMU] Launching NovaT_OS with serial output..."
-	@echo "[QEMU] Press Ctrl+A then X to exit"
-	@echo "[QEMU] Note: OS uses VGA text mode, serial output may be limited"
-	@echo "========================================"
-	@LC_ALL=C /usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic 2>/dev/null
+	@echo "[RUN-SERIAL] Delegating to $(SCRIPTS_SH_DIR)/run-serial.sh"
+	@mkdir -p $(BUILD_DIR)
+	@QEMU=$(QEMU) QEMU_FLAGS='$(QEMU_FLAGS)' bash $(SCRIPTS_SH_DIR)/run-serial.sh
+
+.PHONY: build-log
+build-log:
+	@mkdir -p $(BUILD_DIR)/log
+	@echo "[BUILD-LOG] Running build and writing log to $(BUILD_DIR)/log/build.log"
+	@$(MAKE) all 2>&1 | tee $(BUILD_DIR)/log/build.log
 
 # Run in QEMU with debugging
 .PHONY: debug
 debug: $(OS_IMG)
-	@echo "[QEMU] Launching NovaT_OS in debug mode..."
-	@echo "[QEMU] GDB can connect to localhost:1234"
-	@echo "[QEMU] Press Ctrl+A then X to exit"
-	@/usr/bin/env -i PATH=/usr/bin:/bin TERM=$$TERM $(QEMU) $(QEMU_FLAGS) -nographic -s -S
+	@echo "[DEBUG] Delegating to $(SCRIPTS_SH_DIR)/qemu-debug.sh (pauses for GDB)"
+	@bash $(SCRIPTS_SH_DIR)/qemu-debug.sh
 
 # Clean build artifacts
 .PHONY: clean
@@ -143,7 +176,7 @@ rebuild: clean all
 # Create bootable ISO
 .PHONY: iso
 iso: $(OS_IMG)
-	@bash scripts/make-iso.sh
+	@bash $(SCRIPTS_SH_DIR)/make-iso.sh
 
 # Test ISO in QEMU
 .PHONY: test-iso
@@ -154,7 +187,7 @@ test-iso: iso
 # Create bootable USB/disk image
 .PHONY: bootable
 bootable: $(OS_IMG)
-	@bash scripts/make-bootable.sh
+	@bash $(SCRIPTS_SH_DIR)/make-bootable.sh
 
 # Show build information
 .PHONY: info
