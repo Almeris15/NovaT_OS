@@ -1,0 +1,105 @@
+#ifndef _VFS_H
+#define _VFS_H
+
+#include <stdint.h>
+
+/* Virtual filesystem interface */
+
+/* File types */
+typedef enum {
+    VFS_TYPE_FILE = 0x8000,       /* Regular file */
+    VFS_TYPE_DIR = 0x4000,        /* Directory */
+    VFS_TYPE_SYMLINK = 0xA000,    /* Symbolic link */
+    VFS_TYPE_BLOCK = 0x6000,      /* Block device */
+    VFS_TYPE_CHAR = 0x2000,       /* Character device */
+    VFS_TYPE_FIFO = 0x1000,       /* FIFO/pipe */
+    VFS_TYPE_SOCKET = 0xC000,     /* Socket */
+} vfs_type_t;
+
+/* File stat structure */
+typedef struct {
+    uint64_t inode;
+    uint32_t mode;        /* Type + permissions */
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t size;
+    uint64_t atime;       /* Access time */
+    uint64_t mtime;       /* Modification time */
+    uint64_t ctime;       /* Change time */
+    uint32_t nlink;       /* Number of links */
+} vfs_stat_t;
+
+/* Directory entry */
+typedef struct {
+    uint64_t inode;
+    uint32_t type;
+    char name[256];
+} vfs_dirent_t;
+
+/* Filesystem operations */
+typedef struct {
+    int (*mount)(const char* device);
+    int (*unmount)(void);
+    int (*open)(const char* path);
+    int (*close)(int fd);
+    int (*read)(int fd, void* buffer, uint32_t size);
+    int (*write)(int fd, const void* buffer, uint32_t size);
+    int (*stat)(const char* path, vfs_stat_t* stat);
+    int (*readdir)(const char* path);
+    int (*mkdir)(const char* path, uint32_t mode);
+    int (*rmdir)(const char* path);
+    int (*unlink)(const char* path);
+} vfs_ops_t;
+
+/* Filesystem type */
+typedef struct {
+    const char* name;
+    vfs_ops_t* ops;
+} vfs_filesystem_t;
+
+/* Initialize VFS */
+void vfs_init(void);
+
+/* Register filesystem */
+int vfs_register(const char* name, vfs_ops_t* ops);
+
+/* Mount filesystem */
+int vfs_mount(const char* path, const char* fstype, const char* device);
+
+/* Open file */
+int vfs_open(const char* path);
+
+/* Close file */
+int vfs_close(int fd);
+
+/* Read file */
+int vfs_read(int fd, void* buffer, uint32_t size);
+
+/* Write file */
+int vfs_write(int fd, const void* buffer, uint32_t size);
+
+/* Get file stats */
+int vfs_stat(const char* path, vfs_stat_t* stat);
+
+/* Remove a file */
+int vfs_unlink(const char* path);
+
+/* Read directory entries */
+int vfs_readdir(const char* path);
+
+/* Create directory (currently only memfs) */
+int vfs_mkdir(const char* path, uint32_t mode);
+
+/* Remove directory */
+int vfs_rmdir(const char* path);
+
+/* Create empty memfs file/dir (helper) */
+int vfs_create_mem(const char* path, int is_dir, uint32_t mode);
+
+/* musl port helpers: seek/stat/dup by fd */
+int64_t vfs_lseek(int fd, int64_t offset, int whence);
+int vfs_fstat(int fd, vfs_stat_t* stat);
+int vfs_dup(int oldfd);
+int vfs_dup2(int oldfd, int newfd);
+
+#endif

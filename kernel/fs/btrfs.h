@@ -152,6 +152,9 @@ int btrfs_open(const char* path);
 /* Read from file */
 int btrfs_read(int fd, void* buffer, uint32_t size);
 
+/* Write to file */
+int btrfs_write(int fd, const void* buffer, uint32_t size);
+
 /* Seek to file offset */
 int btrfs_seek(int fd, uint64_t offset);
 
@@ -161,11 +164,23 @@ int btrfs_stat(const char* path, btrfs_inode_item_t* stat);
 /* List directory */
 int btrfs_readdir(const char* path);
 
+/* Create directory */
+int btrfs_mkdir(const char* path, uint32_t mode);
+
+/* Remove directory */
+int btrfs_rmdir(const char* path);
+
+/* Remove file */
+int btrfs_unlink(const char* path);
+
 /* Exported helpers */
 btrfs_fs_t* btrfs_get_fs(void);
 int btrfs_resolve_path(const char* path, uint64_t* inode_out);
 
 /* Close file descriptor */
 void btrfs_close_file(int fd);
+
+/* Write dirty nodes to disk (for Phase 1 - no-op, keeps in memory) */
+int btrfs_sync(void);
 
 #endif

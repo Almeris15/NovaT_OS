@@ -1,10 +1,17 @@
-#include "ata.h"
-#include "../serial.h"
-#include "../panic.h"
-#include "../block.h"
+#include <drivers/ata.h>
+#include <drivers/serial.h>
+#include <panic.h>
+#include <drivers/block.h>
+#include <mm/heap.h>
+#include <drivers/pci.h>
+#include <mm/paging.h>
 
 static uint64_t disk_sector_count = 0;
 static int use_lba48 = 0;  /* Flag: 1 if disk supports LBA48 */
+static int use_dma = 0;    /* Flag: 1 if DMA is available */
+static uint16_t bmide_base = 0;  /* Bus Master IDE base I/O port */
+static uint8_t* prd_table = NULL;  /* Physical Region Descriptor table (virtual) */
+static uint64_t prd_table_phys = 0;  /* Physical address of PRD table */
 
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -105,6 +112,9 @@ void ata_init(void) {
     serial_printf("Disk: %llu sectors (%.1f MB)\n",
                  disk_sector_count,
                  disk_sector_count / 2048.0f);
+    
+    /* Try to initialize DMA */
+    ata_dma_init();
 }
 
 int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
@@ -223,6 +233,321 @@ int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
         }
     }
     
+    return count;
+}
+
+/* Build PRD (Physical Region Descriptor) table for DMA transfer */
+static void ata_build_prd(void* buffer, uint32_t count) {
+    if (!prd_table || !prd_table_phys) return;
+    
+    uint64_t phys = (uint64_t)buffer - KERNEL_BASE;  /* Convert to physical */
+    uint32_t total_bytes = count * 512;
+    uint32_t remaining = total_bytes;
+    uint32_t offset = 0;
+    int prd_entries = 0;
+    
+    /* PRD entries are 8 bytes each: 4 bytes phys addr, 2 bytes count, 2 bytes flags */
+    uint32_t* prd = (uint32_t*)prd_table;
+    
+    while (remaining > 0 && prd_entries < 64) {  /* Max 64 PRD entries */
+        uint32_t this_chunk = (remaining > 65536) ? 65536 : remaining;
+        /* Align to 4K boundary if needed */
+        if ((phys + offset) % 4096 + this_chunk > 4096) {
+            this_chunk = 4096 - ((phys + offset) % 4096);
+        }
+        
+        prd[prd_entries * 2] = (uint32_t)(phys + offset);
+        prd[prd_entries * 2 + 1] = (this_chunk & 0xFFFF) | (prd_entries == 0 ? 0x8000 : 0);  /* EOT on last */
+        
+        offset += this_chunk;
+        remaining -= this_chunk;
+        prd_entries++;
+    }
+    
+    /* Mark end of table */
+    if (prd_entries < 64) {
+        prd[prd_entries * 2] = 0;
+        prd[prd_entries * 2 + 1] = 0;
+    }
+}
+
+/* Initialize Bus Master IDE DMA */
+int ata_dma_init(void) {
+    serial_puts("[ata] Initializing Bus Master IDE DMA...\n");
+    
+    /* Find IDE controller on PCI */
+    uint8_t bus, device, func;
+    if (pci_find_device(0x01, 0x01, &bus, &device, &func) != 0) {
+        serial_puts("[ata] No IDE controller found on PCI\n");
+        return -1;
+    }
+    
+    serial_printf("[ata] Found IDE controller at %02x:%02x.%d\n", bus, device, func);
+    
+    /* Enable bus mastering */
+    pci_enable_bus_master(bus, device, func);
+    
+    /* Get BMIDE base address from BAR4 */
+    bmide_base = pci_get_bmide_base(bus, device, func);
+    if (!bmide_base) {
+        serial_puts("[ata] BMIDE base address not found\n");
+        return -1;
+    }
+    
+    serial_printf("[ata] BMIDE base = 0x%x\n", bmide_base);
+    
+    /* Allocate PRD table (1 page, 4K, aligned) */
+    uint64_t prd_frame = paging_alloc_frame();
+    if (!prd_frame) {
+        serial_puts("[ata] Failed to allocate PRD table frame\n");
+        return -1;
+    }
+    prd_table_phys = prd_frame;
+    prd_table = (uint8_t*)(prd_frame + KERNEL_BASE);
+    memset(prd_table, 0, 4096);
+    
+    /* Write PRD table address to BMIDE */
+    outb(bmide_base + BMIDE_PRD_ADDR_REG, (uint8_t)(prd_table_phys & 0xFF));
+    outb(bmide_base + BMIDE_PRD_ADDR_REG + 1, (uint8_t)((prd_table_phys >> 8) & 0xFF));
+    outb(bmide_base + BMIDE_PRD_ADDR_REG + 2, (uint8_t)((prd_table_phys >> 16) & 0xFF));
+    outb(bmide_base + BMIDE_PRD_ADDR_REG + 3, (uint8_t)((prd_table_phys >> 24) & 0xFF));
+    
+    /* Check drive 0 DMA capability */
+    uint8_t status = inb(bmide_base + BMIDE_STATUS_REG);
+    if (!(status & BMIDE_STATUS_DRV0_CAP)) {
+        serial_puts("[ata] Drive 0 does not support DMA\n");
+        return -1;
+    }
+    
+    /* Enable interrupts for drive 0 (optional) */
+    outb(bmide_base + BMIDE_CMD_REG, 0);  /* Clear start/stop */
+    
+    use_dma = 1;
+    serial_puts("[ata] Bus Master IDE DMA initialized successfully\n");
+    return 0;
+}
+
+/* Wait for DMA completion */
+static int ata_wait_dma(void) {
+    for (int i = 0; i < 100000; i++) {
+        uint8_t status = inb(bmide_base + BMIDE_STATUS_REG);
+        if (status & BMIDE_STATUS_INTERRUPT) {
+            /* Clear interrupt */
+            outb(bmide_base + BMIDE_STATUS_REG, BMIDE_STATUS_INTERRUPT | BMIDE_STATUS_ERROR);
+            if (status & BMIDE_STATUS_ERROR) {
+                serial_puts("[ata] DMA error\n");
+                return -1;
+            }
+            return 0;
+        }
+        if (!(status & BMIDE_STATUS_ACTIVE)) {
+            /* DMA finished without interrupt */
+            return 0;
+        }
+        __asm__ __volatile__("nop");
+    }
+    serial_puts("[ata] DMA timeout\n");
+    return -1;
+}
+
+/* Read sectors using DMA */
+int ata_read_dma(uint32_t lba, uint16_t count, void* buffer) {
+    if (!use_dma) return -1;
+    if (count == 0 || count > 256) return -1;
+    
+    ata_wait_ready();
+    
+    /* Build PRD table */
+    ata_build_prd(buffer, count);
+    
+    if (use_lba48 && lba >= (1ULL << 28)) {
+        /* LBA48 DMA read */
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0);
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_DMA_EXT);
+    } else {
+        /* LBA28 DMA read */
+        outb(ATA_PRIMARY_SECTOR, count);
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_DMA);
+    }
+    
+    /* Start DMA */
+    outb(bmide_base + BMIDE_CMD_REG, BMIDE_CMD_START_STOP);  /* Start, read from device */
+    
+    /* Wait for completion */
+    if (ata_wait_dma() != 0) {
+        outb(bmide_base + BMIDE_CMD_REG, 0);  /* Stop DMA */
+        return -1;
+    }
+    
+    /* Stop DMA */
+    outb(bmide_base + BMIDE_CMD_REG, 0);
+    
+    return count;
+}
+
+/* Write sectors using DMA */
+int ata_write_dma(uint32_t lba, uint16_t count, const void* buffer) {
+    if (!use_dma) return -1;
+    if (count == 0 || count > 256) return -1;
+    
+    ata_wait_ready();
+    
+    /* Build PRD table */
+    ata_build_prd((void*)buffer, count);
+    
+    if (use_lba48 && lba >= (1ULL << 28)) {
+        /* LBA48 DMA write */
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0);
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_DMA_EXT);
+    } else {
+        /* LBA28 DMA write */
+        outb(ATA_PRIMARY_SECTOR, count);
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_DMA);
+    }
+    
+    /* Start DMA */
+    outb(bmide_base + BMIDE_CMD_REG, BMIDE_CMD_START_STOP | BMIDE_CMD_READ_WRITE);  /* Start, write to device */
+    
+    /* Wait for completion */
+    if (ata_wait_dma() != 0) {
+        outb(bmide_base + BMIDE_CMD_REG, 0);  /* Stop DMA */
+        return -1;
+    }
+    
+    /* Stop DMA */
+    outb(bmide_base + BMIDE_CMD_REG, 0);
+    
+    return count;
+}
+
+/* Modified read/write to try DMA first, fall back to PIO */
+int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
+    if (use_dma) {
+        int ret = ata_read_dma(lba, count, buffer);
+        if (ret > 0) return ret;
+        serial_puts("[ata] DMA read failed, falling back to PIO\n");
+    }
+    /* PIO fallback */
+    return ata_read_pio(lba, count, buffer);
+}
+
+int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
+    if (use_dma) {
+        int ret = ata_write_dma(lba, count, buffer);
+        if (ret > 0) return ret;
+        serial_puts("[ata] DMA write failed, falling back to PIO\n");
+    }
+    /* PIO fallback */
+    return ata_write_pio(lba, count, buffer);
+}
+
+/* PIO read implementation */
+int ata_read_pio(uint32_t lba, uint16_t count, void* buffer) {
+    if (count == 0 || count > 256) {
+        serial_printf("[ata] Invalid sector count: %d\n", count);
+        return -1;
+    }
+    
+    ata_wait_ready();
+    
+    if (use_lba48 && lba >= (1ULL << 28)) {
+        /* LBA48 extended read command */
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0);
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_SECTORS_EXT);
+        serial_printf("[ata] Reading %d sectors from LBA48 0x%llx\n", count, (uint64_t)lba);
+    } else {
+        /* LBA28 read command */
+        outb(ATA_PRIMARY_SECTOR, count);
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_SECTORS);
+        serial_printf("[ata] Reading %d sectors from LBA28 0x%x\n", count, lba);
+    }
+    
+    uint16_t* data = (uint16_t*)buffer;
+    for (int sec = 0; sec < count; sec++) {
+        if (ata_wait_data() != 0) {
+            serial_printf("[ata] Read error at sector %d\n", lba + sec);
+            return -1;
+        }
+        for (int i = 0; i < 256; i++) {
+            data[sec * 256 + i] = inw(ATA_PRIMARY_DATA);
+        }
+    }
+    return count;
+}
+
+/* PIO write implementation */
+int ata_write_pio(uint32_t lba, uint16_t count, const void* buffer) {
+    if (count == 0 || count > 256) {
+        serial_printf("[ata] Invalid sector count: %d\n", count);
+        return -1;
+    }
+    
+    ata_wait_ready();
+    
+    if (use_lba48 && lba >= (1ULL << 28)) {
+        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
+        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
+        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0);
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_SECTORS_EXT);
+        serial_printf("[ata] Writing %d sectors to LBA48 0x%llx\n", count, (uint64_t)lba);
+    } else {
+        outb(ATA_PRIMARY_SECTOR, count);
+        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
+        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
+        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
+        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_SECTORS);
+        serial_printf("[ata] Writing %d sectors to LBA28 0x%x\n", count, lba);
+    }
+    
+    const uint16_t* data = (const uint16_t*)buffer;
+    for (int sec = 0; sec < count; sec++) {
+        if (ata_wait_data() != 0) {
+            serial_printf("[ata] Write error at sector %d\n", lba + sec);
+            return -1;
+        }
+        for (int i = 0; i < 256; i++) {
+            outw(ATA_PRIMARY_DATA, data[sec * 256 + i]);
+        }
+    }
     return count;
 }
 

@@ -1,0 +1,4 @@
+# Vendored / built musl artifacts (reproducible via fetch-musl.sh)
+third_party/
+sysroot/
+musl-*.tar.gz

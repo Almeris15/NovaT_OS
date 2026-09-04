@@ -1,0 +1,10 @@
+[build]
+rustflags = [
+    "-C", "linker=x86_64-elf-ld",
+    "-C", "link-arg=-Tkernel/linker.ld",
+    "-C", "link-arg=-nostdlib",
+    "--target", "x86_64-novatos",
+]
+
+[target.x86_64-novatos]
+runner = "qemu-system-x86_64"

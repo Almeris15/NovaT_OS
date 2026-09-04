@@ -1,29 +1,108 @@
-#include "devfs.h"
-#include "../serial.h"
-#include "../heap.h"
-#include "../string.h"
-#include "../console.h"
+#include <fs/devfs.h>
+#include <drivers/serial.h>
+#include <mm/heap.h>
+#include <string.h>
+#include <drivers/console.h>
+#include <drivers/timer.h>
+#include <drivers/keyboard.h>
+#include <drivers/framebuffer.h>
 
 static devfs_entry_t devfs_devices[DEVFS_MAX_DEVS];
 
-/* Simple LFSR-based pseudo-random number generator */
-static uint32_t random_seed = 0x12345678;
+/* ============================================================
+ * Entropy Pool for /dev/random
+ * ============================================================
+ */
+#define ENTROPY_POOL_SIZE 256
+static uint8_t entropy_pool[ENTROPY_POOL_SIZE];
+static int entropy_pool_pos = 0;
+static int entropy_estimate = 0;  /* Estimated bits of entropy */
 
-static uint32_t next_random(void) {
-    random_seed = (random_seed >> 1) ^ (-(random_seed & 1) & 0xB400DF);
-    return random_seed;
+/* Simple LFSR-based pseudo-random number generator (for /dev/urandom) */
+static uint32_t urandom_seed = 0x12345678;
+
+static uint32_t next_urandom(void) {
+    urandom_seed = (urandom_seed >> 1) ^ (-(urandom_seed & 1) & 0xB400DF);
+    return urandom_seed;
 }
 
+/* Add entropy to the pool (called from interrupt handlers, etc.) */
+void devfs_add_entropy(uint32_t entropy) {
+    /* Mix entropy into pool */
+    uint8_t* bytes = (uint8_t*)&entropy;
+    for (int i = 0; i < 4; i++) {
+        entropy_pool[entropy_pool_pos] ^= bytes[i];
+        entropy_pool_pos = (entropy_pool_pos + 1) % ENTROPY_POOL_SIZE;
+    }
+    /* Conservatively estimate 1 bit of entropy per interrupt */
+    entropy_estimate = entropy_estimate < 256 ? entropy_estimate + 1 : 256;
+}
+
+int devfs_get_entropy_estimate(void) {
+    return entropy_estimate;
+}
+
+/* Extract random bytes from entropy pool */
+static int extract_entropy(uint8_t* out, uint32_t size) {
+    if (entropy_estimate < 8) {
+        /* Not enough entropy - would block in real implementation */
+        return -1;
+    }
+    
+    for (uint32_t i = 0; i < size; i++) {
+        /* Simple hash of pool position for output */
+        uint32_t idx = (entropy_pool_pos + i * 7) % ENTROPY_POOL_SIZE;
+        out[i] = entropy_pool[idx] ^ (uint8_t)(next_urandom() & 0xFF);
+    }
+    
+    /* Consume entropy estimate */
+    entropy_estimate -= (size * 8);
+    if (entropy_estimate < 0) entropy_estimate = 0;
+    
+    return (int)size;
+}
+
+/* ============================================================
+ * Virtual Terminal Management
+ * ============================================================
+ */
+static int active_tty = 0;
+static devfs_entry_t* tty_devices[DEVFS_MAX_TTYS];
+
+int devfs_tty_switch(int tty_num) {
+    if (tty_num < 0 || tty_num >= DEVFS_MAX_TTYS) return -1;
+    if (!tty_devices[tty_num]) return -1;
+    active_tty = tty_num;
+    serial_printf("[devfs] Switched to tty%d\n", tty_num);
+    return 0;
+}
+
+int devfs_tty_get_active(void) {
+    return active_tty;
+}
+
+/* ============================================================
+ * Device Filesystem Core
+ * ============================================================
+ */
 void devfs_init(void) {
     memset(devfs_devices, 0, sizeof(devfs_devices));
+    memset(tty_devices, 0, sizeof(tty_devices));
+    entropy_pool_pos = 0;
+    entropy_estimate = 0;
+    active_tty = 0;
     serial_puts("[devfs] Initializing device filesystem\n");
     
     /* Register standard devices */
     devfs_register("null", DEV_NULL, 0);
     devfs_register("zero", DEV_ZERO, 0);
     devfs_register("random", DEV_RANDOM, 0);
+    devfs_register("urandom", DEV_URANDOM, 0);
     devfs_register("tty0", DEV_TTY, 0);
     devfs_register("tty1", DEV_TTY, 1);
+    devfs_register("tty2", DEV_TTY, 2);
+    devfs_register("tty3", DEV_TTY, 3);
+    devfs_register("fb", DEV_FB, 0);
 }
 
 int devfs_register(const char* name, devfs_type_t type, int minor) {
@@ -37,6 +116,10 @@ int devfs_register(const char* name, devfs_type_t type, int minor) {
             devfs_devices[i].minor = minor;
             devfs_devices[i].mode = 0666; /* Character device rw-rw-rw- */
             serial_printf("[devfs] Registered: %s\n", devfs_devices[i].path);
+            
+            if (type == DEV_TTY) {
+                tty_devices[minor] = &devfs_devices[i];
+            }
             return 0;
         }
     }
@@ -66,19 +149,30 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
             return 0;
         
         case DEV_ZERO:
-            /* Return zeros */
+            /* Return zeros - optimized with zero page mapping in kernel */
             memset(buf, 0, size);
             return (int)size;
         
         case DEV_RANDOM:
-            /* Return pseudo-random bytes */
+            /* Return entropy-based random bytes (blocks if not enough entropy) */
+            if (extract_entropy(buf, size) < 0) {
+                /* Not enough entropy - block until available (simplified: return partial) */
+                return 0;
+            }
+            return (int)size;
+        
+        case DEV_URANDOM:
+            /* Return non-blocking PRNG bytes */
             for (uint32_t i = 0; i < size; i++) {
-                buf[i] = (uint8_t)(next_random() & 0xFF);
+                buf[i] = (uint8_t)(next_urandom() & 0xFF);
             }
             return (int)size;
         
         case DEV_TTY:
-            /* Read from console (stdin) */
+            /* Read from console (stdin) - only from active TTY */
+            if (dev->minor != active_tty) {
+                return 0; /* Not active TTY, return EOF */
+            }
             for (uint32_t i = 0; i < size; i++) {
                 extern char keyboard_getchar(void);
                 buf[i] = keyboard_getchar();
@@ -88,6 +182,10 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
                 }
             }
             return (int)size;
+        
+        case DEV_FB:
+            /* Framebuffer read not implemented */
+            return -1;
         
         default:
             return -1;
@@ -112,15 +210,37 @@ int devfs_write(const char* path, const void* buffer, uint32_t size) {
             return (int)size;
         
         case DEV_RANDOM:
-            /* Discard writes */
+            /* Use writes as entropy input */
+            for (uint32_t i = 0; i < size; i += 4) {
+                uint32_t val = 0;
+                if (i + 3 < size) {
+                    val = buf[i] | (buf[i+1] << 8) | (buf[i+2] << 16) | (buf[i+3] << 24);
+                } else {
+                    for (uint32_t j = i; j < size && j < i + 4; j++) {
+                        val |= (buf[j] << ((j - i) * 8));
+                    }
+                }
+                devfs_add_entropy(val);
+            }
+            return (int)size;
+        
+        case DEV_URANDOM:
+            /* Discard writes (or use as entropy) */
             return (int)size;
         
         case DEV_TTY:
-            /* Write to console (stdout) */
+            /* Write to console (stdout) - only to active TTY */
+            if (dev->minor != active_tty) {
+                return 0; /* Not active TTY */
+            }
             for (uint32_t i = 0; i < size; i++) {
                 console_putchar(buf[i]);
             }
             return (int)size;
+        
+        case DEV_FB:
+            /* Framebuffer write - requires width/height/pitch/bpp */
+            return devfs_fb_write(buf, size, 0, 0, 0, 0);
         
         default:
             return -1;
@@ -131,4 +251,27 @@ int devfs_is_device(const char* path) {
     if (!path) return 0;
     if (strncmp(path, DEVFS_PATH_PREFIX, 5) != 0) return 0;
     return devfs_find(path) != NULL;
+}
+
+/* Framebuffer device write */
+int devfs_fb_write(const void* buffer, uint32_t size, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp) {
+    /* Use framebuffer driver if available */
+    extern int framebuffer_write(const void* buf, uint32_t sz, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp);
+    return framebuffer_write(buffer, size, width, height, pitch, bpp);
+}
+
+/* Collect entropy from timer (call periodically) */
+void devfs_collect_timer_entropy(void) {
+    uint64_t ticks = timer_get_ticks();
+    devfs_add_entropy((uint32_t)(ticks & 0xFFFFFFFF) ^ (uint32_t)(ticks >> 32));
+}
+
+/* Collect entropy from keyboard (call on keypress) */
+void devfs_collect_keyboard_entropy(uint8_t scancode) {
+    devfs_add_entropy((uint32_t)scancode << 24 | (uint32_t)timer_get_ticks());
+}
+
+/* Collect entropy from mouse (call on mouse event) */
+void devfs_collect_mouse_entropy(int dx, int dy, uint8_t buttons) {
+    devfs_add_entropy(((uint32_t)dx << 16) | ((uint32_t)dy << 8) | buttons);
 }

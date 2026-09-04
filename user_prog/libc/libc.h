@@ -8,22 +8,53 @@
 /* Type definitions */
 typedef uint32_t pid_t;
 
-/* Syscall numbers (must match kernel/syscall.h) */
-#define SYS_EXIT    0
-#define SYS_WRITE   1
-#define SYS_READ    2
-#define SYS_GETPID  3
-#define SYS_YIELD   4
-#define SYS_OPEN    5
-#define SYS_CLOSE   6
-#define SYS_STAT    7
-#define SYS_UNLINK  8
-#define SYS_EXEC    9
-#define SYS_FORK    10
-#define SYS_WAIT    11
-#define SYS_KILL    12
-#define SYS_SIGNAL  13
-#define SYS_PIPE    14
+/* Syscall numbers (must match kernel/arch/x86_64/syscall.h) */
+#define SYS_EXIT       0
+#define SYS_WRITE      1
+#define SYS_READ       2
+#define SYS_GETPID     3
+#define SYS_YIELD      4
+#define SYS_OPEN       5
+#define SYS_CLOSE      6
+#define SYS_STAT       7
+#define SYS_UNLINK     8
+#define SYS_EXEC       9
+#define SYS_EXEC_WITH_ARGS 10
+#define SYS_FORK       11
+#define SYS_WAIT       12
+#define SYS_KILL       13
+#define SYS_SIGNAL     14
+#define SYS_PIPE       15
+#define SYS_MMAP       16
+#define SYS_MUNMAP     17
+#define SYS_SETSID     18
+#define SYS_SETPGID    19
+#define SYS_GETPGID    20
+#define SYS_TCGETPGRP  21
+#define SYS_TCSETPGRP  22
+#define SYS_MPROTECT   23
+#define SYS_DLOPEN     24
+#define SYS_DLSYM      25
+#define SYS_DLCLOSE    26
+#define SYS_CAP_CREATE 27
+#define SYS_CAP_GRANT  28
+#define SYS_CAP_REVOKE 29
+#define SYS_IPC_SEND   30
+#define SYS_IPC_RECV   31
+#define SYS_IPC_CALL   32
+#define SYS_IPC_NOTIFY 33
+
+typedef int64_t off_t;
+#define PROT_NONE   0x0
+#define PROT_READ   0x1
+#define PROT_WRITE  0x2
+#define PROT_EXEC   0x4
+
+#define MAP_SHARED     0x01
+#define MAP_PRIVATE    0x02
+#define MAP_ANONYMOUS  0x20
+#define MAP_FIXED      0x10
+#define MAP_FAILED     ((void*)-1)
 
 /* Standard file descriptors */
 #define STDIN_FILENO  0
@@ -77,6 +108,33 @@ static inline uint64_t _syscall3(uint64_t num, uint64_t arg1, uint64_t arg2, uin
     return ret;
 }
 
+static inline uint64_t _syscall4(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4) {
+    uint64_t ret;
+    __asm__ __volatile__(
+        "mov %4, %%r10\n\t"
+        "mov %5, %%r8\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(num), "S"(arg1), "d"(arg2), "r"(arg3), "r"(arg4)
+        : "rcx", "r11", "memory", "r10", "r8"
+    );
+    return ret;
+}
+
+static inline uint64_t _syscall5(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+    uint64_t ret;
+    __asm__ __volatile__(
+        "mov %4, %%r10\n\t"
+        "mov %5, %%r8\n\t"
+        "mov %6, %%r9\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(num), "S"(arg1), "d"(arg2), "r"(arg3), "r"(arg4), "r"(arg5)
+        : "rcx", "r11", "memory", "r10", "r8", "r9"
+    );
+    return ret;
+}
+
 /* Generic syscall wrapper for test programs */
 static inline uint64_t syscall_impl(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     uint64_t ret;
@@ -85,6 +143,21 @@ static inline uint64_t syscall_impl(uint64_t num, uint64_t a1, uint64_t a2, uint
         "syscall"
         : "=a"(ret)
         : "a"(num), "S"(a1), "d"(a2), "c"(a3), "r"(a4)
+        : "rcx", "r11", "memory", "r10", "r8", "r9"
+    );
+    return ret;
+}
+
+/* 6-arg syscall for mmap */
+static inline uint64_t _syscall6(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
+    uint64_t ret;
+    __asm__ __volatile__(
+        "mov %6, %%r10\n\t"
+        "mov %7, %%r8\n\t"
+        "mov %8, %%r9\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(num), "S"(a1), "d"(a2), "r"(a3), "r"(a4), "r"(a5), "r"(a6)
         : "rcx", "r11", "memory", "r10", "r8", "r9"
     );
     return ret;
@@ -112,11 +185,79 @@ typedef struct {
 int stat(const char* path, vfs_stat_t* st);
 int unlink(const char* path);
 int exec(const char* path);
+int exec_with_args(const char* path, int argc, const char** argv);
 int fork(void);
 int wait(int* status_out);
 int kill(pid_t pid, int signum);
 int signal(int signum, void* handler);
 int pipe(int fds[2]);
+
+/* Memory mapping */
+void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset);
+int munmap(void* addr, size_t len);
+
+/* Dynamic linking */
+void* dlopen(const char* filename, int flags);
+void* dlsym(void* handle, const char* symbol);
+int dlclose(void* handle);
+
+/* Memory protection */
+int mprotect(void* addr, size_t len, int prot);
+
+/* Job control */
+pid_t setsid(void);
+int setpgid(pid_t pid, pid_t pgid);
+pid_t getpgid(pid_t pid);
+pid_t tcgetpgrp(int fd);
+int tcsetpgrp(int fd, pid_t pgid);
+
+/* Capability IPC */
+#define CAP_OBJ_ENDPOINT 1
+#define CAP_OBJ_MEMORY   2
+#define CAP_OBJ_INTERRUPT 3
+#define CAP_OBJ_PORT     4
+#define CAP_OBJ_DEVICE   5
+#define CAP_OBJ_THREAD   6
+#define CAP_OBJ_PROCESS  7
+
+#define CAP_RIGHT_READ    (1 << 0)
+#define CAP_RIGHT_WRITE   (1 << 1)
+#define CAP_RIGHT_CALL    (1 << 2)
+#define CAP_RIGHT_GRANT   (1 << 3)
+#define CAP_RIGHT_REVOKE  (1 << 4)
+#define CAP_RIGHT_MANAGE  (1 << 5)
+#define CAP_RIGHT_ALL     (CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_CALL | \
+                           CAP_RIGHT_GRANT | CAP_RIGHT_REVOKE | CAP_RIGHT_MANAGE)
+
+#define IPC_MAX_DATA 120
+
+typedef struct {
+    uint32_t type;
+    uint32_t flags;
+    uint64_t sender;
+    uint64_t data[IPC_MAX_DATA / 8];
+    uint64_t caps[2];
+    uint32_t cap_count;
+    uint32_t data_len;
+} ipc_message_t;
+
+#define IPC_MSG_NORMAL   0
+#define IPC_MSG_CALL     1
+#define IPC_MSG_REPLY    2
+#define IPC_MSG_NOTIFY   3
+#define IPC_MSG_CAP_XFER 4
+
+#define IPC_FLAG_BLOCKING   (1 << 0)
+#define IPC_FLAG_NONBLOCK   (1 << 1)
+#define IPC_FLAG_REPLY      (1 << 2)
+
+int cap_create(uint32_t obj_type, uint32_t rights);
+int cap_grant(int cap_handle, uint32_t rights, int target_pid, int target_slot);
+int cap_revoke(int cap_handle);
+int ipc_send(int cap_handle, ipc_message_t* msg);
+int ipc_recv(int cap_handle, ipc_message_t* msg);
+int ipc_call(int cap_handle, ipc_message_t* request, ipc_message_t* reply);
+int ipc_notify(int cap_handle, uint32_t badge);
 
 /* Generic syscall wrapper for test programs */
 uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
@@ -139,8 +280,14 @@ int strncmp(const char* s1, const char* s2, size_t n);
 char* strcat(char* dest, const char* src);
 char* strncat(char* dest, const char* src, size_t n);
 char* strdup(const char* s);
+char* strchr(const char* s, int c);
+
 /* Safe copy that always NUL-terminates. Returns length of src. */
 size_t strlcpy(char* dest, const char* src, size_t size);
+
+/* Integer conversion */
+int atoi(const char* s);
+void ltoa(long n, char* s, size_t size);
 
 /* Memory allocation */
 void* malloc(size_t size);

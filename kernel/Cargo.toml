@@ -1,0 +1,32 @@
+[package]
+name = "novatos_kernel"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[lib]
+name = "novatos_kernel"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+
+[build-dependencies]
+bindgen = "0.69"
+cc = "1.0"
+
+[features]
+default = []
+rust-drivers = []
+
+[profile.dev]
+opt-level = 0
+debug = true
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+debug = true
+panic = "abort"
+lto = true
+

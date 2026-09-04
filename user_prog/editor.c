@@ -5,13 +5,6 @@
 #define MAXLINES 256
 #define MAXLINE  1024
 
-static int atoi(const char* s) {
-    int n = 0, neg = 0;
-    if (*s == '-') { neg = 1; s++; }
-    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s - '0'); s++; }
-    return neg ? -n : n;
-}
-
 static char* lines[MAXLINES];
 static int numlines = 0;
 static char current_file[256] = "";

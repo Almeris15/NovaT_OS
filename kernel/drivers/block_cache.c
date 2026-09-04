@@ -1,0 +1,189 @@
+#include <drivers/block_cache.h>
+#include <drivers/block.h>
+#include <drivers/serial.h>
+#include <mm/heap.h>
+#include <string.h>
+
+typedef struct {
+    char device[32];
+    uint32_t lba;
+    uint8_t data[BLOCK_CACHE_SECTOR_SIZE];
+    uint32_t flags;  /* CACHE_FLAG_* */
+    uint32_t last_access;  /* For LRU */
+} cache_entry_t;
+
+static cache_entry_t cache[BLOCK_CACHE_SIZE];
+static uint32_t access_counter = 0;
+static uint32_t cache_hits = 0;
+static uint32_t cache_misses = 0;
+
+void block_cache_init(void) {
+    memset(cache, 0, sizeof(cache));
+    access_counter = 0;
+    cache_hits = 0;
+    cache_misses = 0;
+    serial_puts("[bcache] Block cache initialized\n");
+}
+
+/* Find cache entry for device/LBA, return index or -1 if not found */
+static int cache_find(const char* device, uint32_t lba) {
+    for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
+        if ((cache[i].flags & CACHE_FLAG_VALID) &&
+            strcmp(cache[i].device, device) == 0 &&
+            cache[i].lba == lba) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Find empty or LRU entry for eviction */
+static int cache_find_victim(void) {
+    /* First, try to find an invalid entry */
+    for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
+        if (!(cache[i].flags & CACHE_FLAG_VALID)) {
+            return i;
+        }
+    }
+    /* All entries valid - find LRU */
+    uint32_t oldest = cache[0].last_access;
+    int victim = 0;
+    for (int i = 1; i < BLOCK_CACHE_SIZE; i++) {
+        if (cache[i].last_access < oldest) {
+            oldest = cache[i].last_access;
+            victim = i;
+        }
+    }
+    return victim;
+}
+
+/* Write back dirty entry to device */
+static void cache_writeback(int index) {
+    if (!(cache[index].flags & CACHE_FLAG_DIRTY)) return;
+    
+    block_device_t* dev = NULL;
+    for (int i = 0; i < 4; i++) {  /* BLOCK_MAX_DEVICES from block.c */
+        /* We can't access devices[] directly, so use block_write */
+        if (block_write(cache[index].device, cache[index].lba, 1, cache[index].data) > 0) {
+            cache[index].flags &= ~CACHE_FLAG_DIRTY;
+            serial_printf("[bcache] Writeback: %s LBA %u\n", cache[index].device, cache[index].lba);
+            return;
+        }
+    }
+    serial_printf("[bcache] Writeback FAILED: %s LBA %u\n", cache[index].device, cache[index].lba);
+}
+
+int block_cache_read(const char* device, uint32_t lba, void* buffer) {
+    if (!device || !buffer) return -1;
+    
+    access_counter++;
+    int index = cache_find(device, lba);
+    
+    if (index >= 0) {
+        /* Cache hit */
+        cache[index].last_access = access_counter;
+        cache_hits++;
+        memcpy(buffer, cache[index].data, BLOCK_CACHE_SECTOR_SIZE);
+        return BLOCK_CACHE_SECTOR_SIZE;
+    }
+    
+    /* Cache miss - read from device */
+    cache_misses++;
+    
+    int dev_result = block_read(device, lba, 1, buffer);
+    if (dev_result <= 0) return dev_result;
+    
+    /* Store in cache */
+    index = cache_find_victim();
+    
+    /* Write back if dirty */
+    if (cache[index].flags & CACHE_FLAG_DIRTY) {
+        cache_writeback(index);
+    }
+    
+    strncpy(cache[index].device, device, sizeof(cache[index].device) - 1);
+    cache[index].lba = lba;
+    memcpy(cache[index].data, buffer, BLOCK_CACHE_SECTOR_SIZE);
+    cache[index].flags = CACHE_FLAG_VALID;
+    cache[index].last_access = access_counter;
+    
+    return BLOCK_CACHE_SECTOR_SIZE;
+}
+
+int block_cache_write(const char* device, uint32_t lba, const void* buffer) {
+    if (!device || !buffer) return -1;
+    
+    access_counter++;
+    int index = cache_find(device, lba);
+    
+    if (index >= 0) {
+        /* Cache hit - update data, mark dirty */
+        memcpy(cache[index].data, buffer, BLOCK_CACHE_SECTOR_SIZE);
+        cache[index].flags |= CACHE_FLAG_DIRTY | CACHE_FLAG_VALID;
+        cache[index].last_access = access_counter;
+        return BLOCK_CACHE_SECTOR_SIZE;
+    }
+    
+    /* Cache miss - allocate new entry */
+    cache_misses++;
+    
+    index = cache_find_victim();
+    
+    /* Write back if dirty */
+    if (cache[index].flags & CACHE_FLAG_DIRTY) {
+        cache_writeback(index);
+    }
+    
+    strncpy(cache[index].device, device, sizeof(cache[index].device) - 1);
+    cache[index].lba = lba;
+    memcpy(cache[index].data, buffer, BLOCK_CACHE_SECTOR_SIZE);
+    cache[index].flags = CACHE_FLAG_VALID | CACHE_FLAG_DIRTY;
+    cache[index].last_access = access_counter;
+    
+    return BLOCK_CACHE_SECTOR_SIZE;
+}
+
+int block_cache_sync(const char* device) {
+    if (!device) return -1;
+    
+    int synced = 0;
+    for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
+        if ((cache[i].flags & CACHE_FLAG_VALID) &&
+            (cache[i].flags & CACHE_FLAG_DIRTY) &&
+            strcmp(cache[i].device, device) == 0) {
+            cache_writeback(i);
+            synced++;
+        }
+    }
+    return synced;
+}
+
+void block_cache_invalidate(const char* device) {
+    if (!device) return;
+    
+    for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
+        if ((cache[i].flags & CACHE_FLAG_VALID) &&
+            strcmp(cache[i].device, device) == 0) {
+            /* Write back if dirty */
+            if (cache[i].flags & CACHE_FLAG_DIRTY) {
+                cache_writeback(i);
+            }
+            cache[i].flags = 0;
+        }
+    }
+}
+
+void block_cache_get_stats(uint32_t* hits, uint32_t* misses, uint32_t* dirty_count) {
+    if (hits) *hits = cache_hits;
+    if (misses) *misses = cache_misses;
+    
+    if (dirty_count) {
+        uint32_t count = 0;
+        for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
+            if ((cache[i].flags & CACHE_FLAG_VALID) && (cache[i].flags & CACHE_FLAG_DIRTY)) {
+                count++;
+            }
+        }
+        *dirty_count = count;
+    }
+}

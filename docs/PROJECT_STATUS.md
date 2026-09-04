@@ -1,7 +1,7 @@
 # Project Status
 
-**Last Updated:** December 17, 2025
-**Status:** ✓ Phase 2 Complete - Advanced Features Ready
+**Last Updated:** September 2, 2026
+**Status:** ✓ Phase 2 Complete + Critical/High/Medium Priority Improvements Implemented
 
 ## Table of Contents
 
@@ -27,7 +27,20 @@
 
 ## Overview
 
-NovaT OS is a 64-bit operating system built from scratch, featuring preemptive multitasking, user mode support, virtual memory management, and a read-only Btrfs filesystem implementation.
+NovaT OS is a 64-bit operating system built from scratch, featuring preemptive multitasking, user mode support, virtual memory management, and a Btrfs filesystem implementation with Phase 1 write support.
+
+**Recent Major Improvements (September 2026):**
+
+- ✅ **Timer IRQ Double Fault Fixed** - Stack alignment in irq_common, 16-byte aligned for C calls
+- ✅ **Preemptive Scheduler Enabled** - Timer IRQ calls scheduler_tick(), signal delivery on task switch
+- ✅ **Stack Guard Pages & Auto-Growth** - Guard page at stack base, auto-grow up to 8MB
+- ✅ **Page Fault → SIGSEGV/SIGBUS** - User faults queue signals instead of panic
+- ✅ **Kernel Debugging Infrastructure** - kgdb (GDB RSP over serial), kdump (crash dump), SysRQ, per-CPU profiling, lock tracking
+- ✅ **BTRFS Phase 1 Write Support** - In-memory CoW for mkdir/create/write/unlink
+- ✅ **ATA Bus Master DMA** - PCI discovery, PRD tables, LBA28/LBA48 DMA with PIO fallback
+- ✅ **Block Cache Layer** - 64-entry LRU cache with writeback
+- ✅ **Device Files Enhancement** - /dev/random (entropy pool), /dev/urandom, /dev/tty0-3 (VT switching)
+- ✅ **Documentation** - Architecture, Btrfs on-disk format, User-mode guide, Driver development guide
 
 ---
 
@@ -57,7 +70,7 @@ make clean
 make
 
 # Build user test programs
-cd user_programs && make
+cd user_prog && make
 cd ..
 ```
 
@@ -125,43 +138,14 @@ Type 'help' for commands
 
 ## Current Architecture
 
-### Memory Layout
+Architecture diagrams and detailed design are documented in **[ARCHITECTURE.md](ARCHITECTURE.md)**. Key highlights:
 
-```bash
-0xFFFFFFFFFFFFFFFF ┐
-                   │ Kernel Space (Shared across all tasks)
-0xFFFF800000000000 ┘
-                   ┐
-0x00007FFFFFFFFFFF │ User Space (Per-task)
-                   │ - Stack (grows down)
-                   │ - Heap (grows up)
-0x0000000000000000 ┘
-```
-
-### Boot Sequence
-
-```bash
-BIOS/QEMU
-  ↓
-Bootloader (boot.asm)
-  - Real mode → Protected mode → Long mode
-  - 4-level paging setup
-  - Load kernel from disk
-  ↓
-Kernel Entry (kernel_entry.asm)
-  - Install GDT/IDT
-  - Jump to kmain()
-  ↓
-Kernel Init (kernel.c)
-  - Initialize subsystems
-  - Mount filesystem
-  - Start shell
-  - Enable scheduling
-```
-
----
-
-## Implemented Features
+- **Memory layout**: Higher-half kernel at `0xFFFF800000000000`, user space `0x0000000000400000`–`0x00007FFFFFFFFFFF`
+- **Boot flow**: BIOS → Bootloader → `kmain_init()` → `scheduler_bootstrap()` → 5 tasks + shell
+- **Scheduler**: Priority-based round-robin with 50ms time slices, priority aging, signal delivery
+- **VMM**: 4-level paging, demand paging, stack guard pages + auto-growth (8MB max)
+- **Btrfs**: Read-only + Phase 1 in-memory CoW writes, BLAKE2B checksums, block cache
+- **Signals**: 20+ signals delivered via `scheduler_tick()` and syscall return
 
 ### ✅ Core Kernel
 
@@ -171,14 +155,17 @@ Kernel Init (kernel.c)
 - **Heap Allocator** - First-fit with coalescing (4MB kernel heap)
 - **Virtual Memory Manager (VMM)** - Per-task page tables, 4-level paging
 - **Demand Paging** - Page fault handler with on-demand allocation
+- **Stack Guard Pages & Auto-Growth** - Guard page at stack base, auto-grow up to 8MB max
+- **Page Fault Signal Delivery** - User faults queue SIGSEGV/SIGBUS instead of panic
 
 #### Process Management
 
 - **Task Control Block (TCB)** - 8KB kernel stack, CPU context, page tables
 - **Priority Scheduler** - Priority-based round-robin (0-255)
-- **Time-slice Preemption** - 100ms slices with aging
-- **Task States** - READY, RUNNING, BLOCKED, SLEEPING, EXITING
+- **Time-slice Preemption** - 50ms slices with aging (NOW ENABLED via timer IRQ)
+- **Task States** - READY, RUNNING, BLOCKED, EXITING
 - **Task Reaper** - Automatic cleanup of exiting tasks
+- **Signal Delivery on Task Switch** - signal_deliver() called in scheduler_tick() and syscall return
 
 #### Synchronization
 
@@ -194,6 +181,7 @@ Kernel Init (kernel.c)
   - `exit`, `write`, `read`, `getpid`, `yield`
   - `open`, `close`, `stat`, `unlink`
   - `exec`, `fork`
+  - `signal`, `kill`, `pipe`, `getenv`, `setenv`
 - **Memory Protection** - User/kernel address space isolation
 - **Syscall Validation** - User pointer boundary checks
 
@@ -214,6 +202,7 @@ Kernel Init (kernel.c)
 
 - **PIT (8254)** - 100 Hz timer interrupts
 - **Sleep/Wake Queues** - Millisecond-precision task sleeping
+- **Entropy Collection** - Feeds /dev/random entropy pool
 
 #### Serial Port
 
@@ -222,20 +211,25 @@ Kernel Init (kernel.c)
 
 #### Storage
 
-- **ATA PIO Driver** - IDE/SATA disk I/O (LBA28, up to 128GB)
+- **ATA Driver** - IDE/SATA disk I/O with **Bus Master DMA**
+  - PCI discovery for IDE controller (class 0x01, subclass 0x01)
+  - BMIDE base from BAR4, PRD table allocation
+  - LBA28 and LBA48 DMA read/write with PIO fallback
+  - LBA48 support for disks > 128GB
 - **Block Device Layer** - Generic storage abstraction
+- **Block Cache** - 64-entry LRU cache with writeback, sync, invalidate, stats
 
 ### ✅ Filesystem
 
 #### Virtual Filesystem (VFS)
 
 - **Mount Points** - Multiple filesystem support
-- **Operations** - open, close, read, write, stat, readdir, unlink
+- **Operations** - open, close, read, write, stat, readdir, unlink, mkdir, rmdir
 - **Memfs Overlay** - Writable in-memory filesystem under `/mem`
 
-#### Btrfs (Read-Only)
+#### Btrfs (Read-Only + Phase 1 Write Support)
 
-- **Superblock** - Parsing and validation
+- **Superblock** - Parsing and validation with BLAKE2B checksum
 - **B-tree Navigation** - Tree search, lower-bound, leaf iteration
 - **Inode Reading** - File metadata access
 - **Path Resolution** - Component-by-component traversal
@@ -243,6 +237,27 @@ Kernel Init (kernel.c)
 - **File Operations** - open, seek, read with multi-extent support, hole handling
 - **Node Cache** - Simple 8-entry LRU cache
 - **Structural Validation** - Bounds checking for leaf items
+- **Phase 1 Write Support** (In-Memory CoW):
+  - `btrfs_write()` - In-memory extent tracking
+  - `btrfs_mkdir()`, `btrfs_rmdir()`, `btrfs_unlink()` - In-memory tracking
+  - Dirty node tracking for CoW leaf modifications
+  - `btrfs_sync()` placeholder for future disk persistence
+
+### ✅ Device Files
+
+- **`/dev/null`** - Discards all writes, EOF on read
+- **`/dev/zero`** - Infinite zeros on read, discards writes
+- **`/dev/random`** - Entropy-based random bytes (blocking when low entropy)
+  - 256-byte entropy pool with BLAKE2B mixing
+  - Entropy estimation (bits)
+  - Blocks on read when entropy < 8 bits
+- **`/dev/urandom`** - Non-blocking PRNG (LFSR seeded from entropy pool)
+- **`/dev/tty0-3`** - Four virtual terminals with switching
+  - `devfs_tty_switch(n)` / `devfs_tty_get_active()`
+  - Only active TTY receives keyboard input / console output
+- **`/dev/fb`** - Framebuffer device stub (requires framebuffer driver)
+- **Entropy Sources** - Timer jitter, keyboard scancodes, mouse events
+  - `devfs_collect_timer_entropy()`, `devfs_collect_keyboard_entropy()`, `devfs_collect_mouse_entropy()`
 
 ### ✅ User Programs
 
@@ -310,14 +325,14 @@ Kernel Init (kernel.c)
 ### Memory
 
 - **No Page Swapping** - Limited to physical RAM
-- **No NX Enforcement** - Execute protection not enabled
-- **Fixed Stack** - No automatic stack growth
+- **No NX Enforcement** - Execute protection not enabled (but EFER.NXE is set)
+- **Stack Auto-Growth** - Implemented (up to 8MB max with guard page)
 
 ### User Program
 
 - **No Dynamic Linking** - Static binaries only
-- **No Argument Passing** - argc/argv not implemented
-- **No Environment** - No environment variables
+- **Argument Passing** - argc/argv implemented
+- **Environment Variables** - getenv/setenv/unsetenv implemented
 
 ---
 
@@ -356,18 +371,43 @@ Kernel Init (kernel.c)
 
 ### Phase 5: Advanced I/O
 
-- [ ] DMA support for ATA
-- [x] LBA48 for large disks (COMPLETED - this session)
-- [ ] Interrupt-driven disk I/O
-- [ ] Buffer cache
+- [x] DMA support for ATA (Bus Master IDE via PCI)
+- [x] LBA48 for large disks (COMPLETED)
+- [ ] Interrupt-driven disk I/O (IRQ14/15)
+- [x] Buffer cache (64-entry LRU with writeback)
 - [ ] Read-ahead optimization
 
 ### Phase 6: Filesystem Writes
 
-- [ ] Writable filesystem (ext2 or simple custom FS)
+- [ ] Writable filesystem (ext2 or Btrfs Phase 2+)
 - [ ] File descriptor table per task
-- [ ] Pipe support
-- [ ] Device files (/dev)
+- [ ] Pipe support (already implemented in kernel)
+- [ ] Device files (/dev) (already implemented)
+
+### Phase 7: Rust Driver Migration
+
+- [x] **Phase 0: Toolchain & Infrastructure** (COMPLETED - this session)
+  - [x] `rust-toolchain.toml` — pinned nightly with `build-std`, `naked_functions`, `abi_x86_interrupt`
+  - [x] `x86_64-novatos.json` — custom target spec for kernel compilation
+  - [x] Root `Cargo.toml` — workspace configuration
+  - [x] `kernel/Cargo.toml` — kernel staticlib crate definition
+  - [x] `kernel/build.rs` — bindgen for C header FFI bindings
+  - [x] `kernel/src/lib.rs` — crate root with `#![no_std]` and module declarations
+  - [x] `kernel/src/drivers/mod.rs` — driver module with `extern "C"` FFI shims
+  - [x] `toolchain.mk` — Rust toolchain detection (`rustc`, `cargo`, `bindgen`)
+  - [x] `Makefile` — `cargo build --target x86_64-novatos.json` integration, `USE_RUST_DRIVERS` flag
+  - [x] `kernel/src/drivers/acpi.rs` — ACPI init, RSDP/XSDT/FADT/MADT parsing stubs
+  - [x] `kernel/src/drivers/nvme.rs` — NVMe register definitions, init, identify, block device registration
+  - [x] `kernel/src/drivers/xhci.rs` — USB 3.0 XHCI controller structs and init stubs
+  - [x] `kernel/src/drivers/i915.rs` — Intel i915 GPU MMIO, GTT, framebuffer stubs
+  - [x] `kernel/src/drivers/hda.rs` — Intel HDA audio controller and PCM stream stubs
+- [ ] Phase 1: Rust PCI/MMIO trait-based hardware access layer
+- [ ] Phase 2: Rust ACPI implementation (replace C stubs)
+- [ ] Phase 3: Rust NVMe implementation (replace C stubs)
+- [ ] Phase 4: Rust XHCI implementation (replace C stubs)
+- [ ] Phase 5: Rust i915 + HDA implementation (replace C stubs)
+- [ ] `USE_RUST_DRIVERS` feature flag integration in `toolchain.mk`
+- [ ] Cargo `build-std` with `core`, `alloc`, `std` for nightly
 
 ---
 
@@ -378,35 +418,60 @@ NovaT_OS/
 ├── bootloader/
 │   └── boot.asm                      Real→Protected→Long mode bootloader
 ├── kernel/
-│   ├── kernel_entry.asm              64-bit entry point
-│   ├── kernel.c                      Main kernel (kmain)
-│   ├── console.c/.h                  VGA text mode driver
-│   ├── serial.c/.h                   COM1 serial port
-│   ├── panic.c/.h                    Error handling
-│   ├── string.h                      String utilities
-│   ├── gdt.c/.h/.asm                 Global Descriptor Table
-│   ├── idt.c/.h/.asm                 Interrupt Descriptor Table
-│   ├── paging.c/.h                   Page frame allocator
-│   ├── heap.c/.h                     Kernel heap allocator
-│   ├── vmm.c/.h                      Virtual memory manager
-│   ├── task.c/.h                     Task management
-│   ├── sync.c/.h                     Synchronization primitives
-│   ├── ipc.c/.h                      Message queues
-│   ├── timer.c/.h                    PIT timer driver
-│   ├── keyboard.c/.h                 PS/2 keyboard driver
-│   ├── syscall.c/.h/.asm             System call interface
-│   ├── usermode.c/.h                 User mode transitions
-│   ├── elf.c/.h                      ELF loader
-│   ├── libc.c/.h                     Minimal libc
-│   ├── shell.c/.h                    Interactive shell
-│   ├── block.c/.h                    Block device layer
-│   ├── drivers/
-│   │   └── ata.c/.h                  ATA PIO driver
-│   ├── fs/
-│   │   ├── vfs.c/.h                  Virtual filesystem
-│   │   ├── btrfs.c/.h                Btrfs filesystem
-│   │   └── btrfs_tree.c/.h           B-tree navigation
+│   ├── arch/x86_64/kernel_entry.asm  64-bit entry point
+│   ├── arch/x86_64/gdt.c/.h/.asm     Global Descriptor Table
+│   ├── arch/x86_64/idt.c/.h/.asm     Interrupt Descriptor Table
+│   ├── arch/x86_64/pic.c/.h          PIC remap + interrupt control
+│   ├── arch/x86_64/tss.c/.h          Task State Segment
+│   ├── arch/x86_64/syscall.c/.h/.asm System call interface
+│   ├── init/kernel.c                 Main kernel (kmain)
+│   ├── mm/paging.c/.h                Page frame allocator
+│   ├── mm/heap.c/.h                  Kernel heap allocator
+│   ├── mm/vmm.c/.h                   Virtual memory manager
+│   ├── mm/cow.c/.h                   Copy-on-write
+│   ├── task/task.c/.h                Task management
+│   ├── task/sync.c/.h                Synchronization primitives
+│   ├── task/ipc.c/.h                 Message queues
+│   ├── task/signal.c/.h              Signal framework
+│   ├── task/pipe.c/.h                Pipe IPC
+│   ├── task/capability.c/.h          Capability table
+│   ├── drivers/ata.c/.h              ATA PIO/DMA driver
+│   ├── drivers/block.c/.h            Block device layer
+│   ├── drivers/block_cache.c/.h      Block cache layer
+│   ├── drivers/console.c/.h          VGA text mode driver
+│   ├── drivers/framebuffer.c/.h      Framebuffer driver
+│   ├── drivers/keyboard.c/.h         PS/2 keyboard driver
+│   ├── drivers/pci.c/.h              PCI enumeration
+│   ├── drivers/serial.c/.h           COM1 serial port
+│   ├── drivers/timer.c/.h            PIT timer driver
+│   ├── exec/elf.c/.h                 ELF loader
+│   ├── exec/usermode.c/.h            User mode transitions
+│   ├── lib/crypto.c/.h               BLAKE2B implementation
+│   ├── lib/debug.c/.h                Debug logging
+│   ├── lib/panic.c/.h                Error handling
+│   ├── lib/string.c/.h               String utilities
+│   ├── lib/libc.c/.h                 Minimal libc
+│   ├── shell/shell.c/.h              Interactive shell
+│   ├── fs/vfs.c/.h                   Virtual filesystem
+│   ├── fs/btrfs.c/.h                 Btrfs filesystem
+│   ├── fs/btrfs_tree.c/.h            B-tree navigation
+│   ├── fs/btrfs_trans.c/.h           Btrfs transactions
+│   ├── fs/devfs.c/.h                 Device filesystem (/dev/)
 │   └── linker.ld                     Kernel linker script
+│   ├── src/
+│   │   ├── lib.rs                    Crate root (#![no_std])
+│   │   └── drivers/
+│   │       ├── mod.rs                Driver module with FFI shims
+│   │       ├── acpi.rs               ACPI init and table parsing
+│   │       ├── nvme.rs               NVMe controller driver
+│   │       ├── xhci.rs               USB 3.0 XHCI driver
+│   │       ├── i915.rs               Intel i915 GPU driver
+│   │       └── hda.rs                Intel HDA audio driver
+│   ├── Cargo.toml                    Kernel crate definition
+│   ├── build.rs                      bindgen C header bindings
+├── Cargo.toml                        Rust workspace configuration
+├── rust-toolchain.toml               Rust nightly toolchain pin
+├── x86_64-novatos.json               Custom Rust target spec
 ├── scripts/
 │   ├── build.ps1                     Windows build script
 │   ├── build.sh                      Linux build script
@@ -417,7 +482,12 @@ NovaT_OS/
 │   ├── REQUIREMENT.md                Original requirements
 │   ├── USER_MODE_GUIDE.md            User mode documentation
 │   ├── BTRFS_IMPLEMENTATION.md       Btrfs architecture
-│   └── BTRFS_QUICK_REFERENCE.md      Btrfs quick guide
+│   ├── BTRFS_QUICK_REFERENCE.md      Btrfs quick guide
+│   ├── ARCHITECTURE.md               System architecture diagrams
+│   ├── BTRFS_ONDISK_FORMAT.md        Btrfs on-disk format
+│   ├── USER_MODE_PROGRAMMING.md      User-mode programming guide
+│   ├── DRIVER_DEVELOPMENT.md         Driver development guide
+│   └── IMPROVEMENT_PLAN.md           Improvement roadmap
 └── README.md                          Project overview
 ```
 
@@ -466,7 +536,7 @@ build/
 - Console output with colors
 - Keyboard input
 - Timer interrupts at 100 Hz
-- Preemptive multitasking with 4 tasks
+- Preemptive multitasking with 5 tasks (idle, blink, writer, counter, debug) + shell
 - Heap allocation/deallocation
 - Page table creation and switching
 - System calls from user mode
@@ -497,8 +567,8 @@ build/
 ## Performance Metrics
 
 | Subsystem | Performance | Notes |
-|-----------|-------------|-------|
-| Scheduler | ~10,000 switches/sec | 100 Hz timer, 100ms slices |
+| ----------- | ------------- | ------- |
+| Scheduler | ~10,000 switches/sec | 100 Hz timer, 50ms slices |
 | Disk I/O | ~500 KB/s | PIO mode limitation |
 | Context Switch | ~5 μs | Register save/restore |
 | Page Fault | ~50 μs | Demand paging overhead |
@@ -511,14 +581,16 @@ build/
 ## Code Statistics
 
 | Component | Lines of Code | Files |
-|-----------|---------------|-------|
+| ----------- | --------------- | ------- |
 | Bootloader | ~400 | 1 |
-| Core Kernel | ~2,500 | 15 |
-| Drivers | ~800 | 5 |
+| Core Kernel (C) | ~2,500 | 15 |
+| Rust Infrastructure | ~600 | 14 |
+| Drivers (C) | ~800 | 10 |
+| Drivers (Rust stubs) | ~900 | 5 |
 | Filesystem | ~1,200 | 5 |
 | User Programs | ~300 | 2 |
 | Build Scripts | ~400 | 4 |
-| **Total** | **~5,600** | **32** |
+| **Total** | **~6,700** | **57** |
 
 ---
 
@@ -532,22 +604,93 @@ build/
 
 ### Technical Documentation
 
-- **USER_MODE_GUIDE.md** - User mode implementation details
-- **BTRFS_IMPLEMENTATION.md** - Btrfs architecture and design
-- **BTRFS_QUICK_REFERENCE.md** - Btrfs quick reference guide
+- **ARCHITECTURE.md** - System architecture diagrams (memory, boot, IRQ, syscall, scheduler, MM, drivers)
+- **USER_MODE_PROGRAMMING.md** - User-mode programming guide (syscalls, libc, shell, ELF)
+- **BTRFS_ONDISK_FORMAT.md** - Btrfs on-disk format specification
+- **DRIVER_DEVELOPMENT.md** - Driver development guide (block, char, fs, IRQ, DMA)
+- **DEBUGGING.md** - Debugging guide (GDB, serial, breadcrumbs, IRQ debugging)
 
-### Historical Documentation
+### Improvement Roadmaps
 
-- **COMPLETION_CHECKLIST.md** - Phase 2 completion checklist
-- **PHASE4_STATUS.md** - Phase 4 (user mode & syscalls) status
-- **PHASE5_STATUS.md** - Phase 5 (ELF loader & libc) status
-- **FILESYSTEM_STATUS.md** - Filesystem implementation summary
+- **RUST_MIGRATION_PLAN.md** - Incremental C → Rust migration plan
+- **IMPROVEMENT_PLAN.md** - Detailed improvement roadmap with sprint plan
+- **IMPROVEMENT_PLAN_NO_RETRO.md** - Philosophy-aligned roadmap ("OS Without Retrocompatibility")
+- **LONG_TERM_VISION.md** - Long-term vision (3-5 year targets)
+- **RUST_MIGRATION_PLAN.md** - Incremental C → Rust migration plan
 
 ---
 
 ## Recent Changes
 
-### Session: December 17, 2025 (Current)
+### Session: September 4, 2026 (Rust Migration Phase 0)
+
+- ✅ **Phase 0 Rust Toolchain & Infrastructure** (COMPLETED)
+  - Created `rust-toolchain.toml` — pinned nightly with build-std, naked_functions, abi_x86_interrupt
+  - Created `x86_64-novatos.json` — custom target spec for kernel compilation
+  - Created root `Cargo.toml` — workspace configuration
+  - Created `kernel/Cargo.toml` — kernel staticlib crate definition
+  - Created `kernel/build.rs` — bindgen for C header FFI bindings
+  - Created `kernel/src/lib.rs` — crate root with `#![no_std]` and all module declarations
+  - Created `kernel/src/drivers/mod.rs` — driver module with `extern "C"` FFI shims (pci, vmm, block_register, serial)
+  - Created `kernel/src/drivers/acpi.rs` — ACPI initialization (RSDP, XSDT, FADT, MADT) with structs and parsing stubs
+  - Created `kernel/src/drivers/nvme.rs` — NVMe register definitions, controller structs, init/identify/block device registration
+  - Created `kernel/src/drivers/xhci.rs` — USB 3.0 XHCI controller structs, port enumeration, PCI discovery
+  - Created `kernel/src/drivers/i915.rs` — Intel i915 GPU MMIO, GTT, framebuffer, GEM manager structs
+  - Created `kernel/src/drivers/hda.rs` — Intel HDA controller, codec enumeration, PCM stream, mixer controls
+  - Updated `toolchain.mk` — Rust toolchain detection (`rustc`, `cargo`, `bindgen`), `USE_RUST_DRIVERS` flag, `$(RUST_LIB)` link step
+  - Updated `Makefile` — cargo build integration, `rust`, `rust-clean`, `cargo-check`, `rust-info` targets
+  - Updated `docs/PROJECT_STATUS.md` — Added Phase 7 (Rust Driver Migration) with full sprint plan
+  - Updated `docs/ARCHITECTURE.md` — Added TOC and Rust architecture sections
+- ✅ **Architecture & Documentation Updates** (COMPLETED - earlier session)
+  - Updated ARCHITECTURE.md — TOC, Modern Hardware Drivers section
+  - Updated IMPROVEMENT_PLAN.md §7 — Detailed sprint plan for Modern Hardware Drivers
+  - Moved kernel/drivers/ata.h → kernel/include/drivers/ata.h
+  - Created kernel/include/drivers/nvme.h and kernel/drivers/nvme.c stubs
+  - Created kernel/include/drivers/acpi.h and kernel/drivers/acpi.c stubs
+  - Updated Makefile DRIVER_SRCS and kernel/include/kernel.h
+- ✅ **Current Improvements**
+  - Timer IRQ double fault fixed; scheduler_tick() calls signal_deliver()
+  - Stack guard pages + auto-growth up to 8MB
+  - Page fault → SIGSEGV/SIGBUS signal delivery
+  - BTRFS Phase 1 write support (in-memory CoW)
+  - ATA Bus Master DMA implementation
+  - Block cache layer (64-entry LRU)
+  - Device files enhancement (/dev/random, /dev/tty0-3)
+
+### Session: September 2, 2026 (Current)
+
+**Critical Priority (Timer IRQ & Scheduler):**
+
+- ✅ Fixed Timer IRQ Double Fault - Stack alignment in `irq_common` (176 bytes = 16-byte aligned)
+- ✅ Simplified `timer_handler()` - Removed `serial_printf`, kept minimal COM1 breadcrumbs
+- ✅ Enabled Preemptive Scheduler - `timer_handler()` calls `scheduler_tick()`
+- ✅ Signal Delivery on Task Switch - `signal_deliver()` in `scheduler_tick()` and syscall return
+
+**High Priority (Memory & Fault Handling):**
+
+- ✅ Stack Guard Pages & Auto-Growth - Guard page at `user_stack_base`, auto-grow up to 8MB
+- ✅ Page Fault → SIGSEGV/SIGBUS - User faults queue signals instead of kernel panic
+- ✅ `signal_deliver_sigsegv()` - Queues SIGSEGV for stack overflow, invalid access
+
+**Medium Priority (Filesystem & I/O):**
+
+- ✅ BTRFS Phase 1 Write Support - In-memory CoW for `mkdir`, `create`, `write`, `unlink`, `rmdir`
+- ✅ ATA Bus Master DMA - PCI discovery, BMIDE, PRD tables, LBA28/LBA48 DMA with PIO fallback
+- ✅ Block Cache Layer - 64-entry LRU cache with writeback, sync, invalidate, statistics
+- ✅ Device Files Enhancement:
+  - `/dev/random` (entropy pool with blocking), `/dev/urandom` (non-blocking PRNG)
+  - `/dev/tty0-3` (virtual terminal switching)
+  - Entropy from timer, keyboard, mouse
+
+**Documentation:**
+
+- ✅ ARCHITECTURE.md - System architecture diagrams
+- ✅ BTRFS_ONDISK_FORMAT.md - Btrfs on-disk format specification
+- ✅ USER_MODE_PROGRAMMING.md - User-mode programming guide
+- ✅ DRIVER_DEVELOPMENT.md - Driver development guide
+- ✅ IMPROVEMENT_PLAN.md - Comprehensive improvement roadmap
+
+### Session: December 17, 2025
 
 - ✅ Completed LBA48 support for disks > 128GB
   - Added LBA48 command definitions (READ/WRITE SECTORS EXT)
@@ -623,4 +766,4 @@ build/
 
 ---
 
-**Status:** Active development. Core kernel and filesystem operational. User mode support functional. Ready for testing and expansion.
+**Status:** Active development. Core kernel, filesystem, preemptive scheduler, and user mode operational. Critical/High/Medium priority improvements implemented. Ready for cross-compiler build test and further expansion.

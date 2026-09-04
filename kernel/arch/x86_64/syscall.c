@@ -1,0 +1,1099 @@
+#include <arch/x86_64/syscall.h>
+#include <task/task.h>
+#include <drivers/console.h>
+#include <drivers/serial.h>
+#include <panic.h>
+#include <fs/vfs.h>
+#include <exec/elf.h>
+#include <mm/vmm.h>
+#include <mm/heap.h>
+#include <string.h>
+#include <task/signal.h>
+#include <task/pipe.h>
+#include <mm/cow.h>
+#include <mm/paging.h>
+#include <capability/capability.h>
+#include <drivers/timer.h>
+
+static int is_user_ptr(const void* ptr, uint64_t len) {
+    uint64_t start = (uint64_t)ptr;
+    if (len == 0) return 1;
+    /* Must be below kernel base and not overflow */
+    if (start >= KERNEL_BASE) return 0;
+    uint64_t end = start + len - 1;
+    if (end < start || end >= KERNEL_BASE) return 0;
+    /* Check that start and end pages are present */
+    page_table_t* cur = vmm_get_current_page_table();
+    int ok = 0;
+    if (cur) {
+        uint64_t p1 = vmm_get_physical(cur, start);
+        uint64_t p2 = vmm_get_physical(cur, end);
+        ok = (p1 != 0) && (p2 != 0);
+        free(cur);
+    }
+    return ok;
+}
+
+/* MSR for syscall */
+#define MSR_EFER  0xC0000080
+#define MSR_STAR  0xC0000081
+#define MSR_LSTAR 0xC0000082
+#define MSR_SFMASK 0xC0000084
+
+/* EFER bits */
+#define EFER_SCE  (1 << 0)  /* System Call Extensions */
+
+/* Assembly syscall entry point */
+extern void syscall_entry(void);
+
+static inline uint64_t rdmsr(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ __volatile__("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+static inline void wrmsr(uint32_t msr, uint64_t value) {
+    uint32_t low = value & 0xFFFFFFFF;
+    uint32_t high = (value >> 32) & 0xFFFFFFFF;
+    __asm__ __volatile__("wrmsr" : : "c"(msr), "a"(low), "d"(high));
+}
+
+void syscall_init(void) {
+    /* Enable syscall/sysret in EFER */
+    uint64_t efer = rdmsr(MSR_EFER);
+    efer |= EFER_SCE;
+    wrmsr(MSR_EFER, efer);
+    
+    /* Set up syscall MSRs */
+    /* STAR: bits 32-47 = kernel CS, bits 48-63 = user CS */
+    uint64_t star = ((uint64_t)0x08 << 32) | ((uint64_t)0x18 << 48);
+    wrmsr(MSR_STAR, star);
+    
+    /* LSTAR: syscall entry point */
+    wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    
+    /* SFMASK: flags to clear on syscall (IF = interrupt flag) */
+    wrmsr(MSR_SFMASK, 0x200);
+    
+    serial_puts("[syscall] Initialized syscall interface\n");
+}
+
+uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+    (void)arg4;
+    (void)arg5;
+    
+    switch (syscall_num) {
+        case SYS_EXIT:
+            sys_exit((int)arg1);
+            return 0;
+        
+        case SYS_WRITE:
+            return sys_write((int)arg1, (const char*)arg2, (int)arg3);
+        
+        case SYS_READ:
+            return sys_read((int)arg1, (char*)arg2, (int)arg3);
+        
+        case SYS_GETPID:
+            return sys_getpid();
+        
+        case SYS_YIELD:
+            sys_yield();
+            return 0;
+
+        case SYS_OPEN:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_open((const char*)arg1);
+
+        case SYS_CLOSE:
+            return sys_close((int)arg1);
+
+        case SYS_STAT:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_stat((const char*)arg1, (void*)arg2);
+
+        case SYS_UNLINK:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_unlink((const char*)arg1);
+
+        case SYS_EXEC:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_exec((const char*)arg1);
+
+        case SYS_EXEC_WITH_ARGS:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_exec_with_args((const char*)arg1, (int)arg2, (const char**)arg3);
+
+        case SYS_FORK:
+            return sys_fork();
+        case SYS_WAIT:
+            if (!is_user_ptr((const void*)arg1, sizeof(int))) return -1;
+            return sys_wait((int*)arg1);
+        
+        case SYS_KILL:
+            return sys_kill((uint32_t)arg1, (int)arg2);
+        
+        case SYS_SIGNAL:
+            return sys_signal((int)arg1, (void*)arg2);
+        
+        case SYS_PIPE:
+            if (!is_user_ptr((const void*)arg1, sizeof(int)*2)) return -1;
+            return sys_pipe((int*)arg1);
+        
+        case SYS_MMAP:
+            return (uint64_t)sys_mmap((void*)arg1, arg2, (int)arg3, (int)arg4, (int)arg5, (int64_t)0);
+        
+        case SYS_MUNMAP:
+            return sys_munmap((void*)arg1, arg2);
+        
+        case SYS_SETSID:
+            return sys_setsid();
+        
+        case SYS_SETPGID:
+            return sys_setpgid((uint32_t)arg1, (uint32_t)arg2);
+        
+        case SYS_GETPGID:
+            return sys_getpgid((uint32_t)arg1);
+        
+        case SYS_TCGETPGRP:
+            return sys_tcgetpgrp((int)arg1);
+        
+        case SYS_TCSETPGRP:
+            return sys_tcsetpgrp((int)arg1, (uint32_t)arg2);
+
+        case SYS_MPROTECT:
+            return sys_mprotect((void*)arg1, arg2, (int)arg3);
+
+        case SYS_DLOPEN:
+            return (uint64_t)sys_dlopen((const char*)arg1, (int)arg2);
+
+        case SYS_DLSYM:
+            return (uint64_t)sys_dlsym((void*)arg1, (const char*)arg2);
+
+        case SYS_DLCLOSE:
+            return sys_dlclose((void*)arg1);
+
+        case SYS_CAP_CREATE:
+            return sys_cap_create((uint32_t)arg1, (uint32_t)arg2);
+
+        case SYS_CAP_GRANT:
+            return sys_cap_grant((int)arg1, (uint32_t)arg2, (int)arg3, (int)arg4);
+
+        case SYS_CAP_REVOKE:
+            return sys_cap_revoke((int)arg1);
+
+        case SYS_IPC_SEND:
+            return sys_ipc_send((int)arg1, (void*)arg2);
+
+        case SYS_IPC_RECV:
+            return sys_ipc_recv((int)arg1, (void*)arg2);
+
+        case SYS_IPC_CALL:
+            return sys_ipc_call((int)arg1, (void*)arg2, (void*)arg3);
+
+        case SYS_IPC_NOTIFY:
+            return sys_ipc_notify((int)arg1, (uint32_t)arg2);
+
+        /* musl port syscalls */
+        case SYS_BRK:
+            return (uint64_t)sys_brk((void*)arg1);
+        case SYS_ARCH_PRCTL:
+            return sys_arch_prctl((int)arg1, arg2);
+        case SYS_OPENAT:
+            if (!is_user_ptr((const void*)arg2, 1)) return -1;
+            return sys_openat((int)arg1, (const char*)arg2, (int)arg3, (int)arg4);
+        case SYS_LSEEK:
+            return (uint64_t)sys_lseek((int)arg1, (int64_t)arg2, (int)arg3);
+        case SYS_FSTAT:
+            if (!is_user_ptr((void*)arg2, sizeof(vfs_stat_t))) return -1;
+            return sys_fstat((int)arg1, (void*)arg2);
+        case SYS_EXIT_GROUP:
+            sys_exit_group((int)arg1);
+            return 0;
+        case SYS_SET_TID_ADDRESS:
+            if (!is_user_ptr((void*)arg1, sizeof(int))) return -1;
+            return sys_set_tid_address((int*)arg1);
+        case SYS_CLOCK_GETTIME:
+            if (!is_user_ptr((void*)arg2, 16)) return -1;
+            return sys_clock_gettime((int)arg1, (void*)arg2);
+        case SYS_NANOSLEEP:
+            return sys_nanosleep((const void*)arg1, (void*)arg2);
+        case SYS_RT_SIGACTION:
+            return sys_rt_sigaction((int)arg1, (const void*)arg2, (void*)arg3, arg4);
+        case SYS_RT_SIGPROCMASK:
+            return sys_rt_sigprocmask((int)arg1, (const void*)arg2, (void*)arg3, arg4);
+        case SYS_IOCTL:
+            return sys_ioctl((int)arg1, arg2, (void*)arg3);
+        case SYS_ACCESS:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            return sys_access((const char*)arg1, (int)arg2);
+        case SYS_DUP:
+            return sys_dup((int)arg1);
+        case SYS_DUP2:
+            return sys_dup2((int)arg1, (int)arg2);
+        case SYS_FUTEX:
+            return sys_futex((uint32_t*)arg1, (int)arg2, (uint32_t)arg3, (const void*)arg4, (uint32_t*)arg5, 0);
+        case SYS_UNAME:
+            if (!is_user_ptr((void*)arg1, 390)) return -1;
+            return sys_uname((void*)arg1);
+        case SYS_READV:
+            return (uint64_t)sys_readv((int)arg1, (const void*)arg2, (int)arg3);
+        case SYS_WRITEV:
+            return (uint64_t)sys_writev((int)arg1, (const void*)arg2, (int)arg3);
+        case SYS_GETUID:
+        case SYS_GETEUID:
+            return task_current() ? (int)task_current()->uid : 0;
+        case SYS_GETGID:
+        case SYS_GETEGID:
+            return task_current() ? (int)task_current()->gid : 0;
+        case SYS_GETTID:
+            return sys_gettid();
+        case SYS_MADVISE:
+            return sys_madvise((void*)arg1, arg2, (int)arg3);
+        case SYS_SIGALTSTACK:
+            return sys_sigaltstack((const void*)arg1, (void*)arg2);
+        case SYS_CLONE:
+            /* Phase 1: no thread support; return ENOSYS so musl falls
+             * back to fork/single-threaded path. */
+            return -38;
+
+        default:
+            serial_printf("[syscall] Unknown syscall: %d\n", (int)syscall_num);
+            return -1;
+    }
+    /* Deliver pending signals before returning to user mode */
+    signal_deliver();
+}
+
+void sys_exit(int code) {
+    task_t* current = task_current();
+    if (current) {
+        serial_printf("[syscall] Task %d exiting with code %d\n", current->pid, code);
+        current->exit_code = code;
+        task_set_state(current, TASK_EXITING);
+        /* Wake parent if waiting */
+        if (current->parent) {
+            task_unblock(current->parent);
+        }
+        /* Trigger scheduler to switch to another task */
+        sys_yield();
+    }
+}
+
+int sys_write(int fd, const char* buf, int count) {
+    if (count < 0) return -1;
+    if (!is_user_ptr(buf, (uint64_t)count)) return -1;
+    if (fd == 1 || fd == 2) { /* stdout/stderr */
+        for (int i = 0; i < count; i++) {
+            console_putchar(buf[i]);
+        }
+        return count;
+    }
+    /* Forward other fds to VFS */
+    return vfs_write(fd, buf, (uint32_t)count);
+}
+
+int sys_read(int fd, char* buf, int count) {
+    if (count < 0) return -1;
+    if (!is_user_ptr(buf, (uint64_t)count)) return -1;
+    /* For now, read via VFS */
+    return vfs_read(fd, buf, (uint32_t)count);
+}
+
+uint32_t sys_getpid(void) {
+    task_t* current = task_current();
+    return current ? current->pid : 0;
+}
+
+void sys_yield(void) {
+    /* Force a context switch by triggering scheduler */
+    __asm__ __volatile__("int $0x20"); /* Timer interrupt */
+}
+
+int sys_open(const char* path) {
+    return vfs_open(path);
+}
+
+int sys_close(int fd) {
+    return vfs_close(fd);
+}
+
+int sys_stat(const char* path, void* user_stat) {
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0) return -1;
+    /* Copy to user-provided buffer (validate and use bounded copy) */
+    if (!is_user_ptr(user_stat, sizeof(vfs_stat_t))) return -1;
+    if (safe_memcpy(user_stat, sizeof(vfs_stat_t), &st, sizeof(vfs_stat_t)) != 0) return -1;
+    return 0;
+}
+
+int sys_unlink(const char* path) {
+    return vfs_unlink(path);
+}
+
+int sys_exec(const char* path) {
+    task_t* t = task_current();
+    if (!t) return -1;
+    /* Prepare user mode */
+    task_set_usermode(t);
+    if (t->ring != 3 || !t->page_table) return -1;
+    uint64_t entry = 0;
+    if (elf_load(path, t, &entry) != 0) return -1;
+    /* elf_load stashes AT_PHDR/PHNUM/PHENT in r10-r12 for the with_args
+     * path; plain exec builds no auxv stack, so clear the carriers. */
+    t->context.r10 = 0;
+    t->context.r11 = 0;
+    t->context.r12 = 0;
+    /* Switch to user page table; next schedule jump will use entry */
+    vmm_switch_page_table((page_table_t*)t->page_table);
+    return 0;
+}
+
+int sys_exec_with_args(const char* path, int argc, const char** argv) {
+    task_t* t = task_current();
+    if (!t) return -1;
+    /* Prepare user mode */
+    task_set_usermode(t);
+    if (t->ring != 3 || !t->page_table) return -1;
+    uint64_t entry = 0;
+    if (elf_load_with_args(path, t, &entry, argc, argv) != 0) return -1;
+    /* Switch to user page table; next schedule jump will use entry */
+    vmm_switch_page_table((page_table_t*)t->page_table);
+    return 0;
+}
+
+int sys_fork(void) {
+    task_t* parent = task_current();
+    if (!parent) return -1;
+    task_t* child = task_create("child");
+    if (!child) return -1;
+    /* Clone address space if user mode */
+    if (parent->ring == 3 && parent->page_table) {
+        /* For CoW fork: initially share parent's pages, mark as CoW */
+        child->page_table = vmm_clone_page_table((page_table_t*)parent->page_table);
+        
+        /* Mark pages in cloned table as CoW to enable on-demand copying */
+        extern void cow_mark_shared_pages(page_table_t* pt);
+        cow_mark_shared_pages((page_table_t*)child->page_table);
+        
+        child->ring = 3;
+    } else {
+        child->page_table = NULL; child->ring = 0;
+    }
+    /* Copy context so child resumes after syscall; set rax=0 in child */
+    child->context = parent->context;
+    child->context.rax = 0;
+    /* Inherit musl runtime state (brk/TLS/ids) */
+    child->brk_base = parent->brk_base;
+    child->brk_current = parent->brk_current;
+    child->fs_base = parent->fs_base;
+    child->uid = parent->uid;
+    child->gid = parent->gid;
+    child->state = TASK_READY;
+    /* Link parent/child */
+    child->parent = parent;
+    child->sibling_next = parent->first_child;
+    parent->first_child = child;
+    /* Return child's PID to parent */
+    return (int)child->pid;
+}
+
+int sys_wait(int* status_out) {
+    task_t* parent = task_current();
+    if (!parent) return -1;
+    /* Scan children for an exited one */
+    task_t* prev = NULL;
+    task_t* curr = parent->first_child;
+    while (curr) {
+        if (curr->state == TASK_EXITING) {
+            int pid = (int)curr->pid;
+            int status = curr->exit_code;
+            /* Unlink child from list */
+            if (prev) prev->sibling_next = curr->sibling_next;
+            else parent->first_child = curr->sibling_next;
+            /* Free task */
+            task_delete(curr->pid);
+            /* Copy status to user */
+            if (status_out && is_user_ptr(status_out, sizeof(int))) {
+                *status_out = status;
+            }
+            return pid;
+        }
+        prev = curr;
+        curr = curr->sibling_next;
+    }
+    /* No exited child found: block parent until a child exits */
+    task_block_current((void*)parent);
+    return 0;
+}
+int sys_kill(uint32_t pid, int signum) {
+    if (signum < 1 || signum >= 32) return -1;
+    return signal_send(pid, signum);
+}
+
+int sys_signal(int signum, void* handler) {
+    if (signum < 1 || signum >= 32) return -1;
+    /* handler can be NULL (use default), SIG_IGN (1), or function pointer */
+    return signal_register(signum, (void (*)(int))handler);
+}
+
+int sys_pipe(int* fds) {
+    if (!fds) return -1;
+    int write_fd;
+    int read_fd = pipe_create(&write_fd);
+    if (read_fd < 0) return -1;
+    fds[0] = read_fd;
+    fds[1] = write_fd;
+    return 0;
+}
+
+/* mmap implementation - simplified for anonymous mappings (MAP_ANONYMOUS) */
+void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset) {
+    (void)fd; (void)offset; /* Only support MAP_ANONYMOUS for now */
+    
+    if (len == 0) return MAP_FAILED;
+    
+    /* Align length to page size */
+    uint64_t page_len = (len + 4095) & ~4095ULL;
+    
+    /* Determine virtual address */
+    uint64_t vaddr;
+    if (addr && (flags & MAP_FIXED)) {
+        vaddr = (uint64_t)addr;
+        if (vaddr >= KERNEL_BASE || vaddr + page_len >= KERNEL_BASE) {
+            return MAP_FAILED;
+        }
+    } else {
+        /* Find free virtual address space in user region (simple bump allocator) */
+        task_t* current = task_current();
+        if (!current || !current->page_table) return MAP_FAILED;
+        
+        /* Start searching from a reasonable user-space address */
+        static uint64_t mmap_hint = 0x000040000000; /* 4GB */
+        vaddr = mmap_hint;
+        
+        /* Align to page boundary */
+        vaddr = (vaddr + 4095) & ~4095ULL;
+        
+        /* Check if address is available by walking page tables */
+        page_table_t* pt = (page_table_t*)task_current()->page_table;
+        for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
+            if (vmm_get_physical(pt, v) != 0) {
+                /* Address in use, try next region */
+                vaddr = v + 4096;
+                v = vaddr - 4096; /* restart check */
+            }
+        }
+        mmap_hint = vaddr + page_len;
+    }
+    
+    /* Determine page protection flags */
+    uint64_t pte_flags = PTE_PRESENT | PTE_USER;
+    if (prot & PROT_WRITE) pte_flags |= PTE_WRITE;
+    if (!(prot & PROT_EXEC)) pte_flags |= (1ULL << 63); /* NX bit */
+    
+    /* Allocate and map pages */
+    for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
+        uint64_t paddr = paging_alloc_frame();
+        if (!paddr) {
+            /* Rollback on failure */
+            for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
+                vmm_unmap_page((page_table_t*)task_current()->page_table, rollback);
+            }
+            return MAP_FAILED;
+        }
+        if (vmm_map_page((page_table_t*)task_current()->page_table, v, paddr, pte_flags) != 0) {
+            paging_free_frame(paddr);
+            /* Rollback */
+            for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
+                vmm_unmap_page((page_table_t*)task_current()->page_table, rollback);
+            }
+            return MAP_FAILED;
+        }
+    }
+    
+    return (void*)vaddr;
+}
+
+int sys_munmap(void* addr, uint64_t len) {
+    if (!addr || len == 0) return -1;
+    
+    uint64_t vaddr = (uint64_t)addr;
+    if (vaddr >= KERNEL_BASE) return -1;
+    
+    /* Align to page boundaries */
+    uint64_t start = vaddr & ~4095ULL;
+    uint64_t end = (vaddr + len + 4095) & ~4095ULL;
+    
+    task_t* current = task_current();
+    if (!current || !current->page_table) return -1;
+    
+    page_table_t* pt = (page_table_t*)current->page_table;
+    
+    for (uint64_t v = start; v < end; v += 4096) {
+        uint64_t paddr = vmm_get_physical(pt, v);
+        if (paddr) {
+            vmm_unmap_page(pt, v);
+            paging_free_frame(paddr);
+        }
+    }
+    
+    return 0;
+}
+
+/* ============ Job Control Syscalls ============ */
+
+uint32_t sys_setsid(void) {
+    task_t* current = task_current();
+    if (!current) return 0;
+    
+    /* If already a session leader, fail */
+    if (current->sid == current->pid) {
+        return 0;
+    }
+    
+    /* Create new session */
+    current->sid = current->pid;
+    current->pgid = current->pid;
+    
+    /* Detach from controlling terminal */
+    current->tty_fd = -1;
+    
+    serial_printf("[syscall] setsid: pid=%u, new sid=%u, new pgid=%u\n", 
+                  current->pid, current->sid, current->pgid);
+    
+    return current->sid;
+}
+
+int sys_setpgid(uint32_t pid, uint32_t pgid) {
+    task_t* target = task_get(pid ? pid : task_current()->pid);
+    if (!target) return -1;
+    
+    task_t* current = task_current();
+    
+    /* Only allow setting pgid for self or children */
+    if (target != current && target->parent != current) {
+        return -1;
+    }
+    
+    /* If pgid is 0, use target's pid */
+    if (pgid == 0) {
+        pgid = target->pid;
+    }
+    
+    /* pgid must be a valid pid in the same session */
+    if (target->sid != current->sid) {
+        return -1;
+    }
+    
+    target->pgid = pgid;
+    
+    serial_printf("[syscall] setpgid: pid=%u, pgid=%u\n", target->pid, target->pgid);
+    
+    return 0;
+}
+
+uint32_t sys_getpgid(uint32_t pid) {
+    task_t* target = task_get(pid ? pid : task_current()->pid);
+    if (!target) return 0;
+    
+    return target->pgid;
+}
+
+uint32_t sys_tcgetpgrp(int fd) {
+    task_t* current = task_current();
+    if (!current) return 0;
+    
+    /* Check if fd is the controlling terminal */
+    if (current->tty_fd != fd) {
+        return 0;
+    }
+    
+    return current->pgid;
+}
+
+int sys_tcsetpgrp(int fd, uint32_t pgid) {
+    task_t* current = task_current();
+    if (!current) return -1;
+    
+    /* Check if fd is the controlling terminal */
+    if (current->tty_fd != fd) {
+        return -1;
+    }
+    
+    /* pgid must be in the same session */
+    task_t* target = task_get(pgid);
+    if (!target || target->sid != current->sid) {
+        return -1;
+    }
+    
+    current->pgid = pgid;
+    
+    serial_printf("[syscall] tcsetpgrp: fd=%d, pgid=%u\n", fd, pgid);
+    
+    return 0;
+}
+
+/* ============ Dynamic Linking Syscalls ============ */
+
+int sys_mprotect(void* addr, uint64_t len, int prot) {
+    if (!addr || len == 0) return -1;
+    
+    uint64_t vaddr = (uint64_t)addr;
+    if (vaddr >= KERNEL_BASE) return -1;
+    
+    /* Align to page boundaries */
+    uint64_t start = vaddr & ~4095ULL;
+    uint64_t end = (vaddr + len + 4095) & ~4095ULL;
+    
+    task_t* current = task_current();
+    if (!current || !current->page_table) return -1;
+    
+    page_table_t* pt = (page_table_t*)current->page_table;
+    
+    uint64_t pte_flags = PTE_PRESENT | PTE_USER;
+    if (prot & PROT_WRITE) pte_flags |= PTE_WRITE;
+    if ((prot & PROT_EXEC) == 0) pte_flags |= PAGE_NX;
+    
+    for (uint64_t v = start; v < end; v += 4096) {
+        if (vmm_get_physical(pt, v)) {
+            if (vmm_map_page(pt, v, vmm_get_physical(pt, v), pte_flags) != 0) {
+                return -1;
+            }
+        }
+    }
+    
+    return 0;
+}
+
+void* sys_dlopen(const char* filename, int flags) {
+    (void)flags;
+    if (!filename) return NULL;
+    
+    serial_printf("[syscall] dlopen: %s\n", filename);
+    
+    /* Validate user pointer */
+    if (!is_user_ptr(filename, 1)) return NULL;
+    
+    /* For now, return NULL (not fully implemented) */
+    return NULL;
+}
+
+void* sys_dlsym(void* handle, const char* symbol) {
+    if (!handle || !symbol) return NULL;
+    
+    serial_printf("[syscall] dlsym: handle=%p, symbol=%s\n", handle, symbol);
+    
+    if (!is_user_ptr(symbol, 1)) return NULL;
+    
+    return dlsym(handle, symbol);
+}
+
+int sys_dlclose(void* handle) {
+    (void)handle;
+    serial_puts("[syscall] dlclose\n");
+    return 0;
+}
+
+/* ============ Capability IPC Syscalls ============ */
+
+int sys_cap_create(uint32_t obj_type, uint32_t rights) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    capability_t cap = {0};
+    
+    if (obj_type == CAP_OBJ_ENDPOINT) {
+        cap = cap_endpoint_create(rights);
+    } else {
+        serial_printf("[syscall] cap_create: unknown obj_type %u\n", obj_type);
+        return -1;
+    }
+    
+    if (cap.obj_id == 0) return -1;
+    
+    int slot = cap_install(current, cap, obj_type);
+    if (slot < 0) return -1;
+    
+    serial_printf("[syscall] cap_create: obj_type=%u, rights=0x%x, slot=%d\n", 
+                  obj_type, rights, slot);
+    
+    return slot; /* Return user handle (slot index) */
+}
+
+int sys_cap_grant(int cap_handle, uint32_t rights, int target_pid, int target_slot) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+    
+    capability_t cap = cap_get(current, slot);
+    if (cap.obj_id == 0) return -1;
+    
+    /* Check GRANT right */
+    if (!cap_check_rights(cap, CAP_RIGHT_GRANT)) {
+        return -1;
+    }
+    
+    /* Create granted capability with reduced rights */
+    capability_t granted = cap;
+    granted.rights &= rights;
+    
+    if (target_pid == 0) {
+        /* Grant to self (copy) */
+        int new_slot = cap_copy(current, slot, target_slot);
+        return new_slot;
+    } else {
+        /* Grant to another task */
+        task_t* target = task_get((uint32_t)target_pid);
+        if (!target || !target->cap_table) return -1;
+        
+        int new_slot = cap_transfer(current, target, slot, target_slot);
+        return new_slot;
+    }
+}
+
+int sys_cap_revoke(int cap_handle) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+    
+    return cap_revoke(current, slot);
+}
+
+int sys_ipc_send(int cap_handle, void* msg) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+    
+    capability_t cap = cap_get(current, slot);
+    if (cap.obj_id == 0) return -1;
+    
+    /* Validate user pointer */
+    if (!is_user_ptr(msg, sizeof(ipc_message_t))) return -1;
+    
+    return ipc_send_msg(cap, (ipc_message_t*)msg);
+}
+
+int sys_ipc_recv(int cap_handle, void* msg) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+    
+    capability_t cap = cap_get(current, slot);
+    if (cap.obj_id == 0) return -1;
+    
+    /* Validate user pointer */
+    if (!is_user_ptr(msg, sizeof(ipc_message_t))) return -1;
+    
+    return ipc_recv_msg(cap, (ipc_message_t*)msg);
+}
+
+int sys_ipc_call(int cap_handle, void* request, void* reply) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+    
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+    
+    capability_t cap = cap_get(current, slot);
+    if (cap.obj_id == 0) return -1;
+    
+    /* Validate user pointers */
+    if (!is_user_ptr(request, sizeof(ipc_message_t))) return -1;
+    if (!is_user_ptr(reply, sizeof(ipc_message_t))) return -1;
+    
+    return ipc_call(cap, (ipc_message_t*)request, (ipc_message_t*)reply);
+}
+
+int sys_ipc_notify(int cap_handle, uint32_t badge) {
+    task_t* current = task_current();
+    if (!current || !current->cap_table) return -1;
+
+    int slot = cap_slot_from_handle(current, cap_handle);
+    if (slot < 0) return -1;
+
+    capability_t cap = cap_get(current, slot);
+    if (cap.obj_id == 0) return -1;
+
+    return ipc_notify(cap, badge);
+}
+
+/* ============ musl port syscalls ============ */
+
+#define MUSL_BRK_BASE 0x0000000000800000ULL /* 8MB: above static load @0x400000 */
+#define MUSL_BRK_MAX  0x0000000004000000ULL /* 64MB cap for phase 1 */
+
+void* sys_brk(void* addr) {
+    task_t* current = task_current();
+    if (!current || !current->page_table) return (void*)-1;
+
+    if (current->brk_base == 0) {
+        current->brk_base = MUSL_BRK_BASE;
+        current->brk_current = MUSL_BRK_BASE;
+    }
+
+    uint64_t req = (uint64_t)addr;
+    if (req == 0) return (void*)current->brk_current; /* brk(0) query */
+    if (req < current->brk_base) return (void*)current->brk_current;
+    if (req > MUSL_BRK_MAX) return (void*)current->brk_current;
+
+    page_table_t* pt = (page_table_t*)current->page_table;
+    if (req > current->brk_current) {
+        /* Grow: map new pages */
+        uint64_t start = (current->brk_current + 4095) & ~4095ULL;
+        uint64_t end = (req + 4095) & ~4095ULL;
+        for (uint64_t v = start; v < end; v += 4096) {
+            if (vmm_get_physical(pt, v) != 0) continue;
+            uint64_t paddr = paging_alloc_frame();
+            if (!paddr) return (void*)current->brk_current;
+            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
+            if (vmm_map_page(pt, v, paddr, flags) != 0) {
+                paging_free_frame(paddr);
+                return (void*)current->brk_current;
+            }
+            memset((void*)v, 0, 4096);
+        }
+    } else if (req < current->brk_current) {
+        /* Shrink: unmap pages above req */
+        uint64_t start = (req + 4095) & ~4095ULL;
+        uint64_t end = (current->brk_current + 4095) & ~4095ULL;
+        for (uint64_t v = start; v < end; v += 4096) {
+            uint64_t paddr = vmm_get_physical(pt, v);
+            if (paddr) {
+                vmm_unmap_page(pt, v);
+                paging_free_frame(paddr);
+            }
+        }
+    }
+    current->brk_current = req;
+    return (void*)req;
+}
+
+#define MSR_FS_BASE 0xC0000100
+
+static inline void musl_wrmsr(uint32_t msr, uint64_t value) {
+    uint32_t low = value & 0xFFFFFFFF;
+    uint32_t high = (value >> 32) & 0xFFFFFFFF;
+    __asm__ __volatile__("wrmsr" : : "c"(msr), "a"(low), "d"(high));
+}
+
+int sys_arch_prctl(int code, uint64_t addr) {
+    task_t* current = task_current();
+    if (!current) return -1;
+    switch (code) {
+        case ARCH_SET_FS:
+            if (addr >= KERNEL_BASE) return -1;
+            current->fs_base = addr;
+            musl_wrmsr(MSR_FS_BASE, addr);
+            serial_printf("[syscall] arch_prctl SET_FS=0x%lx (pid %u)\n",
+                          addr, current->pid);
+            return 0;
+        case ARCH_GET_FS:
+            if (!is_user_ptr((void*)addr, sizeof(uint64_t))) return -1;
+            *(uint64_t*)addr = current->fs_base;
+            return 0;
+        case ARCH_SET_GS:
+        case ARCH_GET_GS:
+            /* GS unused in phase 1; report not supported */
+            return -1;
+        default:
+            return -1;
+    }
+}
+
+int sys_openat(int dirfd, const char* path, int flags, int mode) {
+    (void)flags; (void)mode;
+    /* Phase 1: only AT_FDCWD (relative resolution deferred). */
+    if (dirfd != AT_FDCWD && dirfd >= 0) {
+        serial_puts("[syscall] openat: non-FDCWD dirfd not supported\n");
+        return -1;
+    }
+    if (!path || !is_user_ptr(path, 1)) return -1;
+    return vfs_open(path);
+}
+
+int64_t sys_lseek(int fd, int64_t offset, int whence) {
+    if (whence < 0 || whence > 2) return -1;
+    return vfs_lseek(fd, offset, whence);
+}
+
+int sys_fstat(int fd, void* user_stat) {
+    if (!user_stat || !is_user_ptr(user_stat, sizeof(vfs_stat_t))) return -1;
+    vfs_stat_t st;
+    if (vfs_fstat(fd, &st) != 0) return -1;
+    if (safe_memcpy(user_stat, sizeof(vfs_stat_t), &st, sizeof(vfs_stat_t)) != 0) return -1;
+    return 0;
+}
+
+void sys_exit_group(int code) {
+    /* Phase 1: single-threaded, same as exit. */
+    sys_exit(code);
+}
+
+int sys_set_tid_address(int* tidptr) {
+    task_t* current = task_current();
+    if (!current) return -1;
+    current->tid_address = tidptr;
+    /* Linux returns the PID (TID). */
+    return (int)current->pid;
+}
+
+struct novatos_timespec { int64_t tv_sec; int64_t tv_nsec; };
+
+int sys_clock_gettime(int clk_id, void* user_ts) {
+    (void)clk_id; /* CLOCK_REALTIME/MONOTONIC both map to ticks */
+    if (!user_ts || !is_user_ptr(user_ts, sizeof(struct novatos_timespec))) return -1;
+    uint64_t ticks = timer_get_ticks(); /* 100 Hz */
+    struct novatos_timespec ts;
+    ts.tv_sec = (int64_t)(ticks / 100);
+    ts.tv_nsec = (int64_t)((ticks % 100) * 10000000);
+    if (safe_memcpy(user_ts, sizeof(ts), &ts, sizeof(ts)) != 0) return -1;
+    return 0;
+}
+
+int sys_nanosleep(const void* req, void* rem) {
+    if (!req || !is_user_ptr(req, sizeof(struct novatos_timespec))) return -1;
+    struct novatos_timespec rq;
+    memcpy(&rq, req, sizeof(rq));
+    if (rq.tv_sec < 0 || rq.tv_nsec < 0 || rq.tv_nsec >= 1000000000) return -1;
+    uint64_t ms = (uint64_t)rq.tv_sec * 1000 + (uint64_t)rq.tv_nsec / 1000000;
+    if (ms > 0) timer_sleep_ms((uint32_t)ms);
+    else sys_yield();
+    if (rem && is_user_ptr(rem, sizeof(struct novatos_timespec))) {
+        struct novatos_timespec zero = {0, 0};
+        safe_memcpy(rem, sizeof(zero), &zero, sizeof(zero));
+    }
+    return 0;
+}
+
+int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsetsize) {
+    (void)sigsetsize;
+    if (signum < 1 || signum >= 32) return -1;
+    /* musl passes struct sigaction; phase 1 only extracts handler.
+     * Layout: handler at offset 0 (8 bytes on x86_64). */
+    if (oldact && is_user_ptr(oldact, 8)) {
+        void* cur = NULL;
+        task_t* t = task_current();
+        if (t) cur = t->signal_handlers[signum];
+        safe_memcpy(oldact, 8, &cur, 8);
+    }
+    if (act && is_user_ptr(act, 8)) {
+        void* handler = NULL;
+        memcpy(&handler, act, 8);
+        return sys_signal(signum, handler);
+    }
+    return 0;
+}
+
+int sys_rt_sigprocmask(int how, const void* set, void* oldset, uint64_t sigsetsize) {
+    (void)how; (void)set; (void)sigsetsize;
+    /* Phase 1: no signal masking; report empty old mask. */
+    if (oldset && is_user_ptr(oldset, 8)) {
+        uint64_t zero = 0;
+        safe_memcpy(oldset, 8, &zero, 8);
+    }
+    return 0;
+}
+
+int sys_ioctl(int fd, uint64_t request, void* argp) {
+    (void)fd; (void)request; (void)argp;
+    /* Phase 1: unimplemented (TIOCGWINSZ + tty ioctls are Phase 2). */
+    serial_puts("[syscall] ioctl: stub (ENOSYS path)\n");
+    return -1;
+}
+
+int sys_access(const char* path, int mode) {
+    (void)mode;
+    if (!path || !is_user_ptr(path, 1)) return -1;
+    vfs_stat_t st;
+    return vfs_stat(path, &st);
+}
+
+int sys_dup(int oldfd) {
+    return vfs_dup(oldfd);
+}
+
+int sys_dup2(int oldfd, int newfd) {
+    return vfs_dup2(oldfd, newfd);
+}
+
+int sys_futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout, uint32_t* uaddr2, uint32_t val3) {
+    (void)uaddr; (void)op; (void)val; (void)timeout; (void)uaddr2; (void)val3;
+    /* Phase 1: single-threaded; FUTEX_WAIT -> yield, FUTEX_WAKE -> 0. */
+    int cmd = op & 0xF;
+    if (cmd == 0) { sys_yield(); return 0; } /* FUTEX_WAIT */
+    return 0; /* FUTEX_WAKE and others: nothing to wake */
+}
+
+int sys_uname(void* user_buf) {
+    /* struct utsname: 6 x 65-byte fields = 390 bytes */
+    if (!user_buf || !is_user_ptr(user_buf, 390)) return -1;
+    char buf[390];
+    memset(buf, 0, sizeof(buf));
+    strncpy(buf + 0*65, "NovaT_OS", 65);
+    strncpy(buf + 1*65, "novatos", 65);
+    strncpy(buf + 2*65, "0.2.0-musl", 65);
+    strncpy(buf + 3*65, "#1 NovaT_OS musl-port", 65);
+    strncpy(buf + 4*65, "x86_64", 65);
+    strncpy(buf + 5*65, "x86_64", 65);
+    if (safe_memcpy(user_buf, 390, buf, sizeof(buf)) != 0) return -1;
+    return 0;
+}
+
+typedef struct { void* iov_base; uint64_t iov_len; } novatos_iovec_t;
+
+int64_t sys_readv(int fd, const void* iov, int iovcnt) {
+    if (iovcnt < 0 || iovcnt > 32) return -1;
+    if (!is_user_ptr(iov, (uint64_t)iovcnt * sizeof(novatos_iovec_t))) return -1;
+    int64_t total = 0;
+    for (int i = 0; i < iovcnt; i++) {
+        novatos_iovec_t vec;
+        memcpy(&vec, (const uint8_t*)iov + i * sizeof(vec), sizeof(vec));
+        if (vec.iov_len == 0) continue;
+        if (!is_user_ptr(vec.iov_base, vec.iov_len)) return -1;
+        int n = sys_read(fd, (char*)vec.iov_base, (int)vec.iov_len);
+        if (n < 0) return (total > 0) ? total : -1;
+        total += n;
+        if ((uint64_t)n < vec.iov_len) break; /* short read */
+    }
+    return total;
+}
+
+int64_t sys_writev(int fd, const void* iov, int iovcnt) {
+    if (iovcnt < 0 || iovcnt > 32) return -1;
+    if (!is_user_ptr(iov, (uint64_t)iovcnt * sizeof(novatos_iovec_t))) return -1;
+    int64_t total = 0;
+    for (int i = 0; i < iovcnt; i++) {
+        novatos_iovec_t vec;
+        memcpy(&vec, (const uint8_t*)iov + i * sizeof(vec), sizeof(vec));
+        if (vec.iov_len == 0) continue;
+        if (!is_user_ptr(vec.iov_base, vec.iov_len)) return -1;
+        int n = sys_write(fd, (const char*)vec.iov_base, (int)vec.iov_len);
+        if (n < 0) return (total > 0) ? total : -1;
+        total += n;
+    }
+    return total;
+}
+
+uint32_t sys_gettid(void) {
+    task_t* current = task_current();
+    return current ? current->pid : 0;
+}
+
+int sys_madvise(void* addr, uint64_t len, int advice) {
+    (void)addr; (void)len; (void)advice;
+    return 0; /* always succeed: hints only */
+}
+
+int sys_sigaltstack(const void* ss, void* oss) {
+    if (oss && is_user_ptr(oss, 24)) memset(oss, 0, 24); /* report disabled */
+    (void)ss;
+    return 0;
+}

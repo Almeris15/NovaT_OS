@@ -44,7 +44,7 @@ brew install nasm qemu make gcc
 ```bash
 # Build kernel and user programs
 make clean && make
-cd user_programs && make
+cd user_prog && make
 cd ..
 
 # Run in QEMU
@@ -62,34 +62,84 @@ In the kernel shell:
 
 ## Documentation
 
-- **[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)** – Full project status and architecture
+- **[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)** – Full project status and roadmap
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** – System architecture diagrams
 - **[docs/QUICK_START.md](docs/QUICK_START.md)** – Quick build and test guide
-- **[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)** – Technical details
+- **[docs/DEBUGGING.md](docs/DEBUGGING.md)** – Debugging guide (GDB, serial, IRQ)
+- **[docs/BTRFS_ONDISK_FORMAT.md](docs/BTRFS_ONDISK_FORMAT.md)** – Btrfs on-disk format
 - **[docs/USER_MODE_GUIDE.md](docs/USER_MODE_GUIDE.md)** – User mode and demand paging
-- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** – Deployment instructions
-- **[user_programs/README.md](user_programs/README.md)** – User program examples
+- **[docs/DRIVER_DEVELOPMENT.md](docs/DRIVER_DEVELOPMENT.md)** – Driver development guide
+- **[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)** – Detailed improvement roadmap
+- **[docs/IMPROVEMENT_PLAN_NO_RETRO.md](docs/IMPROVEMENT_PLAN_NO_RETRO.md)** – Philosophy-aligned roadmap
+- **[docs/LONG_TERM_VISION.md](docs/LONG_TERM_VISION.md)** – Long-term vision (3-5 years)
+- **[docs/RUST_MIGRATION_PLAN.md](docs/RUST_MIGRATION_PLAN.md)** – C → Rust migration plan
+- **[user_prog/README.md](user_prog/README.md)** – User program examples
 
 ## Project Structure
 
 ```bash
 kernel/
-├── shell.c          – 18 commands
-├── task.c           – Process management
-├── paging.c         – Memory management
-├── syscall.c        – 50+ syscalls
-└── fs/              – BTRFS filesystem
+├── arch/x86_64/kernel_entry.asm  64-bit entry point
+├── arch/x86_64/gdt.c/.h/.asm     Global Descriptor Table
+├── arch/x86_64/idt.c/.h/.asm     Interrupt Descriptor Table
+├── arch/x86_64/pic.c/.h          PIC remap + interrupt control
+├── arch/x86_64/tss.c/.h          Task State Segment
+├── arch/x86_64/syscall.c/.h/.asm System call interface
+├── init/kernel.c                 Main kernel init (kmain_init)
+├── mm/paging.c/.h                Page frame allocator
+├── mm/heap.c/.h                  Kernel heap allocator
+├── mm/vmm.c/.h                   Virtual memory manager
+├── mm/cow.c/.h                   Copy-on-write
+├── task/task.c/.h                Task management + scheduler
+├── task/signal.c/.h              Signal framework
+├── task/sync.c/.h                Synchronization primitives
+├── task/ipc.c/.h                 Message queues / IPC
+├── task/pipe.c/.h                Pipe IPC
+├── task/capability.c/.h          Capability table
+├── drivers/ata.c/.h              ATA PIO/DMA driver
+├── drivers/block.c/.h            Block device layer
+├── drivers/block_cache.c/.h      LRU block cache
+├── drivers/console.c/.h          VGA text mode
+├── drivers/framebuffer.c/.h      Framebuffer driver
+├── drivers/keyboard.c/.h         PS/2 keyboard driver
+├── drivers/pci.c/.h              PCI enumeration
+├── drivers/serial.c/.h           COM1 serial port
+├── drivers/timer.c/.h            PIT timer driver
+├── exec/elf.c/.h                 ELF loader
+├── exec/usermode.c/.h            User mode transitions
+├── lib/crypto.c/.h               BLAKE2B implementation
+├── lib/debug.c/.h                Debug logging
+├── lib/panic.c/.h                Error handling
+├── lib/string.c/.h               String utilities
+├── lib/libc.c/.h                 Minimal libc
+├── shell/shell.c/.h              Interactive shell
+├── shell/minimal_shell.c         Minimal shell
+├── fs/vfs.c/.h                   Virtual filesystem
+├── fs/devfs.c/.h                 Device filesystem
+├── fs/btrfs/btrfs.c/.h           Btrfs filesystem
+├── fs/btrfs/btrfs_tree.c/.h      B-tree navigation
+├── fs/btrfs/btrfs_trans.c/.h     Btrfs transactions
+└── linker.ld                     Kernel linker script (linked at 1MiB)
+```
 
-user_programs/      – Test programs
+user_prog/            – Test programs
+├── libc/              – User-mode libc
+│   ├── libc.c
+│   └── libc.h
 ├── test_signals.c   – Signal handling
 ├── test_pipes.c     – IPC with pipes
 ├── test_fork.c      – Process creation
 ├── test_args_env.c  – Arguments/env vars
-└── test_files.c     – File I/O
+├── test_files.c     – File I/O
+├── calc.c           – Calculator
+├── fileutil.c       – File utilities
+├── editor.c         – Text editor
+├── test_mmap.c      – mmap tests
+└── test_dlopen.c    – Dynamic linking tests
 
 bootloader/         – 16-bit boot code
 scripts/            – Build scripts
 docs/               – Documentation
-```
 
 ## Shell Commands
 
@@ -101,11 +151,15 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 
 | Syscall | Purpose |
 | --------- | --------- |
-| SYS_SIGNAL (37) | Register signal handler |
-| SYS_KILL (41) | Send signal to process |
-| SYS_PIPE (33) | Create pipe for IPC |
-| SYS_GETENV (42) | Get environment variable |
-| SYS_SETENV (43) | Set environment variable |
+| SYS_EXEC (9) | Execute program |
+| SYS_EXEC_WITH_ARGS (10) | Execute with argc/argv |
+| SYS_FORK (11) | Fork process |
+| SYS_WAIT (12) | Wait for child |
+| SYS_KILL (13) | Send signal |
+| SYS_SIGNAL (14) | Register signal handler |
+| SYS_PIPE (15) | Create pipe for IPC |
+| SYS_GETENV (not in kernel) | Get env var via libc |
+| SYS_SETENV (not in kernel) | Set env var via libc |
 
 ## Status
 
@@ -114,25 +168,17 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 - ✅ Bootloader (BIOS LBA, 198 sectors)
 - ✅ 64-bit kernel (long mode, paging, GDT/IDT)
 - ✅ VGA console with front page display
-- ✅ Keyboard interrupts (IRQ1) and shell
+- ✅ Timer IRQ (IRQ0) + keyboard interrupts (IRQ1) and shell
+- ✅ **Preemptive multitasking** with priority-based scheduler
 - ✅ Signal framework, pipe IPC, device files
 - ✅ Copy-on-write fork, environment variables
 - ✅ Enhanced shell (18 commands)
 - ✅ 5 test programs
+- ✅ ATA Bus Master DMA, block cache, /dev/random+urandom
+- ✅ BTRFS Phase 1 in-memory write support
 
 **Known Issues:**
 
-- ⚠️ Timer IRQ (IRQ0) disabled – causes double faults (see **Timer IRQ Issue** below)
-- ⚠️ Scheduler not running (no preemptive multitasking yet)
-
-## Timer IRQ Issue
-
-The timer interrupt (IRQ0 from PIT) currently causes a double fault exception when fired by real hardware. The manual `int $0x20` instruction works perfectly, but hardware timer events fail during interrupt processing. This is likely due to:
-
-- Stack alignment or corruption in the IRQ dispatch assembly
-- Interrupt frame format issues specific to hardware delivery timing
-- CPU state synchronization with QEMU
-
-**Workaround:** Timer remains masked; system uses keyboard interrupts instead.
-
-**Fix Required:** Debug the `irq_common` assembly routine in `kernel/idt.asm` to identify stack/memory corruption during hardware IRQ delivery.
+- ⚠️ DMA needs testing
+- ⚠️ Page faults in user mode sometimes panic instead of handling gracefully
+- ⚠️ Btrfs is read-only for root; writes go to `/mem` (memfs overlay)

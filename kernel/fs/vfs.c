@@ -1,15 +1,14 @@
-#include "vfs.h"
+#include <fs/vfs.h>
 #include "btrfs.h"
-#include "devfs.h"
-#include "../serial.h"
-#include "../heap.h"
-#include "../string.h"
-#include "../pipe.h"
-#include "../task.h"
-#include "../signal.h"
+#include <fs/devfs.h>
+#include <drivers/serial.h>
+#include <mm/heap.h>
+#include <string.h>
+#include <task/pipe.h>
+#include <task/task.h>
+#include <task/signal.h>
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
 
 #define VFS_MAX_FILESYSTEMS 4
 
@@ -240,8 +239,8 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
             vfs_open_table[fd].pos += size;
             return (int)size;
         } else {
-            serial_puts("[vfs] write: underlying fs is read-only\n");
-            return -1;
+            /* Route write to BTRFS (Phase 1: in-memory CoW) */
+            return btrfs_write((int)vfs_open_table[fd].btrfs_fd, buffer, size);
         }
     }
 
@@ -350,8 +349,8 @@ int vfs_unlink(const char* path) {
     if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
         return memfs_unlink(path);
     }
-    serial_puts("[vfs] unlink: underlying fs is read-only\n");
-    return -1;
+    /* Route to BTRFS (Phase 1: in-memory) */
+    return btrfs_unlink(path);
 }
 
 int vfs_readdir(const char* path) {
@@ -389,6 +388,115 @@ int vfs_create_mem(const char* path, int is_dir, uint32_t mode) {
     return memfs_create(path, is_dir, mode);
 }
 
+/* ============ musl port helpers ============ */
+
+int64_t vfs_lseek(int fd, int64_t offset, int whence) {
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
+    if (whence != 0 && whence != 1 && whence != 2) return -1;
+
+    /* Device files: only allow SEEK_SET 0 */
+    if (vfs_open_table[fd].is_memfs == 2) {
+        if (offset == 0 && (whence == 0 || whence == 1)) return 0;
+        return -1; /* ESPIPE-like */
+    }
+
+    if (vfs_open_table[fd].is_memfs) {
+        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+        int64_t newpos;
+        if (whence == 0) newpos = offset;
+        else if (whence == 1) newpos = (int64_t)vfs_open_table[fd].pos + offset;
+        else newpos = (int64_t)f->size + offset;
+        if (newpos < 0) return -1;
+        vfs_open_table[fd].pos = (uint32_t)newpos;
+        return newpos;
+    }
+
+    /* Btrfs-backed fd: mirror position via btrfs_seek + local pos */
+    {
+        int64_t newpos;
+        if (whence == 0) newpos = offset;
+        else if (whence == 1) newpos = (int64_t)vfs_open_table[fd].pos + offset;
+        else {
+            /* SEEK_END needs file size: use btrfs fd position query fallback.
+             * We do not have btrfs fstat-by-fd, so only support SET/CUR. */
+            return -1;
+        }
+        if (newpos < 0) return -1;
+        if (btrfs_seek((int)vfs_open_table[fd].btrfs_fd, (uint64_t)newpos) != 0) return -1;
+        vfs_open_table[fd].pos = (uint32_t)newpos;
+        return newpos;
+    }
+}
+
+int vfs_fstat(int fd, vfs_stat_t* stat) {
+    if (!stat) return -1;
+    /* Standard fds: report as character devices */
+    if (fd == 0 || fd == 1 || fd == 2) {
+        memset(stat, 0, sizeof(*stat));
+        stat->mode = VFS_TYPE_CHAR | 0600;
+        stat->nlink = 1;
+        return 0;
+    }
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
+    if (vfs_open_table[fd].is_memfs == 2) {
+        memset(stat, 0, sizeof(*stat));
+        stat->mode = VFS_TYPE_CHAR | 0666;
+        stat->nlink = 1;
+        return 0;
+    }
+    if (vfs_open_table[fd].is_memfs) {
+        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+        memset(stat, 0, sizeof(*stat));
+        stat->mode = f->mode;
+        stat->size = f->size;
+        stat->nlink = 1;
+        stat->uid = f->uid;
+        stat->gid = f->gid;
+        return 0;
+    }
+    /* Btrfs fd: no path available; report generic regular file.
+     * Full fstat-by-fd requires btrfs fd->inode mapping (future work). */
+    memset(stat, 0, sizeof(*stat));
+    stat->mode = VFS_TYPE_FILE | 0444;
+    stat->nlink = 1;
+    return 0;
+}
+
+int vfs_dup(int oldfd) {
+    if (oldfd < 0 || oldfd >= VFS_MAX_OPEN || !vfs_open_table[oldfd].in_use) return -1;
+    for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+        if (!vfs_open_table[fd].in_use) {
+            vfs_open_table[fd] = vfs_open_table[oldfd];
+            vfs_open_table[fd].in_use = 1;
+            return fd;
+        }
+    }
+    return -1;
+}
+
+int vfs_dup2(int oldfd, int newfd) {
+    if (oldfd < 0 || oldfd >= VFS_MAX_OPEN || !vfs_open_table[oldfd].in_use) return -1;
+    if (newfd < 0 || newfd >= VFS_MAX_OPEN) return -1;
+    if (oldfd == newfd) return newfd;
+    if (vfs_open_table[newfd].in_use) vfs_close(newfd);
+    vfs_open_table[newfd] = vfs_open_table[oldfd];
+    vfs_open_table[newfd].in_use = 1;
+    return newfd;
+}
+
+int vfs_rmdir(const char* path) {
+    if (!path) return -1;
+    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+        return memfs_unlink(path); /* memfs uses same unlink for dirs */
+    }
+    /* Route to BTRFS (Phase 1: in-memory) */
+    return btrfs_rmdir(path);
+}
+
 int vfs_mkdir(const char* path, uint32_t mode) {
-    return memfs_create(path, 1, mode ? mode : (VFS_TYPE_DIR | 0755));
+    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+        return memfs_create(path, 1, mode ? mode : (VFS_TYPE_DIR | 0755));
+    }
+    /* Route to BTRFS (Phase 1: in-memory) */
+    return btrfs_mkdir(path, mode ? mode : (VFS_TYPE_DIR | 0755));
 }

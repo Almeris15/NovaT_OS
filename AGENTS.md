@@ -62,7 +62,7 @@ gdb build/kernel.elf
 target remote :1234
 ```
 
-**Known issue**: Timer IRQ (IRQ0/PIT) causes double faults and is currently masked. The system boots via keyboard interrupts only. Do not expect timer-based preemption to work.
+**Known issues**: Page faults in user mode sometimes panic instead of handling gracefully; DMA needs testing; Windows build script skips kernel compilation. Timer IRQ (IRQ0/PIT) now works and drives preemptive multitasking.
 
 ## Key Architecture Points
 
@@ -84,15 +84,19 @@ target remote :1234
 
 ## Known Limitations
 
-- Timer IRQ disabled (double fault on IRQ0)
-- Preemptive multitasking/scheduler not yet running (per README)
-- Btrfs is read-only; writes go to `/mem` (memfs overlay)
+- Btrfs is read-only for root; writes go to `/mem` (memfs overlay) via Phase 1 in-memory CoW
 - No dynamic linking for user programs (static only)
+- DMA implemented but needs testing
+- Page faults in user mode sometimes panic instead of handling gracefully
 
 ## Documentation
 
 - `README.md` – Quick start and project overview
 - `docs/QUICK_START.md` – Build, run, shell commands, test sequence
 - `docs/PROJECT_STATUS.md` – Full status, roadmap, architecture
+- `docs/ARCHITECTURE.md` – System architecture diagrams
 - `docs/USER_MODE_GUIDE.md` – User mode and demand paging details
 - `docs/BTRFS_IMPLEMENTATION.md` – Btrfs architecture
+- `docs/BTRFS_ONDISK_FORMAT.md` – Btrfs on-disk format
+- `docs/DRIVER_DEVELOPMENT.md` – Driver development guide
+- `docs/IMPROVEMENT_PLAN.md` – Improvement roadmap

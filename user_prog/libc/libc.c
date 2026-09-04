@@ -64,6 +64,10 @@ int exec(const char* path) {
     return (int)_syscall1(SYS_EXEC, (uint64_t)path);
 }
 
+int exec_with_args(const char* path, int argc, const char** argv) {
+    return (int)_syscall3(SYS_EXEC_WITH_ARGS, (uint64_t)path, (uint64_t)argc, (uint64_t)argv);
+}
+
 int fork(void) {
     return (int)_syscall0(SYS_FORK);
 }
@@ -82,6 +86,86 @@ int signal(int signum, void* handler) {
 
 int pipe(int fds[2]) {
     return (int)_syscall1(SYS_PIPE, (uint64_t)fds);
+}
+
+void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset) {
+    return (void*)_syscall6(SYS_MMAP, (uint64_t)addr, (uint64_t)len, (uint64_t)prot, (uint64_t)flags, (uint64_t)fd, (uint64_t)offset);
+}
+
+int munmap(void* addr, size_t len) {
+    return (int)_syscall2(SYS_MUNMAP, (uint64_t)addr, (uint64_t)len);
+}
+
+/* ============ Dynamic Linking ============ */
+
+void* dlopen(const char* filename, int flags) {
+    return (void*)_syscall2(SYS_DLOPEN, (uint64_t)filename, (uint64_t)flags);
+}
+
+void* dlsym(void* handle, const char* symbol) {
+    return (void*)_syscall2(SYS_DLSYM, (uint64_t)handle, (uint64_t)symbol);
+}
+
+int dlclose(void* handle) {
+    return (int)_syscall1(SYS_DLCLOSE, (uint64_t)handle);
+}
+
+/* Memory protection */
+int mprotect(void* addr, size_t len, int prot) {
+    return (int)_syscall3(SYS_MPROTECT, (uint64_t)addr, (uint64_t)len, (uint64_t)prot);
+}
+
+/* ============ Job Control ============ */
+
+pid_t setsid(void) {
+    return (pid_t)_syscall0(SYS_SETSID);
+}
+
+int setpgid(pid_t pid, pid_t pgid) {
+    return (int)_syscall2(SYS_SETPGID, (uint64_t)pid, (uint64_t)pgid);
+}
+
+pid_t getpgid(pid_t pid) {
+    return (pid_t)_syscall1(SYS_GETPGID, (uint64_t)pid);
+}
+
+pid_t tcgetpgrp(int fd) {
+    return (pid_t)_syscall1(SYS_TCGETPGRP, (uint64_t)fd);
+}
+
+int tcsetpgrp(int fd, pid_t pgid) {
+    return (int)_syscall2(SYS_TCSETPGRP, (uint64_t)fd, (uint64_t)pgid);
+}
+
+/* ============ Capability IPC ============ */
+
+int cap_create(uint32_t obj_type, uint32_t rights) {
+    return (int)_syscall2(SYS_CAP_CREATE, (uint64_t)obj_type, (uint64_t)rights);
+}
+
+int cap_grant(int cap_handle, uint32_t rights, int target_pid, int target_slot) {
+    return (int)_syscall4(SYS_CAP_GRANT, (uint64_t)cap_handle, (uint64_t)rights, 
+                          (uint64_t)target_pid, (uint64_t)target_slot);
+}
+
+int cap_revoke(int cap_handle) {
+    return (int)_syscall1(SYS_CAP_REVOKE, (uint64_t)cap_handle);
+}
+
+int ipc_send(int cap_handle, ipc_message_t* msg) {
+    return (int)_syscall2(SYS_IPC_SEND, (uint64_t)cap_handle, (uint64_t)msg);
+}
+
+int ipc_recv(int cap_handle, ipc_message_t* msg) {
+    return (int)_syscall2(SYS_IPC_RECV, (uint64_t)cap_handle, (uint64_t)msg);
+}
+
+int ipc_call(int cap_handle, ipc_message_t* request, ipc_message_t* reply) {
+    return (int)_syscall3(SYS_IPC_CALL, (uint64_t)cap_handle, (uint64_t)request, (uint64_t)reply);
+}
+
+int ipc_notify(int cap_handle, uint32_t badge) {
+    return (int)_syscall2(SYS_IPC_NOTIFY, (uint64_t)cap_handle, (uint64_t)badge);
 }
 
 /* ============ Environment Variables ============ */
@@ -212,6 +296,14 @@ char* strncat(char* dest, const char* src, size_t n) {
     return dest;
 }
 
+char* strchr(const char* s, int c) {
+    while (*s) {
+        if (*s == (char)c) return (char*)s;
+        s++;
+    }
+    return NULL;
+}
+
 char* strdup(const char* s) {
     size_t len = strlen(s) + 1;
     char* dup = (char*)malloc(len);
@@ -228,6 +320,31 @@ size_t strlcpy(char* dest, const char* src, size_t size) {
     for (size_t i = 0; i < copy_len; i++) dest[i] = src[i];
     dest[copy_len] = '\0';
     return src_len;
+}
+
+int atoi(const char* s) {
+    int n = 0, neg = 0;
+    while (*s == ' ') s++;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s - '0'); s++; }
+    return neg ? -n : n;
+}
+
+void ltoa(long n, char* s, size_t size) {
+    if (n == 0) {
+        strlcpy(s, "0", size);
+        return;
+    }
+    int neg = (n < 0);
+    if (neg) n = -n;
+    char buf[32], *p = buf + sizeof(buf);
+    *--p = '\0';
+    while (n > 0) {
+        *--p = '0' + (n % 10);
+        n /= 10;
+    }
+    if (neg) *--p = '-';
+    strlcpy(s, p, size);
 }
 
 void* memcpy(void* dest, const void* src, size_t n) {
@@ -534,7 +651,7 @@ int snprintf(char* buf, size_t size, const char* fmt, ...) {
 int sprintf(char* buf, const char* fmt, ...) {
     __builtin_va_list args;
     __builtin_va_start(args, fmt);
-    int ret = __vsnprintf(buf, 65536, fmt, args);  /* Large buffer */
+    int ret = __vsnprintf(buf, 4096, fmt, args);
     __builtin_va_end(args);
     return ret;
 }

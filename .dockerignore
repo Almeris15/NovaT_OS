@@ -1,0 +1,16 @@
+# .dockerignore - Files to exclude from Docker build context
+.git
+.gitignore
+.vscode
+build/
+*.img
+*.elf
+*.bin
+*.o
+*.map
+*.log
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

@@ -1,0 +1,22 @@
+[workspace]
+members = ["kernel"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+bootloader = { package = "bootloader_x86_64", version = "0.10.0", features = ["legacy-memory"] }
+x86_64 = "0.20.0"
+
+[profile.dev]
+opt-level = 0
+debug = true
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+debug = true
+panic = "abort"
+lto = true
