@@ -1,13 +1,13 @@
 # Makefile for user programs
-CROSS_COMPILE := /home/user/gcc-15.2.0-nolibc/x86_64-linux
-CC := $(CROSS_COMPILE)/bin/x86_64-linux-gcc
-LD := $(CROSS_COMPILE)/bin/x86_64-linux-ld
-OBJCOPY := $(CROSS_COMPILE)/bin/x86_64-linux-objcopy
-AS := /usr/bin/nasm
+CROSS_COMPILE ?=
+CC = $(CROSS_COMPILE)gcc
+LD = $(CROSS_COMPILE)ld
+OBJCOPY = $(CROSS_COMPILE)objcopy
+AS = nasm
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 # Use linker directly; LDFLAGS are ld-compatible
 LDFLAGS = -nostdlib -Ttext=0x400000
-BUILD_DIR := build
+BUILD_DIR ?= build
 PROGRAMS = hello fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor
 
 .PHONY: mkdirs
@@ -100,4 +100,3 @@ clean:
 	rm -rf $(BUILD_DIR)
 	rm -f *.bin
 	@echo "Cleaned user_programs build artifacts"
-

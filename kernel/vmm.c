@@ -55,6 +55,7 @@ void vmm_init(void) {
 
 /* Helper: check that a physical frame value is within expected bounds. */
 static int phys_in_range(uint64_t phys) {
+    if (phys >= 0x00070000ULL && phys < 0x00076000ULL) return 1;
     if (phys < PHYS_MEMORY_START) return 0;
     if (phys >= PHYS_MEMORY_END) return 0;
     return 1;

@@ -2,6 +2,7 @@
 #define PAGING_H
 
 #include <stdint.h>
+#include "boot_contract.h"
 
 #ifndef KERNEL_BASE
 #define KERNEL_BASE 0xFFFF800000000000ULL
@@ -11,10 +12,10 @@
  * runtime checks in the VMM can validate page-table physical frames.
  */
 #ifndef PHYS_MEMORY_START
-#define PHYS_MEMORY_START 0x00070000ULL
+#define PHYS_MEMORY_START 0x00100000ULL
 #endif
 #ifndef PHYS_MEMORY_END
-#define PHYS_MEMORY_END   0x00800000ULL
+#define PHYS_MEMORY_END   0x100000000ULL
 #endif
 
 /* Page Table Entry Flags */
@@ -34,7 +35,7 @@ uint64_t paging_alloc_frame(void);
 void paging_free_frame(uint64_t addr);
 void paging_map_page(uint64_t* page_table, uint64_t vaddr, uint64_t paddr, uint64_t flags);
 uint64_t* paging_create_page_table(void);
-void paging_init_allocator(void);
+int paging_init_allocator(const boot_params_t* boot_params);
 uint32_t paging_free_frames(void);
 
 /* CoW support */

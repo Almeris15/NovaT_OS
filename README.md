@@ -1,12 +1,14 @@
 # NovaT_OS
 
-NovaT_OS is an experimental x86-64 operating system project. The currently verified boot path is the custom BIOS loader in headless QEMU, reaching the interactive kernel shell. UEFI boot and physical hardware have not been verified.
+NovaT_OS is an experimental x86-64 operating system project. The custom BIOS and UEFI loaders reach the interactive kernel shell in separate headless QEMU profiles. Physical hardware has not been verified.
 
 ## What works today
 
 - The root build produces a raw BIOS disk image.
 - The image boots through the project loader in the documented local QEMU profile and reaches the shell.
 - The normal boot path leaves timer IRQ0 masked because timer delivery has caused a double fault.
+- The BIOS loader passes a versioned E820 boot contract; the VM path has been tested with 32, 64, and 128 MiB RAM.
+- The UEFI removable-media image uses OVMF and supplies the same normalized boot contract after exiting boot services.
 
 Scheduler, user-mode, syscall, storage, VFS, and filesystem code is present in the source tree, but parts of it are not initialized by normal boot and have not been validated end-to-end. Treat these as development work, not working OS features.
 
@@ -19,7 +21,7 @@ make clean && make
 make run
 ```
 
-The build currently expects NASM, GNU Make, and the cross-compiler path configured in the `Makefile`. The run target prefers `../qemu/build/qemu-system-x86_64` when present, otherwise it uses the configured system QEMU path. To see serial output, use `make run-serial`.
+Run the bounded BIOS/QEMU smoke test with `make smoke-test`; build and test the separate FAT removable-media image with `make uefi-image` and `make uefi-smoke-test`. The UEFI test defaults to `/usr/share/qemu/OVMF.fd` and accepts `OVMF=/path/to/OVMF.fd`. The Makefiles use host GNU tools by default; set `CROSS_COMPILE` or override `CC`, `LD`, and `OBJCOPY` for a cross-toolchain. `BUILD_DIR`, `OS_IMG`, `UEFI_IMG`, `IMAGE_SIZE_SECTORS`, and `QEMU` are configurable. The run target prefers `../qemu/build/qemu-system-x86_64` when present, otherwise it resolves `qemu-system-x86_64` from `PATH`. To see serial output, use `make run-serial`.
 
 User-program sources have a separate build in [`user_prog/`](user_prog/). Building them does not add them to the OS image; end-to-end execution from the shell is not currently verified.
 
@@ -28,6 +30,7 @@ User-program sources have a separate build in [`user_prog/`](user_prog/). Buildi
 - [Project status](docs/PROJECT_STATUS.md): verified behavior and limitations
 - [Roadmap](docs/ROADMAP.md): milestones toward VM and bare-metal boot
 - [Quick start](docs/QUICK_START.md): current build and QEMU smoke-test workflow
+- [BIOS/UEFI boot contract](docs/BOOT_CONTRACT.md): kernel entry, boot parameters, and memory map
 - [Deployment limitations](docs/DEPLOYMENT.md): supported and unsupported boot media
 - [Implementation notes](docs/IMPLEMENTATION.md): source-tree map and integration status
 - [User-mode notes](docs/USER_MODE_GUIDE.md): experimental code and validation gaps
@@ -37,7 +40,7 @@ User-program sources have a separate build in [`user_prog/`](user_prog/). Buildi
 
 ## Current limitations
 
-- The working bootloader is BIOS-based; there is no UEFI loader.
+- BIOS and OVMF UEFI boot are VM-tested only; no physical-machine firmware or device compatibility is claimed.
 - No physical reference machine has been tested. Generic bare-metal compatibility is not claimed.
 - Timer-based preemption is disabled.
 - Normal boot does not initialize the block/ATA and VFS stack or mount Btrfs.

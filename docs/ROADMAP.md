@@ -8,7 +8,7 @@ Boot NovaT_OS repeatably in supported virtual machines and on at least one expli
 
 ## Current starting point
 
-The currently exercised path is the project’s custom BIOS loader in headless QEMU. The loader uses BIOS services, loads a fixed-format raw image, enters long mode, and transfers control to the kernel. There is no UEFI loader or UEFI boot test. QEMU success does not establish compatibility with physical firmware or devices.
+The exercised VM paths are the project’s custom BIOS loader and a separate UEFI loader under headless QEMU. The BIOS loader uses BIOS services and a fixed-format raw image; the UEFI loader reads a FAT16 removable-media image through firmware protocols. Both transfer control to the same kernel. QEMU success does not establish compatibility with physical firmware or devices.
 
 The kernel has scheduler, user-mode, storage, VFS, and filesystem code, but important initialization paths are not currently connected to normal boot. IRQ0 remains masked after a double-fault failure. The project is therefore at an early bring-up stage, not a feature-complete OS.
 
@@ -25,6 +25,9 @@ The kernel has scheduler, user-mode, storage, VFS, and filesystem code, but impo
 
 ### 0. Define and preserve the baseline
 
+- **Progress (VM baseline):** `make smoke-test` clean-builds the image and validates a bounded headless SeaBIOS/`pc`/TCG/`qemu64`/128 MiB/IDE profile. The test records the QEMU version and command, requires a shell-ready serial marker, detects panic/fatal-exception output, and cleans up its QEMU process. Toolchain, assembler, QEMU, image-size, and build/output path variables are configurable. The physical reference machine and recovery procedure remain unselected and unverified.
+- **Progress (BIOS boot contract):** Version-2 boot parameters carry the BIOS E820 map, kernel image/load bounds, entry point, sector count, drive, and source. The loader checks E820 coverage, EDD capacity/sector size, every read, and a kernel signature; the kernel validates the contract and allocates only enabled usable frames below its 4 GiB direct-map limit. `make bootloader-test` covers short reads, undersized disks, and a damaged signature. The clean-built image reaches the shell at 32, 64, and 128 MiB; 16 MiB does not complete scheduler bootstrap and is not a supported test profile. BIOS malformed-map injection remains untested.
+- **Progress (UEFI VM profile):** A separate FAT16 removable-media image places `BOOTX64.EFI` and `kernel.bin` at documented paths. The loader normalizes UEFI descriptors, retries `ExitBootServices` with a fresh map key, and hands the same kernel version-2 contract to the kernel. `make uefi-smoke-test` reaches the shell in OVMF/TCG with 64 and 128 MiB and USB storage; `UEFI_TEST_STALE_KEY=1` tests the retry path. Secure Boot, descriptor-map mutation, and physical UEFI hardware remain untested.
 - Record the exact working QEMU binary/version, machine type, firmware, CPU mode, memory, disk interface, and command line.
 - Add a bounded headless smoke test that builds a clean image, runs QEMU, waits for a shell-ready serial marker, detects panic/early exit, and always stops the emulator.
 - Keep separate expected profiles for legacy BIOS and UEFI rather than silently mixing their results.
@@ -45,6 +48,7 @@ The kernel has scheduler, user-mode, storage, VFS, and filesystem code, but impo
 
 ### 2. Add and validate a UEFI boot path
 
+- **Progress (QEMU OVMF):** The separate UEFI image and smoke target are implemented. The same kernel reaches the shell under both the SeaBIOS and OVMF profiles. Loader diagnostics are emitted through UEFI console output; `UEFI_TEST_STALE_KEY=1` fault-injects the first stale key so the retry is exercised.
 - Add a UEFI-capable loader that reads the kernel from a documented disk/image format and supplies the same boot contract as the BIOS path.
 - Use firmware memory-map services correctly and exit boot services before kernel ownership of hardware.
 - Initially target QEMU OVMF with Secure Boot disabled; do not claim Secure Boot support.

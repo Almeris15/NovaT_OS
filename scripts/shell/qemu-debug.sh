@@ -2,7 +2,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-img_path="$repo_root/build/os.img"
+build_dir="${BUILD_DIR:-build}"
+if [[ "$build_dir" != /* ]]; then build_dir="$repo_root/$build_dir"; fi
+img_path="${OS_IMG:-$build_dir/os.img}"
+if [[ "$img_path" != /* ]]; then img_path="$repo_root/$img_path"; fi
 
 if [[ ! -f "$img_path" ]]; then
   echo "[qemu-debug] Image not found: $img_path"
@@ -27,8 +30,8 @@ if [[ ! -x "$qemu_cmd" ]] && ! command -v "$qemu_cmd" >/dev/null 2>&1; then
   exit 1
 fi
 
-serial_log="$repo_root/build/log/serial.log"
-mkdir -p "$repo_root/build/log"
+serial_log="$build_dir/log/serial.log"
+mkdir -p "$build_dir/log"
 : > "$serial_log"
 
 echo "[qemu-debug] Launching QEMU paused, waiting for GDB on tcp:1234"

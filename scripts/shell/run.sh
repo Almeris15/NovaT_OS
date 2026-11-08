@@ -2,11 +2,14 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-img_path="$repo_root/build/os.img"
-log_dir="$repo_root/build/log"
+build_dir="${BUILD_DIR:-build}"
+if [[ "$build_dir" != /* ]]; then build_dir="$repo_root/$build_dir"; fi
+img_path="${OS_IMG:-$build_dir/os.img}"
+if [[ "$img_path" != /* ]]; then img_path="$repo_root/$img_path"; fi
+log_dir="$build_dir/log"
 qemu_log="$log_dir/qemu.log"
 serial_log="$log_dir/serial.log"
-pid_file="$repo_root/build/qemu.pid"
+pid_file="$build_dir/qemu.pid"
 
 mkdir -p "$log_dir"
 

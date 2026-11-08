@@ -2,7 +2,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-build_dir="$repo_root/build"
+build_dir="${BUILD_DIR:-build}"
+if [[ "$build_dir" != /* ]]; then build_dir="$repo_root/$build_dir"; fi
+img_path="${OS_IMG:-$build_dir/os.img}"
+if [[ "$img_path" != /* ]]; then img_path="$repo_root/$img_path"; fi
 
 QEMU_BIN="${QEMU:-}"
 if [[ -z "$QEMU_BIN" && -x "$repo_root/../qemu/build/qemu-system-x86_64" ]]; then
@@ -14,7 +17,7 @@ if [[ -z "$QEMU_BIN" || ! -x "$QEMU_BIN" ]]; then
   echo "[RUN-SERIAL] QEMU executable not found: ${QEMU:-qemu-system-x86_64}" >&2
   exit 1
 fi
-QEMU_FLAGS_ARG="${QEMU_FLAGS:--cpu qemu64 -drive if=ide,media=disk,format=raw,file=$build_dir/os.img -boot c -m 128M}"
+QEMU_FLAGS_ARG="${QEMU_FLAGS:--cpu qemu64 -drive if=ide,media=disk,format=raw,file=$img_path -boot c -m 128M}"
 
 mkdir -p "$build_dir/log"
 

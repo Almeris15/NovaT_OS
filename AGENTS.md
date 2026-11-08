@@ -2,20 +2,26 @@
 
 ## Project Overview
 
-Experimental 64-bit x86 OS. The verified boot path is the BIOS loader in QEMU; user-mode and Btrfs code are not verified end-to-end. Two separate build systems: root `Makefile` builds the kernel image, and `user_prog/Makefile` builds user-program binaries without packaging them into the image.
+Experimental 64-bit x86 OS. BIOS and UEFI loaders reach the shell in separate QEMU profiles; physical hardware, user-mode, and Btrfs are not verified end-to-end. Two separate build systems: root `Makefile` builds the kernel images, and `user_prog/Makefile` builds user-program binaries without packaging them into an image.
 
 ## Toolchain
 
-- **Cross-compiler**: `/home/user/gcc-15.2.0-nolibc/x86_64-linux` (hardcoded path in both Makefiles)
-- **Assembler**: `/usr/bin/nasm`
-- **Emulator**: `/usr/bin/qemu-system-x86_64`
-- If the cross-compiler is missing, `make` will silently skip kernel compilation (build.sh) or fail at link time (Makefile).
+- **Compiler/binutils**: host `gcc`, `ld`, and `objcopy` by default; override with `CROSS_COMPILE` or individual variables.
+- **Assembler**: `nasm` from `PATH` by default.
+- **Emulator**: local `../qemu/build/qemu-system-x86_64` when present, otherwise `qemu-system-x86_64` from `PATH`.
 
 ## Build Commands
 
 ```bash
 # Full kernel build (from repo root)
 make clean && make
+
+# Clean build and bounded BIOS/QEMU shell smoke test
+make smoke-test
+
+# Build and smoke-test the UEFI/OVMF removable-media image
+make uefi-image
+make uefi-smoke-test
 
 # User programs (separate Makefile; not packaged into the OS image)
 make -C user_prog
@@ -43,8 +49,11 @@ make run-serial   # Launch with serial output + debug log
 make debug        # Launch paused for GDB (port 1234)
 ```
 
-- `make run` delegates to `scripts/shell/run.sh` (checks `build/os.img` exists and selects display mode based on the QEMU build)
+- `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
+- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` marker within 60 seconds
+- `make bootloader-test` checks stage-1 short reads, undersized disks, and invalid kernel signatures
+- `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 

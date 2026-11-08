@@ -1,8 +1,13 @@
 BITS 64
 GLOBAL _start
 EXTERN kmain_init
+EXTERN __bss_start
+EXTERN __bss_end
 
 SECTION .text
+    dd 0x41564F4E
+    dd 1
+
 _start:
     ; Quiet boot: minimal serial marker to confirm kernel entry
     mov dx, 0x3F8
@@ -12,6 +17,7 @@ _start:
     out dx, al
     mov al, 10
     out dx, al
+    mov r15, rdi
     ; Disable interrupts during early setup
     cli
     
@@ -19,17 +25,16 @@ _start:
     lea rsp, [rel kernel_stack_top]
     sub rsp, 8
 
-    ; Load proper data segments (assumes GDT: 0x08=code, 0x10=data)
-    mov ax, 0x10
-    mov ds, ax
-    mov es, ax
-    mov ss, ax
-    xor ax, ax
-    mov fs, ax
-    mov gs, ax
-    
     ; Install our own GDT + TSS (for IST on #DF) first
     call setup_gdt_tss
+
+    ; Clear zero-initialized globals before entering C.
+    cld
+    lea rdi, [rel __bss_start]
+    lea rcx, [rel __bss_end]
+    sub rcx, rdi
+    xor eax, eax
+    rep stosb
 
     ; Don't setup IDT here - let C code do it with interrupts disabled
     ; call setup_idt
@@ -44,6 +49,7 @@ _start:
     mov cr4, rax
     
     ; Now safe to call C functions
+    mov rdi, r15
     call kmain_init
     
     ; If kmain_init returns, halt forever

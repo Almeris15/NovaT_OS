@@ -1,10 +1,11 @@
 # Implementation Notes
 
-This page describes the state of the source tree, not a claim that every subsystem runs in the booted OS. The verified end-to-end behavior is limited to building the BIOS image and reaching the interactive shell in the documented QEMU profile.
+This page describes the state of the source tree, not a claim that every subsystem runs in the booted OS. The verified end-to-end behavior is limited to building the separate BIOS/UEFI images and reaching the interactive shell in the documented QEMU profiles.
 
 ## Source areas
 
-- `bootloader/boot.asm`: custom BIOS boot code; no UEFI loader is present.
+- `bootloader/boot.asm`: custom BIOS boot code.
+- `bootloader/uefi_loader.c`: UEFI application that loads the kernel, normalizes the memory map, and exits boot services.
 - `kernel/kernel.c`: normal kernel entry and initialization sequence.
 - `kernel/shell.c`: interactive shell.
 - `kernel/idt.*`, `kernel/pic.*`, `kernel/timer.*`: exception and interrupt code. Timer IRQ0 is left masked because of a known double-fault problem.
@@ -14,7 +15,7 @@ This page describes the state of the source tree, not a claim that every subsyst
 
 ## Boot-integrated behavior
 
-The normal boot path establishes enough CPU state to run the kernel and shell under the tested QEMU BIOS profile. A subsystem being compiled into the full kernel is not evidence that it is initialized or usable. In particular, the normal boot path does not currently initialize the block/ATA driver, VFS, or syscall interface, and does not mount Btrfs.
+Both tested firmware paths establish enough CPU state to run the kernel and shell in QEMU. A subsystem being compiled into the full kernel is not evidence that it is initialized or usable. In particular, the normal boot path does not currently initialize the block/ATA driver, VFS, or syscall interface, and does not mount Btrfs.
 
 The shell smoke test does not establish that `exec`, signals, pipes, device files, demand paging, or filesystem operations work. IRQ0 remains masked, so timer-driven preemption and timer-backed sleep are not available.
 
@@ -39,6 +40,6 @@ make clean && make
 make run
 ```
 
-The root Makefile currently uses a developer-specific compiler path. `make run` invokes the configured QEMU executable with the raw image as an IDE disk. The supported smoke-test result is reaching the interactive shell; it does not imply subsystem test coverage.
+The root Makefile uses host GNU tools by default, configurable through Make variables. `make run` invokes the configured QEMU executable with the BIOS raw image as an IDE disk; `make uefi-smoke-test` tests the separate FAT image under OVMF. The supported smoke-test result is reaching the interactive shell; it does not imply subsystem test coverage.
 
 For all current limitations and next acceptance criteria, see [Project Status](PROJECT_STATUS.md) and [Roadmap](ROADMAP.md).

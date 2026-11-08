@@ -1,6 +1,14 @@
 BITS 16
 ORG 0x7C00
 
+BOOT_PARAMS_ADDR equ 0x4F00
+BOOT_PARAMS_MAGIC equ 0x41564F4E
+BOOT_PARAMS_VERSION equ 2
+BOOT_PARAMS_SIZE equ 72
+E820_MAP_ADDR equ 0x5000
+E820_ENTRY_SIZE equ 24
+E820_MAX_ENTRIES equ 64
+
 start:
     ; Setup segments
     xor ax, ax
@@ -50,11 +58,23 @@ print_string:
 disk_error:
     mov si, msg_disk_error
     call print_string
+    mov si, msg_disk_error
+    call serial_print
     jmp hang
 
 hang:
     hlt
     jmp hang
+
+serial_print:
+    lodsb
+    test al, al
+    jz .done
+    mov dx, 0x3F8
+    out dx, al
+    jmp serial_print
+.done:
+    ret
 
 msg_loading:         db "Loading...", 13, 10, 0
 msg_stage2_loaded:   db "S2 OK", 13, 10, 0
@@ -96,6 +116,13 @@ stage2_start:
     mov al, 0x03
     out dx, al           ; 8 bits, no parity, 1 stop bit
     
+    call collect_e820
+    jc stage2_e820_error
+    call validate_kernel_memory
+    jc stage2_memory_error
+    call validate_disk_capacity
+    jc stage2_disk_capacity_error
+
     ; Enable A20 line
     call stage2_enable_a20
     
@@ -157,6 +184,12 @@ stage2_start:
     jmp stage2_hang
 
 .read_ok:
+    mov ax, 0x2000
+    mov es, ax
+    cmp dword [es:0], 0x41564F4E
+    jne .kernel_invalid
+    cmp dword [es:4], 1
+    jne .kernel_invalid
     mov si, msg_disk_success
     call stage2_print
     push cx
@@ -171,8 +204,16 @@ stage2_start:
     mov si, msg_kernel_loaded
     call serial_write
     pop cx
+    jmp .kernel_verified
 
-.kernel_verify_ok:
+.kernel_invalid:
+    mov si, msg_kernel_signature_error
+    call stage2_print
+    mov si, msg_kernel_signature_error
+    call serial_write
+    jmp stage2_hang
+
+.kernel_verified:
     ; Keep flat segments
     xor ax, ax
     mov ds, ax
@@ -286,7 +327,140 @@ print_hex_nibble:
 stage2_disk_error:
     mov si, msg_stage2_disk_error
     call stage2_print
+    mov si, msg_stage2_disk_error
+    call serial_write
     jmp stage2_hang
+
+stage2_e820_error:
+    mov si, msg_e820_error
+    call stage2_print
+    mov si, msg_e820_error
+    call serial_write
+    jmp stage2_hang
+
+stage2_memory_error:
+    mov si, msg_memory_error
+    call stage2_print
+    mov si, msg_memory_error
+    call serial_write
+    jmp stage2_hang
+
+stage2_disk_capacity_error:
+    mov si, msg_disk_capacity_error
+    call stage2_print
+    mov si, msg_disk_capacity_error
+    call serial_write
+    jmp stage2_hang
+
+collect_e820:
+    mov dword [BOOT_PARAMS_ADDR], BOOT_PARAMS_MAGIC
+    mov word [BOOT_PARAMS_ADDR + 4], BOOT_PARAMS_VERSION
+    mov word [BOOT_PARAMS_ADDR + 6], BOOT_PARAMS_SIZE
+    mov dword [BOOT_PARAMS_ADDR + 8], E820_MAP_ADDR
+    mov dword [BOOT_PARAMS_ADDR + 12], 0
+    mov dword [BOOT_PARAMS_ADDR + 16], 0
+    mov dword [BOOT_PARAMS_ADDR + 20], E820_ENTRY_SIZE
+    mov dword [BOOT_PARAMS_ADDR + 24], 0x00100000
+    mov dword [BOOT_PARAMS_ADDR + 28], 0
+    mov dword [BOOT_PARAMS_ADDR + 32], KERNEL_BYTES
+    mov dword [BOOT_PARAMS_ADDR + 36], 0
+    mov dword [BOOT_PARAMS_ADDR + 40], KERNEL_SECTORS
+    movzx eax, byte [stage2_boot_drive]
+    mov dword [BOOT_PARAMS_ADDR + 44], eax
+    mov dword [BOOT_PARAMS_ADDR + 48], KERNEL_MEMORY_END
+    mov dword [BOOT_PARAMS_ADDR + 52], 0
+    mov dword [BOOT_PARAMS_ADDR + 56], KERNEL_ENTRY
+    mov dword [BOOT_PARAMS_ADDR + 60], 0
+    mov dword [BOOT_PARAMS_ADDR + 64], 0
+    mov dword [BOOT_PARAMS_ADDR + 68], 0
+
+    mov di, E820_MAP_ADDR
+    xor ebx, ebx
+.next_entry:
+    cmp dword [BOOT_PARAMS_ADDR + 16], E820_MAX_ENTRIES
+    jae .failed
+    mov dword [es:di + 20], 1
+    push ds
+    push es
+    push di
+    xor ax, ax
+    mov es, ax
+    mov eax, 0xE820
+    mov edx, 0x534D4150
+    mov ecx, E820_ENTRY_SIZE
+    int 0x15
+    pop di
+    pop es
+    pop ds
+    jc .failed
+    cmp eax, 0x534D4150
+    jne .failed
+    cmp cx, 20
+    jb .failed
+    inc dword [BOOT_PARAMS_ADDR + 16]
+    add di, E820_ENTRY_SIZE
+    test ebx, ebx
+    jnz .next_entry
+    cmp dword [BOOT_PARAMS_ADDR + 16], 0
+    je .failed
+    clc
+    ret
+.failed:
+    stc
+    ret
+
+validate_kernel_memory:
+    mov si, E820_MAP_ADDR
+    mov cx, [BOOT_PARAMS_ADDR + 16]
+.check_entry:
+    cmp dword [si + 16], 1
+    jne .next
+    test dword [si + 20], 1
+    jz .next
+    cmp dword [si + 4], 0
+    jne .next
+    mov eax, [si]
+    cmp eax, 0x00100000
+    ja .next
+    mov eax, [si + 8]
+    mov edx, [si + 12]
+    add eax, [si]
+    adc edx, [si + 4]
+    jc .next
+    test edx, edx
+    jnz .found
+    cmp eax, KERNEL_MEMORY_END
+    jae .found
+.next:
+    add si, E820_ENTRY_SIZE
+    loop .check_entry
+    stc
+    ret
+.found:
+    clc
+    ret
+
+validate_disk_capacity:
+    mov word [edd_parameters], 0x1E
+    mov si, edd_parameters
+    mov dl, [stage2_boot_drive]
+    mov ah, 0x48
+    int 0x13
+    jc .failed
+    cmp word [edd_parameters + 24], 512
+    jne .failed
+    mov eax, [edd_parameters + 16]
+    mov edx, [edd_parameters + 20]
+    test edx, edx
+    jnz .valid
+    cmp eax, 10 + KERNEL_SECTORS
+    jb .failed
+.valid:
+    clc
+    ret
+.failed:
+    stc
+    ret
 
 stage2_hang:
     hlt
@@ -331,6 +505,10 @@ msg_disk_failed:       db "disk read FAILED", 13, 10, 0
 msg_disk_success:      db "disk read SUCCESS", 13, 10, 0
 msg_gdt_loaded:        db "GDT loaded", 13, 10, 0
 msg_stage2_disk_error: db "ERR", 13, 10, 0
+msg_e820_error:        db "[BOOT] E820 map unavailable or malformed", 13, 10, 0
+msg_memory_error:      db "[BOOT] Kernel memory is not usable RAM", 13, 10, 0
+msg_disk_capacity_error: db "[BOOT] Disk too small or invalid sector size", 13, 10, 0
+msg_kernel_signature_error: db "[BOOT] Kernel signature or version is invalid", 13, 10, 0
 
 ; Disk address packet for LBA read
 align 4
@@ -341,6 +519,11 @@ disk_packet:
     dw 0x0000              ; Offset (0x0000)
     dw 0x2000              ; Segment (0x2000, so 0x2000:0x0000 = 0x20000)
     dq 10                  ; Starting LBA sector (sector 10)
+
+align 4
+edd_parameters:
+    dw 0x1E
+    times 28 db 0
 
 setup_vesa_mode:
     ; Simple VESA setup - try basic mode or skip
@@ -394,7 +577,7 @@ protected_mode_start:
     ; Copy kernel from 0x20000 to 0x100000
     mov esi, 0x20000
     mov edi, 0x100000
-    mov ecx, (KERNEL_SECTORS * 512)
+    mov ecx, KERNEL_BYTES
     rep movsb
 
     ; Enable PAE (Physical Address Extension) for long mode
@@ -435,7 +618,7 @@ protected_mode_start:
 setup_page_tables:
     ; Clear page table area at 0x70000
     mov edi, 0x70000
-    mov ecx, 0x6000 / 4    ; Clear 24KB (6 tables: PML4, PDPT, 2 PDs, 2 PTs)
+    mov ecx, 0x6000 / 4    ; Clear 24KB (PML4, PDPT, and four page directories)
     xor eax, eax
     rep stosd
 
@@ -448,14 +631,19 @@ setup_page_tables:
     mov dword [0x70000 + 256*8], 0x71003
     mov dword [0x70000 + 256*8 + 4], 0
 
-    ; Setup PDPT (at 0x71000)
-    mov dword [0x71000], 0x72003  ; Point to first PD, present+write
-    mov dword [0x71004], 0         ; High dword
-    ; Setup first PD (at 0x72000) - map low physical memory using 2MB pages
-    ; Map enough entries to cover early physical memory (map first 16MB)
+    ; Map the first 4 GiB through four page directories using 2 MiB pages.
+    mov dword [0x71000], 0x72003
+    mov dword [0x71004], 0
+    mov dword [0x71008], 0x73003
+    mov dword [0x7100C], 0
+    mov dword [0x71010], 0x74003
+    mov dword [0x71014], 0
+    mov dword [0x71018], 0x75003
+    mov dword [0x7101C], 0
+
     mov edi, 0x72000
-    mov ebx, 0x0          ; starting physical base
-    mov ecx, 8            ; 8 entries * 2MB = 16MB
+    mov ebx, 0
+    mov ecx, 2048
 .map_pd_2mb:
     mov eax, ebx
     or eax, 0x83          ; Present + Write + PS (page-size = 2MB)
@@ -517,8 +705,9 @@ pm_hex_nibble:
 ; ========== 64-bit Long Mode ==========
 BITS 64
 long_mode_start:
-    ; Jump to kernel (absolute) in 64-bit mode
-    mov rax, 0x100000
+    ; Pass the low-memory boot contract in RDI.
+    mov edi, BOOT_PARAMS_ADDR
+    mov rax, KERNEL_ENTRY
     jmp rax
 
 ; 64-bit page fault handler

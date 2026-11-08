@@ -11,6 +11,7 @@
 #include "gdt.h"
 #include "idt.h"
 #include "serial.h"
+#include "boot_contract.h"
 #include "pic.h"
 #include "panic.h"
 #include "syscall.h"
@@ -185,7 +186,7 @@ void btrfs_placeholder(void);
 void scheduler_bootstrap(void);
 
 /* C entry point after early ASM init */
-void kmain_init(void) {
+void kmain_init(const boot_params_t* boot_params) {
     static int entered = 0;
     if (entered) {
         for (;;) {
@@ -233,7 +234,12 @@ void kmain_init(void) {
     /* Initialize paging/frame allocator and VMM, and map the kernel heap region
      * so the heap (malloc) can be used by task creation and other subsystems.
      */
-    paging_init_allocator();
+    if (!paging_init_allocator(boot_params)) {
+        serial_puts("[boot] Kernel rejected unsafe boot parameters; halting\n");
+        for (;;) {
+            __asm__ __volatile__("cli; hlt");
+        }
+    }
     debug_phase("before_vmm_init");
     serial_puts("[init] before vmm_init\r\n");
     /* Dump CR3 and the computed kernel virtual PML4 pointer to validate

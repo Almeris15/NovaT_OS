@@ -1,19 +1,30 @@
 # Boot and Deployment Status
 
-## Supported development boot
+## Verified QEMU development boots
 
-The verified development profile is the raw image built by the root `Makefile`, launched as an IDE disk in QEMU through the custom BIOS loader:
+The root `Makefile` builds the custom BIOS image, which boots as an IDE disk:
 
 ```bash
 make clean && make
 make run
+make smoke-test
 ```
 
-This profile has reached the interactive kernel shell. It is a QEMU smoke test, not a general deployment guarantee. See [Quick Start](QUICK_START.md) for the selected QEMU binary and logs.
+The separate UEFI image is a FAT16 removable-media disk with
+`EFI/BOOT/BOOTX64.EFI` and `kernel.bin`:
+
+```bash
+make uefi-image
+make uefi-smoke-test
+```
+
+Both profiles reach the interactive kernel shell in QEMU. The UEFI test uses
+OVMF and emulated USB storage. These are VM smoke tests, not general deployment
+guarantees. See [Quick Start](QUICK_START.md) for QEMU profiles and logs.
 
 ## Not currently supported or verified
 
-- UEFI boot: no UEFI loader is implemented.
+- Physical UEFI/USB boot: only the OVMF/QEMU profile has been validated; no physical firmware or USB controller has been tested.
 - Physical hardware: no reference machine has been validated.
 - USB or CD-ROM boot: the current image layout and loader have not been validated for these devices.
 - VirtualBox, VMware, or other VM products: no compatible configuration has been established.
@@ -24,7 +35,11 @@ Do not use these artifacts to overwrite disks or attempt physical installation. 
 
 ## Image contents
 
-The root build creates a 1.44 MiB raw image with a project-specific BIOS layout. The first sector contains the boot code, additional loader code is placed in the image, and the kernel binary is written starting at LBA 10. This is not a partitioned general-purpose disk image and is not a UEFI system partition.
+The BIOS image is a project-specific raw layout: the first sector contains the
+boot code, additional loader code is placed in the image, and the kernel binary
+starts at LBA 10. It is not a partitioned general-purpose disk image or a UEFI
+system partition. The separate UEFI image is a FAT16 volume created for the
+tested QEMU profile; neither image is validated for physical installation.
 
 `build/kernel.elf` is the linked kernel, and `build/boot.bin` is the assembled bootloader. The raw disk image used by the QEMU profile is `build/os.img`.
 
