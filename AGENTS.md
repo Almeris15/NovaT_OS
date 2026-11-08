@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-64-bit x86 OS (bootloader + kernel + user mode + BTRFS). Two separate build systems: root `Makefile` builds the kernel, `user_programs/Makefile` builds user test programs.
+Experimental 64-bit x86 OS. The verified boot path is the BIOS loader in QEMU; user-mode and Btrfs code are not verified end-to-end. Two separate build systems: root `Makefile` builds the kernel image, and `user_prog/Makefile` builds user-program binaries without packaging them into the image.
 
 ## Toolchain
 
@@ -17,8 +17,8 @@
 # Full kernel build (from repo root)
 make clean && make
 
-# User programs (separate Makefile, must run from user_programs/)
-cd user_programs && make && cd ..
+# User programs (separate Makefile; not packaged into the OS image)
+make -C user_prog
 
 # Fast minimal build (for iteration/debugging)
 make MINIMAL=1 DEBUG=1
@@ -33,17 +33,17 @@ make rebuild
 make build-log
 ```
 
-**Critical**: User programs are built with a *separate* Makefile in `user_programs/`. They are **not** built by the root `make`. Both must be run to have a complete system.
+**Important**: User programs are built with a separate Makefile in `user_prog/`. They are not built or packaged by the root `make`; building both does not yet produce a verified runnable system.
 
 ## Run / Test
 
 ```bash
-make run          # Launch in QEMU (framebuffer)
+make run          # Launch the BIOS image in the configured QEMU profile
 make run-serial   # Launch with serial output + debug log
 make debug        # Launch paused for GDB (port 1234)
 ```
 
-- `make run` delegates to `scripts/shell/run.sh` (checks `build/os.img` exists)
+- `make run` delegates to `scripts/shell/run.sh` (checks `build/os.img` exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
@@ -67,7 +67,7 @@ target remote :1234
 ## Key Architecture Points
 
 - **Kernel linked at 1 MiB** (`kernel/linker.ld`), user programs at `0x400000`
-- **User program ABI**: x86-64 System V, `rdi=argc`, `rsi=argv`, entry at `0x400000`
+- **User program ABI**: intended x86-64 System V convention; experimental and not verified end-to-end
 - **User libc**: `user_prog/libc/libc.c` (separate from kernel's `kernel/libc.c`)
 - **Kernel C files**: `kernel/*.c`, drivers in `kernel/drivers/`, filesystem in `kernel/fs/`
 - **Assembly**: `kernel/*.asm` (kernel_entry, gdt, idt, syscall) — compiled with NASM `elf64`
@@ -86,7 +86,7 @@ target remote :1234
 
 - Timer IRQ disabled (double fault on IRQ0)
 - Preemptive multitasking/scheduler not yet running (per README)
-- Btrfs is read-only; writes go to `/mem` (memfs overlay)
+- Btrfs parsing and `/mem` code are not integrated as a verified mounted filesystem in normal boot
 - No dynamic linking for user programs (static only)
 
 ## Documentation

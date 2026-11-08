@@ -8,6 +8,7 @@ AS := /usr/bin/nasm
 
 # Directories
 BUILD_DIR := build
+BUILD_LOG_DIR := $(BUILD_DIR)/log
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -74,8 +75,7 @@ C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
 
 # QEMU configuration
-QEMU := /usr/bin/qemu-system-x86_64
-# Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
+QEMU ?= $(if $(wildcard $(CURDIR)/../qemu/build/qemu-system-x86_64),$(CURDIR)/../qemu/build/qemu-system-x86_64,/usr/bin/qemu-system-x86_64)
 QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 
@@ -86,11 +86,14 @@ all: $(OS_IMG)
 # Create build directory
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
+	@mkdir -p $(BUILD_LOG_DIR)
 
 # Assemble bootloader
 $(BOOT_BIN): $(BOOT_DIR)/boot.asm $(KERNEL_BIN) | $(BUILD_DIR)
-	@echo "[AS] Assembling bootloader: $<"
-	@$(AS) -f bin $< -o $@
+	@kernel_bytes=$$(wc -c < $(KERNEL_BIN)); \
+	 kernel_sectors=$$(((kernel_bytes + 511) / 512)); \
+	 echo "[AS] Assembling bootloader: $< ($$kernel_sectors kernel sectors)"; \
+	 $(AS) -f bin -DKERNEL_SECTORS=$$kernel_sectors $< -o $@
 	@echo "[AS] ✓ Bootloader assembled successfully"
 
 # Create disk image
@@ -141,7 +144,7 @@ $(BUILD_DIR)/%.o: $(FS_DIR)/%.c | $(BUILD_DIR)
 .PHONY: run
 run: $(OS_IMG)
 	@echo "[RUN] Delegating to $(SCRIPTS_SH_DIR)/run.sh"
-	@bash $(SCRIPTS_SH_DIR)/run.sh
+	@QEMU=$(QEMU) bash $(SCRIPTS_SH_DIR)/run.sh
 
 # Run in QEMU with serial output
 .PHONY: run-serial
@@ -160,7 +163,7 @@ build-log:
 .PHONY: debug
 debug: $(OS_IMG)
 	@echo "[DEBUG] Delegating to $(SCRIPTS_SH_DIR)/qemu-debug.sh (pauses for GDB)"
-	@bash $(SCRIPTS_SH_DIR)/qemu-debug.sh
+	@QEMU=$(QEMU) bash $(SCRIPTS_SH_DIR)/qemu-debug.sh
 
 # Clean build artifacts
 .PHONY: clean

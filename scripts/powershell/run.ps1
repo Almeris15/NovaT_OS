@@ -21,5 +21,5 @@ if (-not (Test-Path $imgPath)) {
 }
 
 Write-Host "[run] Launching QEMU ($qemuCmd) with 64-bit CPU support..."
-# Use -cpu qemu64 to ensure 64-bit capabilities are exposed
-& $qemuCmd -cpu qemu64 -drive format=raw,file=$imgPath
+# Use the same IDE disk and boot settings as the Makefile launcher.
+& $qemuCmd -cpu qemu64 -drive "if=ide,media=disk,format=raw,file=$imgPath" -boot c -m 128M

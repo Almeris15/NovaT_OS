@@ -10,14 +10,20 @@ if [[ ! -f "$img_path" ]]; then
   exit 1
 fi
 
-qemu_cmd=""
-if command -v qemu-system-x86_64 >/dev/null 2>&1; then
+qemu_cmd="${QEMU:-}"
+if [[ -z "$qemu_cmd" && -x "$repo_root/../qemu/build/qemu-system-x86_64" ]]; then
+  qemu_cmd="$repo_root/../qemu/build/qemu-system-x86_64"
+elif [[ -z "$qemu_cmd" ]] && command -v qemu-system-x86_64 >/dev/null 2>&1; then
   qemu_cmd="qemu-system-x86_64"
-elif command -v qemu-system-i386 >/dev/null 2>&1; then
+elif [[ -z "$qemu_cmd" ]] && command -v qemu-system-i386 >/dev/null 2>&1; then
   qemu_cmd="qemu-system-i386"
   echo "[qemu-debug] Warning: using qemu-system-i386; 64-bit features may be limited."
-else
+elif [[ -z "$qemu_cmd" ]]; then
   echo "[qemu-debug] QEMU not found. Install qemu-system-x86_64."
+  exit 1
+fi
+if [[ ! -x "$qemu_cmd" ]] && ! command -v "$qemu_cmd" >/dev/null 2>&1; then
+  echo "[qemu-debug] QEMU executable not found: $qemu_cmd" >&2
   exit 1
 fi
 
@@ -28,7 +34,7 @@ mkdir -p "$repo_root/build/log"
 echo "[qemu-debug] Launching QEMU paused, waiting for GDB on tcp:1234"
 exec "$qemu_cmd" \
   -cpu qemu64 \
-  -drive format=raw,file="$img_path" \
+  -drive "if=ide,media=disk,format=raw,file=$img_path" \
   -m 512 \
   -S -gdb tcp::1234 \
   -serial file:"$serial_log" \

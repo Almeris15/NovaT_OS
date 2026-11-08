@@ -122,7 +122,7 @@ stage2_start:
     mov dword [disk_packet + 8], 10    ; starting LBA low
     mov dword [disk_packet + 12], 0    ; starting LBA high
 
-    mov cx, 198                        ; sectors to load (~ kernel size)
+    mov cx, KERNEL_SECTORS             ; sectors to load
 .lba_read_loop:
     cmp cx, 0
     je .read_ok
@@ -337,7 +337,7 @@ align 4
 disk_packet:
     db 0x10                ; Packet size (16 bytes)
     db 0                   ; Reserved (0)
-    dw 198                 ; Number of sectors to read (198 * 512 = ~99 KiB)
+    dw KERNEL_SECTORS      ; Number of sectors to read
     dw 0x0000              ; Offset (0x0000)
     dw 0x2000              ; Segment (0x2000, so 0x2000:0x0000 = 0x20000)
     dq 10                  ; Starting LBA sector (sector 10)
@@ -394,7 +394,7 @@ protected_mode_start:
     ; Copy kernel from 0x20000 to 0x100000
     mov esi, 0x20000
     mov edi, 0x100000
-    mov ecx, (198 * 512)
+    mov ecx, (KERNEL_SECTORS * 512)
     rep movsb
 
     ; Enable PAE (Physical Address Extension) for long mode
@@ -599,37 +599,3 @@ CODE_SEG    equ gdt_code_32 - gdt_start
 DATA_SEG    equ gdt_data_32 - gdt_start
 CODE64_SEG  equ gdt_code_64 - gdt_start
 DATA64_SEG  equ gdt_data_64 - gdt_start
-
-; VESA VBE structures
-align 16
-vbe_info_block:
-    times 512 db 0
-
-align 16
-vbe_mode_info:
-    times 256 db 0
-
-; 32-bit IDT structures
-align 8
-idt32:
-    times 256 db 0
-align 8
-idt32_desc:
-    dw 0
-    dd 0
-
-; 64-bit IDT structures
-align 16
-idt64:
-    times 256 dq 0, 0
-idt64_end:
-align 16
-idt64_desc:
-    dw 0
-    dq 0
-
-; Embed kernel image (built at compile time)
-align 16
-kernel_image:
-    incbin "build/kernel.bin"
-kernel_image_end:

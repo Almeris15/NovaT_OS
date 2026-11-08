@@ -1,138 +1,47 @@
-# NovaT OS – 64-bit Operating System
+# NovaT_OS
 
-A modern x86-64 OS with preemptive multitasking, BTRFS filesystem, user-mode execution, signals, and IPC.
+NovaT_OS is an experimental x86-64 operating system project. The currently verified boot path is the custom BIOS loader in headless QEMU, reaching the interactive kernel shell. UEFI boot and physical hardware have not been verified.
 
-## Features
+## What works today
 
-- **64-bit Long Mode** – Protected mode with paging, GDT, IDT, demand paging
-- **Multitasking** – Priority-based scheduler with time-slice preemption
-- **Memory Management** – Virtual memory (4-level page tables), heap allocator, demand paging
-- **Filesystem** – BTRFS with VFS abstraction (read support)
-- **User Mode** – Ring 3 execution with 50+ syscalls
-- **IPC & Signals** – Pipes, signal framework (20+ signal types), environment variables
-- **Device Files** – /dev/null, /dev/zero, /dev/random, /dev/ttyN
-- **Shell** – 18 built-in commands with interactive mode
-- **Process Control** – fork() with copy-on-write, exec(), kill()
-- **ELF Loading** – Execute 64-bit user programs with argc/argv
-- **Standard Library** – printf, malloc, string functions, syscall wrappers
+- The root build produces a raw BIOS disk image.
+- The image boots through the project loader in the documented local QEMU profile and reaches the shell.
+- The normal boot path leaves timer IRQ0 masked because timer delivery has caused a double fault.
 
-## Prerequisites
+Scheduler, user-mode, syscall, storage, VFS, and filesystem code is present in the source tree, but parts of it are not initialized by normal boot and have not been validated end-to-end. Treat these as development work, not working OS features.
 
-**Required:**
+## Build and run
 
-- NASM assembler
-- QEMU (x86_64)
-- Cross-compiler: `/home/user/gcc-15.2.0-nolibc/x86_64-linux`
-- GNU Make
-
-**Linux/macOS Installation:**
+The root `Makefile` builds the kernel image; it does not build or install user programs.
 
 ```bash
-# Ubuntu/Debian
-sudo apt install nasm qemu-system-x86 make gcc
-
-# macOS
-brew install nasm qemu make gcc
-```
-
-**Windows:**
-
-- Install NASM, QEMU, and use WSL2 or MSYS2 with the cross-compiler
-
-## Quick Start
-
-```bash
-# Build kernel and user programs
 make clean && make
-cd user_programs && make
-cd ..
-
-# Run in QEMU
 make run
 ```
 
-In the kernel shell:
+The build currently expects NASM, GNU Make, and the cross-compiler path configured in the `Makefile`. The run target prefers `../qemu/build/qemu-system-x86_64` when present, otherwise it uses the configured system QEMU path. To see serial output, use `make run-serial`.
 
-```bash
-> help                    # Show 18 commands
-> top                     # Show tasks and memory
-> exec /test_signals      # Run signal test
-> exec /test_pipes        # Run pipe test
-```
+User-program sources have a separate build in [`user_prog/`](user_prog/). Building them does not add them to the OS image; end-to-end execution from the shell is not currently verified.
 
 ## Documentation
 
-- **[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)** – Full project status and architecture
-- **[docs/QUICK_START.md](docs/QUICK_START.md)** – Quick build and test guide
-- **[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)** – Technical details
-- **[docs/USER_MODE_GUIDE.md](docs/USER_MODE_GUIDE.md)** – User mode and demand paging
-- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** – Deployment instructions
-- **[user_programs/README.md](user_programs/README.md)** – User program examples
+- [Project status](docs/PROJECT_STATUS.md): verified behavior and limitations
+- [Roadmap](docs/ROADMAP.md): milestones toward VM and bare-metal boot
+- [Quick start](docs/QUICK_START.md): current build and QEMU smoke-test workflow
+- [Deployment limitations](docs/DEPLOYMENT.md): supported and unsupported boot media
+- [Implementation notes](docs/IMPLEMENTATION.md): source-tree map and integration status
+- [User-mode notes](docs/USER_MODE_GUIDE.md): experimental code and validation gaps
+- [Btrfs implementation notes](docs/BTRFS_IMPLEMENTATION.md)
+- [Btrfs quick reference](docs/BTRFS_QUICK_REFERENCE.md)
+- [User-program sources](user_prog/README.md)
 
-## Project Structure
+## Current limitations
 
-```bash
-kernel/
-├── shell.c          – 18 commands
-├── task.c           – Process management
-├── paging.c         – Memory management
-├── syscall.c        – 50+ syscalls
-└── fs/              – BTRFS filesystem
+- The working bootloader is BIOS-based; there is no UEFI loader.
+- No physical reference machine has been tested. Generic bare-metal compatibility is not claimed.
+- Timer-based preemption is disabled.
+- Normal boot does not initialize the block/ATA and VFS stack or mount Btrfs.
+- User programs are built separately and are not packaged into the boot image.
+- `make iso` and `make bootable` produce artifacts but do not establish supported CD/USB boot paths. See [deployment limitations](docs/DEPLOYMENT.md).
 
-user_programs/      – Test programs
-├── test_signals.c   – Signal handling
-├── test_pipes.c     – IPC with pipes
-├── test_fork.c      – Process creation
-├── test_args_env.c  – Arguments/env vars
-└── test_files.c     – File I/O
-
-bootloader/         – 16-bit boot code
-scripts/            – Build scripts
-docs/               – Documentation
-```
-
-## Shell Commands
-
-```bash
-help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe testdev
-```
-
-## Syscalls
-
-| Syscall | Purpose |
-| --------- | --------- |
-| SYS_SIGNAL (37) | Register signal handler |
-| SYS_KILL (41) | Send signal to process |
-| SYS_PIPE (33) | Create pipe for IPC |
-| SYS_GETENV (42) | Get environment variable |
-| SYS_SETENV (43) | Set environment variable |
-
-## Status
-
-**Working:**
-
-- ✅ Bootloader (BIOS LBA, 198 sectors)
-- ✅ 64-bit kernel (long mode, paging, GDT/IDT)
-- ✅ VGA console with front page display
-- ✅ Keyboard interrupts (IRQ1) and shell
-- ✅ Signal framework, pipe IPC, device files
-- ✅ Copy-on-write fork, environment variables
-- ✅ Enhanced shell (18 commands)
-- ✅ 5 test programs
-
-**Known Issues:**
-
-- ⚠️ Timer IRQ (IRQ0) disabled – causes double faults (see **Timer IRQ Issue** below)
-- ⚠️ Scheduler not running (no preemptive multitasking yet)
-
-## Timer IRQ Issue
-
-The timer interrupt (IRQ0 from PIT) currently causes a double fault exception when fired by real hardware. The manual `int $0x20` instruction works perfectly, but hardware timer events fail during interrupt processing. This is likely due to:
-
-- Stack alignment or corruption in the IRQ dispatch assembly
-- Interrupt frame format issues specific to hardware delivery timing
-- CPU state synchronization with QEMU
-
-**Workaround:** Timer remains masked; system uses keyboard interrupts instead.
-
-**Fix Required:** Debug the `irq_common` assembly routine in `kernel/idt.asm` to identify stack/memory corruption during hardware IRQ delivery.
+The intended end goal and acceptance criteria are in the [roadmap](docs/ROADMAP.md).
