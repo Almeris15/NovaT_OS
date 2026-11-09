@@ -1,4 +1,5 @@
 #include <fs/devfs.h>
+#include <fs/vfs.h>
 #include <drivers/serial.h>
 #include <mm/heap.h>
 #include <string.h>
@@ -8,6 +9,88 @@
 #include <drivers/framebuffer.h>
 
 static devfs_entry_t devfs_devices[DEVFS_MAX_DEVS];
+
+/* ============================================================
+ * VFS operations for devfs (formal registration under VFS)
+ * Actual device I/O is handled by vfs.c's hardcoded /dev/ path
+ * detection; these ops provide the mount hook and stubs.
+ * ============================================================ */
+
+static int devfs_vfs_mount(const char* device) {
+    (void)device;
+    serial_puts("[vfs] mounted /dev (devfs)\n");
+    return 0;
+}
+
+static int devfs_vfs_unmount(void) {
+    return -1;
+}
+
+static int devfs_vfs_open(const char* path) {
+    (void)path;
+    /* Device lookup is handled by vfs_open via devfs_is_device */
+    return 0;
+}
+
+static int devfs_vfs_read(int fd, void* buffer, uint32_t size) {
+    (void)fd;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+static int devfs_vfs_write(int fd, const void* buffer, uint32_t size) {
+    (void)fd;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+static int devfs_vfs_stat(const char* path, vfs_stat_t* stat) {
+    (void)path;
+    (void)stat;
+    return -1;
+}
+
+static int devfs_vfs_readdir(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int devfs_vfs_mkdir(const char* path, uint32_t mode) {
+    (void)path;
+    (void)mode;
+    return -1;
+}
+
+static int devfs_vfs_rmdir(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int devfs_vfs_unlink(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int devfs_vfs_close(int fd) {
+    (void)fd;
+    return -1;
+}
+
+static vfs_ops_t devfs_ops = {
+    .mount = devfs_vfs_mount,
+    .unmount = devfs_vfs_unmount,
+    .open = devfs_vfs_open,
+    .close = devfs_vfs_close,
+    .read = devfs_vfs_read,
+    .write = devfs_vfs_write,
+    .stat = devfs_vfs_stat,
+    .readdir = devfs_vfs_readdir,
+    .mkdir = devfs_vfs_mkdir,
+    .rmdir = devfs_vfs_rmdir,
+    .unlink = devfs_vfs_unlink,
+};
 
 /* ============================================================
  * Entropy Pool for /dev/random
@@ -274,4 +357,10 @@ void devfs_collect_keyboard_entropy(uint8_t scancode) {
 /* Collect entropy from mouse (call on mouse event) */
 void devfs_collect_mouse_entropy(int dx, int dy, uint8_t buttons) {
     devfs_add_entropy(((uint32_t)dx << 16) | ((uint32_t)dy << 8) | buttons);
+}
+
+/* Register devfs under VFS and mount at /dev */
+int devfs_register_vfs(void) {
+    vfs_register("devfs", &devfs_ops);
+    return vfs_mount("/dev", "devfs", "");
 }

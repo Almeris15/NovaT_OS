@@ -32,6 +32,93 @@ typedef struct {
 
 static memfs_file_t memfs_files[MEMFS_MAX_FILES];
 
+/* ============================================================
+ * VFS operations for memfs (/mem in-memory filesystem)
+ * Actual file I/O is handled by vfs.c's hardcoded /mem/ path
+ * detection; these ops provide the mount hook and stubs.
+ * ============================================================ */
+
+/* Forward declaration: defined later in this file */
+static int memfs_create(const char* path, int is_dir, uint32_t mode);
+
+static int memfs_vfs_mount(const char* device) {
+    (void)device;
+    /* Ensure the /mem root directory exists */
+    memfs_create("/mem", 1, VFS_TYPE_DIR | 0755);
+    serial_puts("[vfs] mounted /mem (memfs)\n");
+    return 0;
+}
+
+static int memfs_vfs_unmount(void) {
+    return -1;
+}
+
+static int memfs_vfs_open(const char* path) {
+    (void)path;
+    /* /mem/ file lookup is handled by vfs_open via MEMFS_PATH_PREFIX */
+    return 0;
+}
+
+static int memfs_vfs_read(int fd, void* buffer, uint32_t size) {
+    (void)fd;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+static int memfs_vfs_write(int fd, const void* buffer, uint32_t size) {
+    (void)fd;
+    (void)buffer;
+    (void)size;
+    return -1;
+}
+
+static int memfs_vfs_stat(const char* path, vfs_stat_t* stat) {
+    (void)path;
+    (void)stat;
+    return -1;
+}
+
+static int memfs_vfs_readdir(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int memfs_vfs_mkdir(const char* path, uint32_t mode) {
+    (void)path;
+    (void)mode;
+    return -1;
+}
+
+static int memfs_vfs_rmdir(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int memfs_vfs_unlink(const char* path) {
+    (void)path;
+    return -1;
+}
+
+static int memfs_vfs_close(int fd) {
+    (void)fd;
+    return -1;
+}
+
+static vfs_ops_t memfs_ops = {
+    .mount = memfs_vfs_mount,
+    .unmount = memfs_vfs_unmount,
+    .open = memfs_vfs_open,
+    .close = memfs_vfs_close,
+    .read = memfs_vfs_read,
+    .write = memfs_vfs_write,
+    .stat = memfs_vfs_stat,
+    .readdir = memfs_vfs_readdir,
+    .mkdir = memfs_vfs_mkdir,
+    .rmdir = memfs_vfs_rmdir,
+    .unlink = memfs_vfs_unlink,
+};
+
 typedef struct {
     int in_use;
     int is_memfs;
@@ -499,4 +586,10 @@ int vfs_mkdir(const char* path, uint32_t mode) {
     }
     /* Route to BTRFS (Phase 1: in-memory) */
     return btrfs_mkdir(path, mode ? mode : (VFS_TYPE_DIR | 0755));
+}
+
+/* Register memfs under VFS and mount at /mem */
+int memfs_register_vfs(void) {
+    vfs_register("memfs", &memfs_ops);
+    return vfs_mount("/mem", "memfs", "");
 }

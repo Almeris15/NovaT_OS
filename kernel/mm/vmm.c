@@ -68,7 +68,10 @@ static int phys_in_range(uint64_t phys) {
  */
 static void safe_write_pte(uint64_t *entry, uint64_t value, const char *tag) {
     if (value & PTE_PRESENT) {
-        uint64_t phys = value & ~0xFFFULL;
+        /* Extract physical page number (bits 12-51), clearing flags (0-11)
+         * and reserved/NX bits (52-63). PAGE_NX (bit 63) must be masked out
+         * so phys_in_range checks the real physical address. */
+        uint64_t phys = value & 0x000FFFFFFFFFFFF000ULL;
         if (!phys_in_range(phys)) {
             serial_puts("[vmm] BAD PTE WRITE: "); serial_puts(tag);
             serial_puts(" val="); serial_puthex64(value);
@@ -289,6 +292,16 @@ page_table_t* vmm_get_current_page_table(void) {
 #define MAX_USER_STACK_SIZE (8 * 1024 * 1024)  /* 8MB max stack */
 
 void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
+    serial_puts("[PF] fault at ");
+    for (int i = 60; i >= 0; i -= 4) {
+        uint8_t nib = (uint8_t)((faulting_addr >> i) & 0xF);
+        serial_putc(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    serial_puts(" err=");
+    for (int i = 3; i >= 0; i--) {
+        serial_putc('0' + ((error_code >> i) & 0xF));
+    }
+    serial_puts("\n");
     /* Get current page table */
     uint64_t cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));

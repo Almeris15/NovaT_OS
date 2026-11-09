@@ -73,8 +73,5 @@ musl-hello: mkdirs musl-check hello_musl.c
 clean:
 	rm -rf $(BUILD_DIR)
 	rm -f *.bin
-clean:
-	rm -rf $(BUILD_DIR)
-	rm -f *.bin
 	@$(MAKE) -C $(LD_SO_DIR) clean
 	@echo "Cleaned user_programs build artifacts"

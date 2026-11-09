@@ -60,4 +60,7 @@ int devfs_tty_get_active(void);
 /* Framebuffer device */
 int devfs_fb_write(const void* buffer, uint32_t size, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp);
 
+/* Register devfs under VFS and mount at /dev */
+int devfs_register_vfs(void);
+
 #endif

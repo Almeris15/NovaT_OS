@@ -1,4 +1,4 @@
-#include <kdump.h>
+#include <debug/kdump.h>
 #include <debug.h>
 #include <drivers/serial.h>
 #include <task/task.h>

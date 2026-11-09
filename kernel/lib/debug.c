@@ -106,6 +106,8 @@ void debug_log(log_level_t level, const char* file, int line, const char* func, 
     for (const char* p = fmt; *p; p++) {
         if (*p == '%' && *(p + 1)) {
             p++;
+            /* Skip length modifiers (e.g. %lx, %lu) */
+            if (*p == 'l') p++;
             switch (*p) {
                 case 'd': {
                     int value = va_arg(args, int);
@@ -119,12 +121,21 @@ void debug_log(log_level_t level, const char* file, int line, const char* func, 
                 }
                 case 'x': {
                     uint64_t value = va_arg(args, uint64_t);
-                    serial_printf("%x", value);
+                    /* Print 64-bit hex directly (avoid recursion via serial_printf) */
+                    for (int i = 60; i >= 0; i -= 4) {
+                        uint8_t nibble = (uint8_t)((value >> i) & 0xF);
+                        serial_putc(nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
+                    }
                     break;
                 }
                 case 'p': {
                     uint64_t value = va_arg(args, uint64_t);
-                    serial_printf("%x", value);
+                    serial_putc('0');
+                    serial_putc('x');
+                    for (int i = 60; i >= 0; i -= 4) {
+                        uint8_t nibble = (uint8_t)((value >> i) & 0xF);
+                        serial_putc(nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
+                    }
                     break;
                 }
                 case 's': {

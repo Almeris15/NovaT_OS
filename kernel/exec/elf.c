@@ -187,6 +187,175 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     return 0;
 }
 
+/* ============================================================
+ * ELF load from memory buffer (for embedded user programs)
+ * Same as elf_load() but reads from an in-memory ELF image
+ * instead of opening a file via btrfs.
+ * ============================================================ */
+
+int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* entry_out) {
+    if (!data || !task || !entry_out) {
+        return -1;
+    }
+    if (size < sizeof(elf64_hdr_t)) {
+        serial_puts("[elf] memory buffer too small for ELF header\n");
+        return -1;
+    }
+
+    const uint8_t* buf = (const uint8_t*)data;
+    const elf64_hdr_t* hdr = (const elf64_hdr_t*)buf;
+
+    /* Validate ELF magic */
+    if (*(uint32_t*)hdr->e_ident != ELF_MAGIC) {
+        serial_puts("[elf] Invalid ELF magic in memory image\n");
+        return -1;
+    }
+
+    /* Check for 64-bit little-endian executable */
+    if (hdr->e_ident[4] != ELF_CLASS_64 || hdr->e_ident[5] != ELF_DATA_LE) {
+        serial_puts("[elf] ELF must be 64-bit little-endian\n");
+        return -1;
+    }
+
+    if (hdr->e_type != ET_EXEC && hdr->e_type != ET_DYN) {
+        serial_puts("[elf] ELF must be executable (ET_EXEC) or PIE (ET_DYN)\n");
+        return -1;
+    }
+
+    if (hdr->e_machine != EM_X86_64) {
+        serial_puts("[elf] ELF must be x86-64\n");
+        return -1;
+    }
+
+    /* PIE (ET_DYN) loads with a fixed bias */
+    uint64_t load_bias = (hdr->e_type == ET_DYN) ? ELF_PIE_BASE : 0;
+    uint64_t entry = hdr->e_entry + load_bias;
+
+    serial_puts("[elf] Loading from memory: entry=");
+    /* Print entry as hex manually to avoid serial_printf %lx issues */
+    for (int i = 60; i >= 0; i -= 4) {
+        uint8_t nib = (uint8_t)((entry >> i) & 0xF);
+        serial_putc(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    serial_puts(" (");
+    serial_puts(hdr->e_type == ET_DYN ? "PIE" : "EXEC");
+    serial_puts("), bias=");
+    for (int i = 60; i >= 0; i -= 4) {
+        uint8_t nib = (uint8_t)((load_bias >> i) & 0xF);
+        serial_putc(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    serial_puts("), ");
+    {
+        char phbuf[8];
+        int phn = (int)hdr->e_phnum;
+        int idx = 0;
+        if (phn == 0) { serial_putc('0'); }
+        else {
+            while (phn > 0) { phbuf[idx++] = '0' + (phn % 10); phn /= 10; }
+            while (idx > 0) serial_putc(phbuf[--idx]);
+        }
+    }
+    serial_puts(" program headers\n");
+
+    /* Ensure task is in user mode with a page table */
+    if (task->ring != 3 || !task->page_table) {
+        serial_puts("[elf] Task must be in user mode with page table\n");
+        return -1;
+    }
+
+    /* Track highest mapped address for brk init */
+    uint64_t load_end = 0;
+    uint64_t phdr_vaddr = 0;
+
+    /* Load PT_LOAD segments */
+    for (uint32_t i = 0; i < hdr->e_phnum; i++) {
+        uint64_t phdr_off = hdr->e_phoff + (i * hdr->e_phentsize);
+        if (phdr_off + sizeof(elf64_phdr_t) > size) {
+            serial_puts("[elf] Program header beyond buffer\n");
+            return -1;
+        }
+        const elf64_phdr_t* phdr = (const elf64_phdr_t*)(buf + phdr_off);
+
+        if (phdr->p_type != PT_LOAD) {
+            continue; /* Skip PT_INTERP, PT_TLS, PT_GNU_STACK, etc. */
+        }
+
+        if (phdr->p_filesz > phdr->p_memsz) {
+            serial_puts("[elf] Program header filesz > memsz\n");
+            return -1;
+        }
+
+        uint64_t seg_vaddr = phdr->p_vaddr + load_bias;
+
+        /* Map pages for segment in both user and kernel page tables at the
+         * same virtual address. This allows writing segment data from kernel
+         * context while the pages are also mapped for user-mode execution. */
+        uint64_t flags = PTE_PRESENT | PTE_USER | ((phdr->p_flags & 2) ? PTE_WRITE : 0);
+        if ((phdr->p_flags & 1) == 0) { /* PF_X not set */
+            flags |= PAGE_NX;
+        }
+        uint64_t vstart = seg_vaddr & ~0xFFFULL;
+        uint64_t vend = (seg_vaddr + phdr->p_memsz + 0xFFFULL) & ~0xFFFULL;
+        page_table_t* kpt = vmm_get_current_page_table();
+        for (uint64_t va = vstart; va < vend; va += 4096ULL) {
+            uint64_t paddr = paging_alloc_frame();
+            if (!paddr || paddr < 0x100000ULL || paddr >= 0x100000000ULL) {
+                return -1;
+            }
+            /* Map in user page table (for execution in user mode) */
+            if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                return -1;
+            }
+            /* Map same frame in kernel page table at same VA (for writing) */
+            if (vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_WRITE) != 0) {
+                return -1;
+            }
+            /* Zero the page via kernel mapping */
+            memset((void*)va, 0, 4096);
+        }
+
+        /* Load file data from memory buffer via kernel mapping */
+        if (phdr->p_filesz > 0) {
+            uint64_t file_off = phdr->p_offset;
+            if (file_off + phdr->p_filesz > size) {
+                return -1;
+            }
+            memcpy((void*)seg_vaddr, buf + file_off, (size_t)phdr->p_filesz);
+        }
+
+        uint64_t seg_end = seg_vaddr + phdr->p_memsz;
+        if (seg_end > load_end) load_end = seg_end;
+        if (phdr->p_offset <= hdr->e_phoff && hdr->e_phoff < phdr->p_offset + phdr->p_filesz) {
+            phdr_vaddr = seg_vaddr + (hdr->e_phoff - phdr->p_offset);
+        }
+    }
+
+    /* Init musl brk */
+    {
+        uint64_t brk = (load_end + 4095) & ~4095ULL;
+        if (brk < 0x800000ULL) brk = 0x800000ULL; /* keep clear of 0x400000 image */
+        task->brk_base = brk;
+        task->brk_current = brk;
+        task->fs_base = 0;
+        task->tid_address = NULL;
+    }
+
+    /* Stash PHDR location for AUXV setup in elf_load_with_args. */
+    task->context.r10 = phdr_vaddr;       /* temp carrier: AT_PHDR */
+    task->context.r11 = hdr->e_phnum;     /* temp carrier: AT_PHNUM */
+    task->context.r12 = hdr->e_phentsize; /* temp carrier: AT_PHENT */
+
+    *entry_out = entry;
+    task_set_entry(task, (void (*)(void))entry);
+    serial_puts("[elf] ELF load from memory complete; entry set to 0x");
+    for (int i = 60; i >= 0; i -= 4) {
+        uint8_t nib = (uint8_t)((entry >> i) & 0xF);
+        serial_putc(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    serial_puts("\n");
+    return 0;
+}
+
 /* ============ Dynamic Linking Support ============ */
 
 /* Parse dynamic section from ELF */
@@ -312,7 +481,7 @@ void* elf_lookup_symbol(const char* name, dynlib_t* start) {
             const elf64_sym_t* s = &symtab[i];
             if (s->st_name == 0) continue;
             if (s->st_name >= lib->strsz) continue;
-            if (ELF64_ST_TYPE(s->st_info) != STT_FUNC && 
+            if (ELF64_ST_TYPE(s->st_info) != STT_FUNC &&
                 ELF64_ST_TYPE(s->st_info) != STT_OBJECT) continue;
             if (ELF64_ST_BIND(s->st_info) == STB_LOCAL) continue;
             
@@ -360,10 +529,10 @@ int dlclose(void* handle) {
 }
 
 /* ELF loader with argc/argv support */
-/* Marshals command-line arguments on user stack following x86-64 ABI:
-   rdi = argc, rsi = pointer to argv array on stack */
-int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out, 
-                        int argc, const char** argv) {
+/* Marshals command-line arguments on user stack following x86-64 ABI: */
+/* rdi = argc, rsi = pointer to argv array on stack */
+int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
+                       int argc, const char** argv) {
     if (!task || !entry_out || argc < 0) {
         return -1;
     }
@@ -400,12 +569,12 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
         serial_puts("[elf] argv placement would cross into kernel space\n");
         return -1;
     }
-    
+
     /* Map the stack region if not already mapped */
     uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
     uint64_t stack_page_start = (argv_ptr & ~0xFFFULL);
     uint64_t stack_page_end = ((stack_base + 0xFFFULL) & ~0xFFFULL);
-    
+
     for (uint64_t va = stack_page_start; va < stack_page_end; va += 4096ULL) {
         /* Check if page already mapped before allocating */
         uint64_t existing = vmm_get_physical((page_table_t*)task->page_table, va);

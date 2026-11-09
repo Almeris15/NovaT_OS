@@ -8,10 +8,11 @@
 
 | # | Section | Description |
 | --- | --------- | ------------- |
+| 0 | [Source Tree Map](#0-source-tree-map) | Kernel directory layout and source file locations |
 | 1 | [Memory Layout](#1-memory-layout) | Virtual address space, page tables, kernel/user split |
 | 2 | [Boot Flow](#2-boot-flow) | BIOS → Bootloader → Kernel init sequence |
 | 3 | [Interrupt & Exception Flow](#3-interrupt--exception-flow) | IDT gates, IRQ routing, timer/keyboard handlers |
-| 4 | [Syscall Flow](#4-syscall-flow) | SYSCALL/SYSRET convention, user→kernel transition |
+| 4 | [Syscall Flow](#4-syscall-flow-syscallsysret) | SYSCALL/SYSRET convention, user→kernel transition |
 | 5 | [Scheduler & Task Switching](#5-scheduler--task-switching) | Preemptive multitasking, priority scheduling, context switch |
 | 6 | [Memory Management](#6-memory-management) | Page frame allocator, heap, VMM, CoW fork |
 | 7 | [Filesystem Architecture](#7-filesystem-architecture) | VFS, BTRFS, MemFS, DevFS |
@@ -22,6 +23,137 @@
 | 12 | [Debugging](#12-debugging) | GDB, serial logging, COM1 breadcrumbs |
 | 13 | [Known Limitations](#13-known-limitations) | Current limitations and known issues |
 | 14 | [Revision History](#14-revision-history) | Document change log |
+
+---
+
+## 0. Source Tree Map
+
+```text
+NovaT_OS/
+├── kernel/
+│   ├── arch/x86_64/          # Architecture-specific code (x86-64)
+│   │   ├── gdt.c/.h/.asm     # Global Descriptor Table
+│   │   ├── idt.c/.h/.asm     # Interrupt Descriptor Table
+│   │   ├── pic.c/.h          # Programmable Interrupt Controller
+│   │   ├── tss.c/.h          # Task State Segment
+│   │   ├── syscall.c/.h/.asm # SYSCALL/SYSRET interface
+│   │   └── kernel_entry.asm  # 64-bit kernel entry point
+│   ├── boot/
+│   │   └── boot_contract.h   # Bootloader-kernel contract (memory map, symbols)
+│   ├── init/                 # Kernel entry and boot sequence
+│   │   ├── kernel.c          # kmain_init(), scheduler_bootstrap()
+│   │   └── panic.c           # Kernel panic handler
+│   ├── mm/                   # Memory management
+│   │   ├── paging.c/.h       # Page frame allocator
+│   │   ├── heap.c/.h         # Kernel heap allocator
+│   │   ├── vmm.c/.h          # Virtual memory manager (paging, faults)
+│   │   └── cow.c/.h          # Copy-on-write fork support
+│   ├── task/                 # Task management and scheduler
+│   │   ├── task.c            # Task creation, scheduler_tick(), context switch
+│   │   ├── signal.c/.h       # Signal delivery and handling
+│   │   ├── sync.c/.h         # Spinlocks, mutexes, semaphores
+│   │   ├── ipc.c/.h          # Message queues / IPC
+│   │   └── pipe.c/.h         # Pipe IPC
+│   ├── ipc/                  # Capability-based IPC
+│   │   ├── capability.c/.h   # Capability table, endpoint management (merged)
+│   │   ├── message.c/.h      # IPC message structures
+│   │   ├── endpoint.c/.h     # Endpoint objects (send/recv queues)
+│   │   └── portal.c/.h       # Portal IPC
+│   ├── fs/                   # Filesystems
+│   │   ├── vfs.c/.h          # Virtual filesystem layer
+│   │   ├── devfs.c/.h        # Device filesystem (/dev)
+│   │   └── btrfs/            # Btrfs filesystem
+│   │       ├── btrfs.c/.h    # Btrfs superblock, inode lookup
+│   │       ├── btrfs_tree.c/.h # B-tree navigation
+│   │       └── btrfs_trans.c/.h # Transaction layer (WAL + extent allocation)
+│   ├── drivers/              # Device drivers
+│   │   ├── ata.c/.h          # ATA PIO/DMA block driver
+│   │   ├── block.c/.h        # Block device layer
+│   │   ├── block_cache.c/.h  # LRU block cache
+│   │   ├── console.c/.h      # VGA text console
+│   │   ├── framebuffer.c/.h  # Framebuffer driver
+│   │   ├── keyboard.c/.h     # PS/2 keyboard
+│   │   ├── serial.c/.h       # COM1 serial port
+│   │   ├── timer.c/.h        # PIT timer
+│   │   ├── acpi.c/.h         # ACPI table parsing
+│   │   ├── pci.c/.h          # PCI enumeration
+│   │   ├── nvme.c/.h         # NVMe controller
+│   │   └── ... (future: xhci, i915, hda)
+│   ├── exec/                 # ELF loader and user mode
+│   │   ├── elf.c/.h          # ELF64 loader (file + memory buffer)
+│   │   └── usermode.c/.h     # User-mode transitions (iretq frame setup)
+│   ├── lib/                  # Kernel-side libraries
+│   │   ├── string.c/.h       # String utilities
+│   │   ├── libc.c/.h         # Minimal kernel-side libc shim
+│   │   ├── crypto.c/.h       # BLAKE2B-256
+│   │   └── debug.c/.h        # Debug logging
+│   ├── shell/                # Interactive shell
+│   │   ├── shell.c/.h        # Shell command loop
+│   │   └── minimal_shell.c   # Minimal shell (MINIMAL builds)
+│   ├── debug/                # Kernel debugging (excluded from default build)
+│   │   ├── kgdb.c/.h         # GDB remote serial protocol stub
+│   │   └── kdump.c/.h        # Kernel crash dump infrastructure
+│   ├── include/              # Public headers mirroring source layout
+│   │   ├── types.h           # Basic type definitions
+│   │   ├── errno.h           # Error codes
+│   │   ├── kernel.h          # Master kernel header
+│   │   ├── panic.h           # PANIC() macro
+│   │   ├── debug.h           # Debug logging API
+│   │   ├── string.h          # String declarations
+│   │   ├── arch/x86_64/      # Architecture headers (cpuid, msr, apic, etc.)
+│   │   ├── fs/vfs.h          # VFS interface
+│   │   ├── fs/devfs.h        # Device filesystem interface
+│   │   ├── mm/paging.h       # Page frame allocator
+│   │   ├── mm/vmm.h          # VMM interface
+│   │   ├── mm/heap.h         # Heap allocator
+│   │   ├── mm/frame.h        # Frame management
+│   │   ├── task/task.h       # Task control block (task_t)
+│   │   ├── task/scheduler.h  # Scheduler API
+│   │   ├── task/signal.h     # Signal API
+│   │   ├── task/ipc.h        # IPC API
+│   │   ├── capability/capability.h # Capability table and IPC messages
+│   │   ├── capability/endpoint.h   # Endpoint object
+│   │   ├── capability/message.h    # IPC message
+│   │   ├── exec/elf.h        # ELF loader API
+│   │   ├── drivers/serial.h  # Serial driver
+│   │   ├── drivers/timer.h   # Timer driver
+│   │   └── ... (mirrors source subdirectories)
+│   └── linker.ld             # Kernel linker script (linked at 1MiB)
+├── user_prog/                # User programs (built separately)
+│   ├── libc/                 # User-space libc (distinct from kernel/lib/libc.c)
+│   │   ├── libc.c            # Full user-space libc with syscall wrappers
+│   │   └── libc.h            # User-space libc header
+│   ├── hello.c               # Example user program (embedded into kernel image)
+│   ├── fibonacci.c           # Example user program
+│   ├── test.c                # Example user program
+│   └── ... (more user programs)
+├── bootloader/
+│   └── boot.asm              # BIOS bootloader (MBR + stage 2)
+├── Makefile                  # Root kernel build
+├── toolchain.mk              # Toolchain auto-detection and flags
+├── Dockerfile                # Build environment (ubuntu:24.04)
+└── AGENTS.md                 # Agent instructions
+```
+
+### Key Layout Decisions
+
+| Area | Location | Notes |
+| ------ | ---------- | ------- |
+| Capability/IPC | `kernel/ipc/` | Merged from `kernel/task/capability.*`; single implementation |
+| Debug stubs | `kernel/debug/` | `kgdb.c`, `kdump.c`; excluded from default build (`DEBUG=1`) |
+| Boot contract | `kernel/boot/boot_contract.h` | Shared bootloader↔kernel contract |
+| Kernel libc | `kernel/lib/libc.c` | Minimal shim; user programs use `user_prog/libc/libc.c` |
+| User programs | `user_prog/` | Built separately; not packaged into OS image |
+
+### Include Path Convention
+
+Headers live in `kernel/include/` mirroring the source subdirectories:
+
+- Source: `kernel/mm/vmm.c` → Header: `kernel/include/mm/vmm.h`
+- Source: `kernel/fs/btrfs/btrfs_trans.c` → Header: `kernel/include/fs/btrfs/btrfs_trans.h` (if exists)
+- Source: `kernel/ipc/capability.c` → Header: `kernel/include/capability/capability.h`
+
+The Makefile adds `-I` flags for each `kernel/include/<subsystem>/` directory plus each source subsystem directory (`-I$(MM_DIR)`, `-I$(TASK_DIR)`, etc.) to support both `<mm/vmm.h>` style and `"capability.h"` style includes.
 
 ---
 
@@ -956,13 +1088,12 @@ kernel/
 ├── arch/x86_64/kernel_entry.asm  64-bit entry point
 ├── arch/x86_64/gdt.c/.h/.asm     Global Descriptor Table
 ├── arch/x86_64/idt.c/.h/.asm     Interrupt Descriptor Table
-├── arch/x86_64/kernel_entry.asm  64-bit entry point
-├── arch/x86_64/gdt.c/.h/.asm     Global Descriptor Table
-├── arch/x86_64/idt.c/.h/.asm     Interrupt Descriptor Table
 ├── arch/x86_64/pic.c/.h          PIC remap + interrupt control
 ├── arch/x86_64/tss.c/.h          Task State Segment
 ├── arch/x86_64/syscall.c/.h/.asm System call interface
+├── boot/boot_contract.h          Bootloader-kernel contract
 ├── init/kernel.c                 Main kernel init (kmain_init)
+├── init/panic.c                  Kernel panic handler
 ├── mm/paging.c/.h                Page frame allocator
 ├── mm/heap.c/.h                  Kernel heap allocator
 ├── mm/vmm.c/.h                   Virtual memory manager
@@ -972,12 +1103,20 @@ kernel/
 ├── task/sync.c/.h                Synchronization primitives
 ├── task/ipc.c/.h                 Message queues / IPC
 ├── task/pipe.c/.h                Pipe IPC
-├── task/capability.c/.h          Capability table
+├── ipc/capability.c/.h           Capability table (merged from task/)
+├── ipc/message.c/.h              IPC message structures
+├── ipc/endpoint.c/.h             Endpoint objects
+├── ipc/portal.c/.h               Portal IPC
+├── fs/vfs.c/.h                   Virtual filesystem
+├── fs/devfs.c/.h                 Device filesystem
+├── fs/btrfs/btrfs.c/.h           Btrfs filesystem
+├── fs/btrfs/btrfs_tree.c/.h      B-tree navigation
+├── fs/btrfs/btrfs_trans.c/.h     Btrfs transactions
 ├── drivers/pci.c/.h              PCI enumeration
-├── drivers/acpi.c/.h             ACPI table parser (RSDP/XSDT/FADT/MADT)
+├── drivers/acpi.c/.h             ACPI table parser
 ├── drivers/nvme.c/.h             NVMe PCIe controller (block device)
-├── drivers/xhci.c/.h             USB 3.x xHCI controller
-├── drivers/ata.c/.h              ATA PIO/DMA driver (headers in kernel/include/drivers/)
+├── drivers/xhci.c/.h             USB 3.x xHCI controller (future)
+├── drivers/ata.c/.h              ATA PIO/DMA driver
 ├── drivers/block.c/.h            Block device layer
 ├── drivers/block_cache.c/.h      64-entry LRU block cache
 ├── drivers/console.c/.h          VGA text mode
@@ -993,15 +1132,20 @@ kernel/
 ├── lib/debug.c/.h                Debug logging
 ├── lib/panic.c/.h                Error handling
 ├── lib/string.c/.h               String utilities
-├── lib/libc.c/.h                 Minimal libc
+├── lib/libc.c/.h                 Minimal kernel-side libc shim
 ├── shell/shell.c/.h              Interactive shell
 ├── shell/minimal_shell.c         Minimal shell
-├── fs/vfs.c/.h                   Virtual filesystem
-├── fs/devfs.c/.h                 Device filesystem
-├── fs/btrfs/btrfs.c/.h           Btrfs filesystem
-├── fs/btrfs/btrfs_tree.c/.h      B-tree navigation
-├── fs/btrfs/btrfs_trans.c/.h     Btrfs transactions
-├── linker.ld                     Kernel linker script (linked at 1MiB)
+├── debug/kgdb.c/.h                 GDB stub (DEBUG=1 only)
+├── debug/kdump.c/.h                Crash dump (DEBUG=1 only)
+├── include/                        Public headers mirroring source layout
+└── linker.ld                     Kernel linker script (linked at 1MiB)
+
+user_prog/
+├── libc/libc.c/.h              User-space libc (distinct from kernel/lib/libc.c)
+├── hello.c                     Example user program (embedded into kernel image)
+├── fibonacci.c                 Example user program
+├── test.c                      Example user program
+└── ...                         More user programs
 ```
 
 ---
@@ -1066,7 +1210,8 @@ Pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `sched
 
 ## 14. Revision History
 
-| Date       | Changes |
-|------------|---------|
+| Date | Changes |
+| ---------- | ------- |
+| 2026-11-09 | Added Source Tree Map section (section 0) documenting cleaned kernel layout: kgdb/kdump moved to kernel/debug/, capability merged into kernel/ipc/, boot_contract.h in kernel/boot/, include/ mirror documented |
 | 2026-09-04 | **Major update**: Timer IRQ fixed and scheduler enabled; added IST1 for double fault; updated all architecture diagrams to reflect working preemptive multitasking; added capability tables, process groups/sessions, block cache, BLAKE2B crypto, /dev/random+urandom, /dev/tty0-3, Phase 1 Btrfs writes, page fault→signal delivery, synchronization primitives |
 | 2026-09-02 | Initial architecture documentation |

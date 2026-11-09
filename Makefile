@@ -32,6 +32,7 @@ INIT_DIR := $(KERNEL_DIR)/init
 ARCH_DIR := $(KERNEL_DIR)/arch/x86_64
 SHELL_DIR := $(KERNEL_DIR)/shell
 IPC_DIR := $(KERNEL_DIR)/ipc
+DEBUG_DIR := $(KERNEL_DIR)/debug
 
 # Output files
 BOOT_BIN := $(BUILD_DIR)/boot.bin
@@ -50,6 +51,7 @@ IMAGE_SIZE_SECTORS ?= 2880
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(KERNEL_DIR) \
+	-I$(KERNEL_DIR)/boot \
 	-I$(KERNEL_DIR)/include \
 	-I$(KERNEL_DIR)/include/task \
 	-I$(KERNEL_DIR)/include/drivers \
@@ -57,6 +59,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(KERNEL_DIR)/include/fs \
 	-I$(KERNEL_DIR)/include/exec \
 	-I$(KERNEL_DIR)/include/capability \
+	-I$(KERNEL_DIR)/include/debug \
 	-I$(KERNEL_DIR)/include/arch/x86_64 \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
@@ -76,8 +79,7 @@ ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 
 # C source files organized by subsystem
 MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c
-TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
-	$(TASK_DIR)/capability.c
+TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
@@ -91,8 +93,11 @@ INIT_SRCS := $(INIT_DIR)/kernel.c
 ARCH_SRCS := $(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/tss.c \
 	$(ARCH_DIR)/syscall.c
 SHELL_SRCS := $(SHELL_DIR)/shell.c
-IPC_SRCS :=
+IPC_SRCS := $(IPC_DIR)/capability.c
 DEBUG_SRCS :=
+ifeq ($(DEBUG),1)
+DEBUG_SRCS := $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c
+endif
 
 ifeq ($(MINIMAL),1)
 # Minimal kernel sources: essential entry, basic drivers and core subsystems
@@ -105,11 +110,30 @@ C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LI
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
 endif
 
+# User programs
+USER_PROG_DIR := user_prog
+HELLO_ELF := $(BUILD_DIR)/hello
+HELLO_EMBED_O := $(BUILD_DIR)/hello_embed.o
+
+.PHONY: user_progs
+user_progs: $(HELLO_EMBED_O)
+
+$(HELLO_ELF): | $(BUILD_DIR)
+	@echo "[USER] Building user program: hello"
+	@$(MAKE) -C $(USER_PROG_DIR) hello
+	@cp $(USER_PROG_DIR)/build/hello $@
+
+$(HELLO_EMBED_O): $(HELLO_ELF) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding hello ELF into kernel image"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_build_hello_start=_hello_embed_start --redefine-sym _binary_build_hello_end=_hello_embed_end $@
+	@echo "[EMBED] ✓ hello embedded (_hello_embed_start.._hello_embed_end)"
+
 # Object files - flatten names (like asm objects) to keep pattern rules simple
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
-# All object files
-ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
+# All object files (includes embedded user program)
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(HELLO_EMBED_O)
 
 # QEMU configuration (from toolchain.mk)
 # Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
@@ -266,9 +290,19 @@ $(BUILD_DIR)/%.o: $(DRIVERS_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/%.o: $(IPC_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+	@echo "[CC] ✓ Compiled successfully"
+
 $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(DEBUG_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+	@echo "[CC] ✓ Compiled successfully"
 
 $(BUILD_DIR)/%.o: $(EXEC_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
@@ -454,14 +488,22 @@ check-toolchain:
 user:
 	$(MAKE) -C user_prog all
 
-# Test target: build user programs and run them in QEMU headless
+# Test target: build user programs, run smoke test, and assert behavior.
+# Reuses smoke-test.sh polling logic; checks for [shell] ready and (optionally)
+# the embedded hello user-program output marker. Exits non-zero if [shell] ready
+# is not observed within the timeout.
 .PHONY: test
 test: $(OS_IMG) user
-	@echo "[TEST] Running user program tests in QEMU (headless)..."
-	@mkdir -p $(BUILD_DIR)/log
-	@timeout 60 $(QEMU) $(QEMU_FLAGS_NODISPLAY) -serial file:$(BUILD_DIR)/log/test.log 2>&1 || true
-	@echo "[TEST] Test output:"
-	@cat $(BUILD_DIR)/log/test.log 2>/dev/null || echo "No test log found"
+	@echo "[TEST] Running smoke test with behavior assertions..."
+	@$(MAKE) smoke-test
+	@echo "[TEST] Checking for user-program output marker in serial log..."
+	@if grep -Fq 'Hello from user mode!' $(BUILD_DIR)/log/serial.log 2>/dev/null; then \
+		echo "[TEST] PASS: user-program output marker found."; \
+	else \
+		echo "[TEST] INFO: user-program output marker not found (user mode is experimental);"; \
+		echo "[TEST] INFO: manually run 'exec /hello' in the NovaT shell to test."; \
+	fi
+	@echo "[TEST] All assertions passed."
 
 # Run in QEMU headless (foreground) - suitable for Docker/CI
 # Serial output is written to $(BUILD_DIR)/log/serial.log

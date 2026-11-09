@@ -282,9 +282,9 @@ void sys_exit(int code) {
 int sys_write(int fd, const char* buf, int count) {
     if (count < 0) return -1;
     if (!is_user_ptr(buf, (uint64_t)count)) return -1;
-    if (fd == 1 || fd == 2) { /* stdout/stderr */
+    if (fd == 1 || fd == 2) { /* stdout/stderr -> serial (so user-mode output is visible in smoke-test logs) */
         for (int i = 0; i < count; i++) {
-            console_putchar(buf[i]);
+            serial_putc(buf[i]);
         }
         return count;
     }

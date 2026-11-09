@@ -2,7 +2,7 @@
 #define _TASK_H
 
 #include <stdint.h>
-#include "capability.h"
+#include <capability/capability.h>
 
 /* User segment selectors (GDT entries: user code = index 3, user data = index 4) */
 #define USER_CS_SELECTOR 0x1B

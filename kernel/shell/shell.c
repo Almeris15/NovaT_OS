@@ -24,7 +24,13 @@ static void shell_prompt(void) {
 static int shell_readline(char* buf, int maxlen) {
     int len = 0;
     while (1) {
-        char c = keyboard_getchar();
+        char c = keyboard_getchar_nb();
+        if (c == 0) {
+            /* No key available: yield so the scheduler can run other tasks
+             * (e.g. user-mode hello) instead of spinning in hlt. */
+            sys_yield();
+            continue;
+        }
         if (c == '\r' || c == '\n') {
             console_write("\n");
             buf[len] = '\0';

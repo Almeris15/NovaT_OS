@@ -53,8 +53,8 @@
 #include <string.h>
 #include <panic.h>
 #include <debug.h>
-#include <kgdb.h>
-#include <kdump.h>
+#include <debug/kgdb.h>
+#include <debug/kdump.h>
 #include <crypto.h>
 
 /* Architecture */

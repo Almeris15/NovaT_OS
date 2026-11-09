@@ -38,6 +38,9 @@ uint64_t timer_handler(void* frame_ptr) {
     ticks++;
     if (ticks % 100 == 0) {
         seconds++;
+#ifdef DEBUG_BUILD
+        serial_printf("[timer] heartbeat tick=%llu\n", ticks);
+#endif
     }
     /* Collect timer entropy for /dev/random */
     devfs_collect_timer_entropy();

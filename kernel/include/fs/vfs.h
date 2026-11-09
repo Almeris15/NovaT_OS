@@ -96,6 +96,9 @@ int vfs_rmdir(const char* path);
 /* Create empty memfs file/dir (helper) */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode);
 
+/* Register memfs under VFS and mount at /mem */
+int memfs_register_vfs(void);
+
 /* musl port helpers: seek/stat/dup by fd */
 int64_t vfs_lseek(int fd, int64_t offset, int whence);
 int vfs_fstat(int fd, vfs_stat_t* stat);
