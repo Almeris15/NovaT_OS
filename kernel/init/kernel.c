@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <drivers/console.h>
 #include <drivers/framebuffer.h>
 #include <debug.h>
@@ -16,7 +18,11 @@
 #include <arch/x86_64/syscall.h>
 #include <mm/vmm.h>
 #include <drivers/ata.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
+#include "boot_contract.h"
+#include "shell.h"
+#include <task/signal.h>
+#include <fs/devfs.h>
 #include "shell.h"
 #include <task/signal.h>
 #include <fs/devfs.h>
@@ -28,16 +34,11 @@
  * pre-STI debug spin without requiring a debugger. */
 volatile int __debug_sti_continue = 1;
 
-/* Temporary debug pause flag: when zero the kernel will spin after the
- * VGA dump to allow a debugger to attach. Set to 1 from GDB to resume.
- */
-volatile int __gdb_pause_after_vga = 0;
+/* Set to 0 from GDB to pause after the VGA dump for boot debugging. */
+volatile int __gdb_pause_after_vga = 1;
 
-/* Debug helper: when set (1) the kernel will halt after showing the
- * front page instead of continuing boot. Useful to inspect VGA output
- * without the scheduler or other subsystems running. Default=1 for
- * interactive debugging; set to 0 to continue normal boot. */
-volatile int __halt_after_frontpage = 1;
+/* Set to 1 from GDB to stop after the front page during boot debugging. */
+volatile int __halt_after_frontpage = 0;
 
 // Hybrid kernel scaffold: thin microkernel-like core with in-kernel services.
 // 64-bit long mode: GDT + IDT + Paging (done in bootloader)
@@ -190,7 +191,7 @@ void btrfs_placeholder(void);
 void scheduler_bootstrap(void);
 
 /* C entry point after early ASM init */
-void kmain_init(void) {
+void kmain_init(const boot_params_t* boot_params) {
     static int entered = 0;
     if (entered) {
         for (;;) {
@@ -238,7 +239,12 @@ void kmain_init(void) {
     /* Initialize paging/frame allocator and VMM, and map the kernel heap region
      * so the heap (malloc) can be used by task creation and other subsystems.
      */
-    paging_init_allocator();
+    if (!paging_init_allocator(boot_params)) {
+        serial_puts("[boot] Kernel rejected unsafe boot parameters; halting\n");
+        for (;;) {
+            __asm__ __volatile__("cli; hlt");
+        }
+    }
     debug_phase("before_vmm_init");
     serial_puts("[init] before vmm_init\r\n");
     /* Dump CR3 and the computed kernel virtual PML4 pointer to validate
@@ -518,9 +524,9 @@ void scheduler_bootstrap(void) {
     sh->priority = 30;
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    /* Unmask PIC now that IRQ handlers and task stacks are set up */
+    /* Enable keyboard IRQ1 only; keep the known-bad timer IRQ0 masked. */
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'P', %%al; out %%al, %%dx" ::: "dx", "al");
-    pic_set_masks(0x00, 0x00);
+    pic_set_masks(0xFD, 0xFF);
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'U', %%al; out %%al, %%dx" ::: "dx", "al");
 
     /* Dump VGA to serial so any VGA-only messages are captured */
@@ -650,5 +656,5 @@ void scheduler_bootstrap(void) {
      * into user-mode tasks. */
     __asm__ __volatile__("sti");
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'s', %%al; out %%al, %%dx" ::: "dx", "al");
-    scheduler_start(t4);
+    scheduler_start(sh);
 }

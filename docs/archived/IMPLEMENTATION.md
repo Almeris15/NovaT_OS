@@ -1,258 +1,45 @@
-# Implementation Details
+# Implementation Notes
 
-## Features Implemented
+This page describes the state of the source tree, not a claim that every subsystem runs in the booted OS. The verified end-to-end behavior is limited to building the separate BIOS/UEFI images and reaching the interactive shell in the documented QEMU profiles.
 
-### Signal Framework
+## Source areas
 
-- Signal registration via SYS_SIGNAL syscall (37)
-- Signal delivery via SYS_KILL syscall (41)
-- 20+ signal types (SIGTERM, SIGKILL, SIGUSR1, SIGUSR2, etc.)
-- Signal handlers with context preservation
+- `bootloader/boot.asm`: custom BIOS boot code.
+- `bootloader/uefi_loader.c`: UEFI application that loads the kernel, normalizes the memory map, and exits boot services.
+- `kernel/kernel.c`: normal kernel entry and initialization sequence.
+- `kernel/shell.c`: interactive shell.
+- `kernel/idt.*`, `kernel/pic.*`, `kernel/timer.*`: exception and interrupt code. Timer IRQ0 is left masked because of a known double-fault problem.
+- `kernel/task.*`, `kernel/usermode.*`, `kernel/elf.*`, `kernel/syscall.*`: task, user-mode, ELF, and syscall implementation code.
+- `kernel/block.*`, `kernel/drivers/ata.*`, `kernel/fs/vfs.*`, `kernel/fs/btrfs.*`: storage and filesystem implementation code.
+- `user_prog/`: separate user-program source tree and build.
 
-**Files:** kernel/syscall.c, kernel/task.c, kernel/task.h
+## Boot-integrated behavior
 
-### Pipe and IPC
+Both tested firmware paths establish enough CPU state to run the kernel and shell in QEMU. A subsystem being compiled into the full kernel is not evidence that it is initialized or usable. In particular, the normal boot path does not currently initialize the block/ATA driver, VFS, or syscall interface, and does not mount Btrfs.
 
-- Pipe creation via SYS_PIPE syscall (33)
-- 4KB ring buffer for each pipe
-- Inter-process communication between parent and child
-- Bidirectional data transfer
+The shell smoke test does not establish that `exec`, signals, pipes, device files, demand paging, or filesystem operations work. IRQ0 remains masked, so timer-driven preemption and timer-backed sleep are not available.
 
-**Files:** kernel/syscall.c, kernel/block.c, kernel/task.c
+## User programs
 
-### Device Files
-
-- `/dev/null` - Discard all writes
-- `/dev/zero` - Read unlimited zeros
-- `/dev/random` - Generate random bytes
-- `/dev/ttyN` - Virtual terminals
-
-**Files:** kernel/fs/vfs.c
-
-### Copy-on-Write Fork
-
-- Efficient fork() using CoW mechanism
-- Page-level copy tracking
-- Automatic page duplication on write
-- Memory optimization for process creation
-
-**Files:** kernel/paging.c, kernel/task.c, kernel/vmm.c
-
-### Environment Variables
-
-- getenv() - Retrieve environment variable
-- setenv() - Set environment variable
-- SYS_GETENV (42) and SYS_SETENV (43) syscalls
-- Process-level environment storage
-
-**Files:** kernel/syscall.c, kernel/task.c, kernel/libc.c
-
-### Shell Enhancements
-
-- `top` command - Show running tasks and memory
-- `date` command - Show system uptime
-- 18 total shell commands available
-
-**Files:** kernel/shell.c
-
----
-
-## User Test Programs
-
-All programs are 64-bit ELF binaries, statically linked with kernel libc.
-
-### test_signals
-
-Tests signal handling framework
-
-- Signal registration
-- Signal delivery
-- Process termination with signals
-
-**Run:** `exec /test_signals`
-
-### test_pipes
-
-Tests pipe and IPC functionality
-
-- Pipe creation
-- Data transfer
-- Inter-process communication
-
-**Run:** `exec /test_pipes`
-
-### test_fork
-
-Tests fork and copy-on-write
-
-- Process creation
-- Memory independence
-- Parent-child relationships
-
-**Run:** `exec /test_fork`
-
-### test_args_env
-
-Tests argc/argv and environment variables
-
-- Argument parsing
-- Environment variable access
-- Custom environment variables
-
-**Run:** `exec /test_args_env arg1 arg2 arg3`
-
-### test_files
-
-Tests file I/O and device files
-
-- File open/close/read/write
-- Device file access
-- Directory operations
-
-**Run:** `exec /test_files`
-
----
-
-## Shell Commands (18 Total)
-
-| Command | Purpose | Example |
-|---------|---------|---------|
-| help | Show command list | `help` |
-| clear | Clear screen | `clear` |
-| mem | Show free memory frames | `mem` |
-| ps | List running processes | `ps` |
-| top | Show processes and memory | `top` |
-| date | Show system uptime | `date` |
-| ls | List directory | `ls /` |
-| cd | Change directory | `cd /mem` |
-| pwd | Print working directory | `pwd` |
-| mkdir | Create directory | `mkdir /mem/test` |
-| cat | Print file contents | `cat /mem/file.txt` |
-| touch | Create empty file | `touch /mem/file.txt` |
-| rm | Remove file | `rm /mem/file.txt` |
-| echo | Print or write text | `echo hello > /mem/file.txt` |
-| exec | Execute user program | `exec /test_signals` |
-| kill | Send signal to process | `kill 5 15` |
-| testpipe | Test pipe functionality | `testpipe` |
-| testdev | Test device files | `testdev` |
-
----
-
-## Syscalls Implemented
-
-| Syscall | Number | Purpose |
-|---------|--------|---------|
-| SYS_SIGNAL | 37 | Register signal handler |
-| SYS_KILL | 41 | Send signal to process |
-| SYS_PIPE | 33 | Create pipe |
-| SYS_GETENV | 42 | Get environment variable |
-| SYS_SETENV | 43 | Set environment variable |
-
----
-
-## Building and Running
-
-### Build Kernel
+The user programs are compiled separately:
 
 ```bash
-cd c:\Users\Arthur\Documents\GitHub\NovaT_OS
-make clean
-make
+make -C user_prog
 ```
 
-### Build User Programs
+The generated files are placed under `user_prog/build/`. The root image build does not copy them into the OS image. The user-program ABI and kernel execution path should be treated as experimental until a documented install step and end-to-end tests are added.
+
+## Syscall interface
+
+Syscall definitions and dispatch code are in `kernel/syscall.h` and `kernel/syscall.c`. The syscall initializer is not called during normal boot, so definitions in source should not be read as available shell functionality. Consult the current header for the current numeric assignments; old syscall numbers and counts in previous documentation were incorrect.
+
+## Build and test
 
 ```bash
-cd user_programs
-make clean
-make
-```
-
-### Run
-
-```bash
+make clean && make
 make run
 ```
 
----
+The root Makefile uses host GNU tools by default, configurable through Make variables. `make run` invokes the configured QEMU executable with the BIOS raw image as an IDE disk; `make uefi-smoke-test` tests the separate FAT image under OVMF. The supported smoke-test result is reaching the interactive shell; it does not imply subsystem test coverage.
 
-## Testing
-
-### Verify Shell Commands
-
-```bash
-> help
-> top
-> date
-> ps
-```
-
-### Test All Features
-
-```bash
-> exec /test_signals    # Signal handling
-> exec /test_pipes      # Pipe IPC
-> exec /test_fork       # Process creation
-> exec /test_args_env hello world   # Arguments
-> exec /test_files      # File I/O
-```
-
----
-
-## Architecture
-
-**Kernel:**
-
-- 64-bit protected mode with paging
-- GDT, IDT, TSS for privilege levels
-- Preemptive scheduler with time-slice preemption
-- Memory management with demand paging
-- File system: BTRFS tree traversal
-
-**User Mode:**
-
-- Ring 3 privilege level
-- Syscall interface (51 syscalls total)
-- ELF64 program loading
-- Static libc linking
-
-**IPC & Signals:**
-
-- Signal framework for inter-process communication
-- Pipes for data transfer between processes
-- Device files for I/O abstraction
-
----
-
-## Key Files
-
-**Kernel:**
-
-- kernel/kernel.c - Main kernel entry
-- kernel/shell.c - Interactive shell (18 commands)
-- kernel/task.c - Process management
-- kernel/paging.c - Memory management
-- kernel/syscall.c - Syscall implementations
-
-**User Programs:**
-
-- user_programs/test_signals.c
-- user_programs/test_pipes.c
-- user_programs/test_fork.c
-- user_programs/test_args_env.c
-- user_programs/test_files.c
-
-**File System:**
-
-- kernel/fs/vfs.c - Virtual file system
-- kernel/fs/btrfs.c - BTRFS implementation
-
----
-
-## Status
-
-✓ Phase 2 features complete
-✓ 5 test programs created
-✓ 18 shell commands
-✓ 50+ syscalls
-✓ Full documentation
+For all current limitations and next acceptance criteria, see [Project Status](PROJECT_STATUS.md) and [Roadmap](ROADMAP.md).

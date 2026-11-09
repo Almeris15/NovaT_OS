@@ -513,6 +513,7 @@ static void cmd_bg(int argc, char* argv[]) {
 void shell_run(void) {
     char line[SHELL_BUF];
     char* argv[8];
+    serial_puts("[shell] ready\n");
     console_write("Simple shell. Type 'help'.\n");
     for (;;) {
         shell_prompt();

@@ -1,13 +1,118 @@
 #include <stdint.h>
 #include <string.h>
+#include <stdint.h>
+#include <string.h>
 #include <mm/paging.h>
+#include "serial.h"
 
-/* Page Frame Allocator uses the PHYS_MEMORY_START/END provided in paging.h */
+#define PAGE_SIZE           4096
+#define MAX_FRAMES          ((PHYS_MEMORY_END - PHYS_MEMORY_START) / PAGE_SIZE)
+
 #define PAGE_SIZE           4096
 #define MAX_FRAMES          ((PHYS_MEMORY_END - PHYS_MEMORY_START) / PAGE_SIZE)
 
 /* Bitmap for tracking allocated pages */
 static uint8_t frame_bitmap[(MAX_FRAMES + 7) / 8];
+
+extern uint8_t __kernel_start[];
+extern uint8_t __kernel_file_end[];
+extern uint8_t __kernel_end[];
+extern uint8_t _start[];
+
+static void set_frame_range(uint64_t start, uint64_t end, int allocated) {
+    if (start < PHYS_MEMORY_START) start = PHYS_MEMORY_START;
+    if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+    if (start >= end) return;
+
+    start = (start + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    end &= ~((uint64_t)PAGE_SIZE - 1);
+    for (uint64_t address = start; address < end; address += PAGE_SIZE) {
+        uint32_t frame = (uint32_t)((address - PHYS_MEMORY_START) / PAGE_SIZE);
+        uint8_t mask = (uint8_t)(1U << (frame & 7));
+        if (allocated) frame_bitmap[frame / 8] |= mask;
+        else frame_bitmap[frame / 8] &= (uint8_t)~mask;
+    }
+}
+
+static int validate_boot_params(const boot_params_t* boot_params,
+                                const boot_memory_region_t** regions_out) {
+    uintptr_t params_address = (uintptr_t)boot_params;
+    if (!boot_params ||
+        params_address < 0x1000U ||
+        params_address > 0x100000000ULL - sizeof(*boot_params) ||
+        boot_params->magic != BOOT_PARAMS_MAGIC ||
+        boot_params->version != BOOT_PARAMS_VERSION ||
+        boot_params->size != sizeof(*boot_params) ||
+        boot_params->boot_source > BOOT_SOURCE_UEFI ||
+        boot_params->memory_map_count == 0 ||
+        boot_params->memory_map_count > BOOT_MEMORY_MAP_MAX_ENTRIES ||
+        boot_params->memory_map_entry_size != sizeof(boot_memory_region_t) ||
+        boot_params->memory_map > 0x100000000ULL ||
+        boot_params->memory_map_count >
+            (0x100000000ULL - boot_params->memory_map) /
+                sizeof(boot_memory_region_t) ||
+        (boot_params->memory_map & 7U) != 0 ||
+        (boot_params->boot_source == BOOT_SOURCE_BIOS &&
+         (params_address != BOOT_PARAMS_PHYS_ADDR ||
+          boot_params->memory_map != BOOT_E820_MAP_PHYS_ADDR)) ||
+        (boot_params->boot_source == BOOT_SOURCE_UEFI &&
+         boot_params->boot_drive != UINT32_MAX)) {
+        return 0;
+    }
+
+    uint64_t kernel_start = (uint64_t)(uintptr_t)__kernel_start;
+    uint64_t kernel_file_end = (uint64_t)(uintptr_t)__kernel_file_end;
+    uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
+    if (boot_params->kernel_phys_start != kernel_start ||
+        boot_params->kernel_image_size != kernel_file_end - kernel_start ||
+        boot_params->kernel_memory_end != kernel_end ||
+    boot_params->kernel_entry != (uint64_t)(uintptr_t)_start ||
+    kernel_end <= kernel_start ||
+    kernel_file_end <= kernel_start ||
+    boot_params->kernel_entry < kernel_start ||
+    boot_params->kernel_entry >= kernel_file_end ||
+    kernel_end > PHYS_MEMORY_END ||
+        boot_params->kernel_image_size == 0 ||
+        boot_params->kernel_image_size > UINT32_MAX - 511U ||
+        boot_params->kernel_sector_count !=
+            (boot_params->kernel_image_size + 511U) / 512U) {
+        return 0;
+    }
+
+    const boot_memory_region_t* regions =
+        (const boot_memory_region_t*)(uintptr_t)boot_params->memory_map;
+    int kernel_covered = 0;
+    for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        uint64_t end;
+        if (region->length == 0 ||
+            region->base > UINT64_MAX - region->length ||
+            region->type == 0) {
+            return 0;
+        }
+        end = region->base + region->length;
+        if (!(region->attributes & 1U)) continue;
+
+        if (boot_params->boot_source == BOOT_SOURCE_UEFI &&
+            region->type == 2 &&
+            region->base <= kernel_start && end >= kernel_end) {
+            kernel_covered = 1;
+        }
+        if (region->type == BOOT_MEMORY_USABLE &&
+            region->base <= kernel_start && end >= kernel_end) {
+            kernel_covered = 1;
+        }
+        if (boot_params->boot_source == BOOT_SOURCE_BIOS &&
+            region->type != BOOT_MEMORY_USABLE &&
+            region->base < kernel_end && end > kernel_start) {
+            return 0;
+        }
+    }
+
+    if (!kernel_covered) return 0;
+    *regions_out = regions;
+    return 1;
+}
 
 /* Local helper to print 64-bit hex using serial (avoid external dependency) */
 static void paging_puthex64(uint64_t v) {
@@ -42,7 +147,8 @@ uint64_t paging_alloc_frame(void) {
 
 /* Free a physical page frame */
 void paging_free_frame(uint64_t addr) {
-    if (addr < PHYS_MEMORY_START || addr >= PHYS_MEMORY_END) {
+    if (addr < PHYS_MEMORY_START || addr >= PHYS_MEMORY_END ||
+        (addr & (PAGE_SIZE - 1)) != 0) {
         return;
     }
 
@@ -76,21 +182,45 @@ uint64_t* paging_create_page_table(void) {
     return pt;
 }
 
-/* Initialize memory tracking (mark kernel space as used) */
-void paging_init_allocator(void) {
-    /* Mark first 4 frames as used (bootloader + kernel start) */
-    for (uint32_t i = 0; i < 4; i++) {
-        uint32_t byte_idx = i / 8;
-        uint32_t bit_idx = i % 8;
-        frame_bitmap[byte_idx] |= (1 << bit_idx);
+/* Initialize frames only from enabled, firmware-reported usable regions. */
+int paging_init_allocator(const boot_params_t* boot_params) {
+    const boot_memory_region_t* regions;
+    if (!validate_boot_params(boot_params, &regions)) {
+        serial_puts("[boot] Invalid boot parameters or firmware memory map\n");
+        return 0;
     }
-    /* Diagnostic: print configured physical bounds at init */
-    extern void serial_puts(const char*);
-    serial_puts("[paging] init_allocator done; PHYS_MEMORY_START=");
+
+    memset(frame_bitmap, 0xFF, sizeof(frame_bitmap));
+    for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        if ((region->attributes & 1U) &&
+            region->type == BOOT_MEMORY_USABLE) {
+            set_frame_range(region->base, region->base + region->length, 0);
+        }
+    }
+    for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        if ((region->attributes & 1U) &&
+            region->type != BOOT_MEMORY_USABLE) {
+            set_frame_range(region->base, region->base + region->length, 1);
+        }
+    }
+
+    set_frame_range((uint64_t)(uintptr_t)__kernel_start,
+                    (uint64_t)(uintptr_t)__kernel_end, 1);
+    set_frame_range(0x00070000, 0x00076000, 1);
+
+    if (paging_free_frames() == 0) {
+        serial_puts("[boot] No allocatable frames in the supported physical range\n");
+        return 0;
+    }
+
+    serial_puts("[boot] Validated firmware memory map; usable frame allocator range=");
     paging_puthex64(PHYS_MEMORY_START);
-    serial_puts(" PHYS_MEMORY_END=");
+    serial_puts("..");
     paging_puthex64(PHYS_MEMORY_END);
     serial_puts("\n");
+    return 1;
 }
 
 /* Get number of free frames */

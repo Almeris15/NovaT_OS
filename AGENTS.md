@@ -2,14 +2,13 @@
 
 ## Project Overview
 
-64-bit x86 OS (bootloader + kernel + user mode + BTRFS). Two separate build systems: root `Makefile` builds the kernel, `user_programs/Makefile` builds user test programs.
+Experimental 64-bit x86 OS. BIOS and UEFI loaders reach the shell in separate QEMU profiles; physical hardware, user-mode, and Btrfs are not verified end-to-end. Two separate build systems: root `Makefile` builds the kernel images, and `user_prog/Makefile` builds user-program binaries without packaging them into an image.
 
 ## Toolchain
 
-- **Cross-compiler**: `/home/user/gcc-15.2.0-nolibc/x86_64-linux` (hardcoded path in both Makefiles)
-- **Assembler**: `/usr/bin/nasm`
-- **Emulator**: `/usr/bin/qemu-system-x86_64`
-- If the cross-compiler is missing, `make` will silently skip kernel compilation (build.sh) or fail at link time (Makefile).
+- **Compiler/binutils**: host `gcc`, `ld`, and `objcopy` by default; override with `CROSS_COMPILE` or individual variables.
+- **Assembler**: `nasm` from `PATH` by default.
+- **Emulator**: local `../qemu/build/qemu-system-x86_64` when present, otherwise `qemu-system-x86_64` from `PATH`.
 
 ## Build Commands
 
@@ -17,8 +16,15 @@
 # Full kernel build (from repo root)
 make clean && make
 
-# User programs (separate Makefile, must run from user_programs/)
-cd user_programs && make && cd ..
+# Clean build and bounded BIOS/QEMU shell smoke test
+make smoke-test
+
+# Build and smoke-test the UEFI/OVMF removable-media image
+make uefi-image
+make uefi-smoke-test
+
+# User programs (separate Makefile; not packaged into the OS image)
+make -C user_prog
 
 # Fast minimal build (for iteration/debugging)
 make MINIMAL=1 DEBUG=1
@@ -33,18 +39,21 @@ make rebuild
 make build-log
 ```
 
-**Critical**: User programs are built with a *separate* Makefile in `user_programs/`. They are **not** built by the root `make`. Both must be run to have a complete system.
+**Important**: User programs are built with a separate Makefile in `user_prog/`. They are not built or packaged by the root `make`; building both does not yet produce a verified runnable system.
 
 ## Run / Test
 
 ```bash
-make run          # Launch in QEMU (framebuffer)
+make run          # Launch the BIOS image in the configured QEMU profile
 make run-serial   # Launch with serial output + debug log
 make debug        # Launch paused for GDB (port 1234)
 ```
 
-- `make run` delegates to `scripts/shell/run.sh` (checks `build/os.img` exists)
+- `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
+- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` marker within 60 seconds
+- `make bootloader-test` checks stage-1 short reads, undersized disks, and invalid kernel signatures
+- `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -67,7 +76,7 @@ target remote :1234
 ## Key Architecture Points
 
 - **Kernel linked at 1 MiB** (`kernel/linker.ld`), user programs at `0x400000`
-- **User program ABI**: x86-64 System V, `rdi=argc`, `rsi=argv`, entry at `0x400000`
+- **User program ABI**: intended x86-64 System V convention; experimental and not verified end-to-end
 - **User libc**: `user_prog/libc/libc.c` (separate from kernel's `kernel/libc.c`)
 - **Kernel C files**: `kernel/*.c`, drivers in `kernel/drivers/`, filesystem in `kernel/fs/`
 - **Assembly**: `kernel/*.asm` (kernel_entry, gdt, idt, syscall) — compiled with NASM `elf64`
@@ -85,6 +94,9 @@ target remote :1234
 ## Known Limitations
 
 - Btrfs is read-only for root; writes go to `/mem` (memfs overlay) via Phase 1 in-memory CoW
+- Timer IRQ disabled (double fault on IRQ0)
+- Preemptive multitasking/scheduler not yet running (per README)
+- Btrfs parsing and `/mem` code are not integrated as a verified mounted filesystem in normal boot
 - No dynamic linking for user programs (static only)
 - DMA implemented but needs testing
 - Page faults in user mode sometimes panic instead of handling gracefully

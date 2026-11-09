@@ -1,64 +1,34 @@
-# NovaT OS – 64-bit Operating System
+# NovaT_OS
 
-A modern x86-64 OS with preemptive multitasking, BTRFS filesystem, user-mode execution, signals, and IPC.
+NovaT_OS is an experimental x86-64 operating system project. The custom BIOS and UEFI loaders reach the interactive kernel shell in separate headless QEMU profiles. Physical hardware has not been verified.
 
-## Features
+## What works today
 
-- **64-bit Long Mode** – Protected mode with paging, GDT, IDT, demand paging
-- **Multitasking** – Priority-based scheduler with time-slice preemption
-- **Memory Management** – Virtual memory (4-level page tables), heap allocator, demand paging
-- **Filesystem** – BTRFS with VFS abstraction (read support)
-- **User Mode** – Ring 3 execution with 50+ syscalls
-- **IPC & Signals** – Pipes, signal framework (20+ signal types), environment variables
-- **Device Files** – /dev/null, /dev/zero, /dev/random, /dev/ttyN
-- **Shell** – 18 built-in commands with interactive mode
-- **Process Control** – fork() with copy-on-write, exec(), kill()
-- **ELF Loading** – Execute 64-bit user programs with argc/argv
-- **Standard Library** – printf, malloc, string functions, syscall wrappers
+- The root build produces a raw BIOS disk image.
+- The image boots through the project loader in the documented local QEMU profile and reaches the shell.
+- The normal boot path leaves timer IRQ0 masked because timer delivery has caused a double fault.
+- The BIOS loader passes a versioned E820 boot contract; the VM path has been tested with 32, 64, and 128 MiB RAM.
+- The UEFI removable-media image uses OVMF and supplies the same normalized boot contract after exiting boot services.
 
-## Prerequisites
+Scheduler, user-mode, syscall, storage, VFS, and filesystem code is present in the source tree, but parts of it are not initialized by normal boot and have not been validated end-to-end. Treat these as development work, not working OS features.
 
-**Required:**
+## Build and run
 
-- NASM assembler
-- QEMU (x86_64)
-- Cross-compiler: `/home/user/gcc-15.2.0-nolibc/x86_64-linux`
-- GNU Make
-
-**Linux/macOS Installation:**
+The root `Makefile` builds the kernel image; it does not build or install user programs.
 
 ```bash
-# Ubuntu/Debian
-sudo apt install nasm qemu-system-x86 make gcc
-
-# macOS
-brew install nasm qemu make gcc
-```
-
-**Windows:**
-
-- Install NASM, QEMU, and use WSL2 or MSYS2 with the cross-compiler
-
-## Quick Start
-
-```bash
-# Build kernel and user programs
+make clean && make
 make clean && make
 cd user_prog && make
 cd ..
-
 # Run in QEMU
+make run
 make run
 ```
 
-In the kernel shell:
+Run the bounded BIOS/QEMU smoke test with `make smoke-test`; build and test the separate FAT removable-media image with `make uefi-image` and `make uefi-smoke-test`. The UEFI test defaults to `/usr/share/qemu/OVMF.fd` and accepts `OVMF=/path/to/OVMF.fd`. The Makefiles use host GNU tools by default; set `CROSS_COMPILE` or override `CC`, `LD`, and `OBJCOPY` for a cross-toolchain. `BUILD_DIR`, `OS_IMG`, `UEFI_IMG`, `IMAGE_SIZE_SECTORS`, and `QEMU` are configurable. The run target prefers `../qemu/build/qemu-system-x86_64` when present, otherwise it resolves `qemu-system-x86_64` from `PATH`. To see serial output, use `make run-serial`.
 
-```bash
-> help                    # Show 18 commands
-> top                     # Show tasks and memory
-> exec /test_signals      # Run signal test
-> exec /test_pipes        # Run pipe test
-```
+User-program sources have a separate build in [`user_prog/`](user_prog/). Building them does not add them to the OS image; end-to-end execution from the shell is not currently verified.
 
 ## Documentation
 
@@ -73,112 +43,22 @@ In the kernel shell:
 - **[docs/IMPROVEMENT_PLAN_NO_RETRO.md](docs/IMPROVEMENT_PLAN_NO_RETRO.md)** – Philosophy-aligned roadmap
 - **[docs/LONG_TERM_VISION.md](docs/LONG_TERM_VISION.md)** – Long-term vision (3-5 years)
 - **[docs/RUST_MIGRATION_PLAN.md](docs/RUST_MIGRATION_PLAN.md)** – C → Rust migration plan
+- **[docs/ROADMAP.md](docs/ROADMAP.md)** – milestones toward VM and bare-metal boot
+- **[docs/BOOT_CONTRACT.md](docs/BOOT_CONTRACT.md)** – BIOS/UEFI boot contract
+- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** – deployment limitations
+- **[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)** – source-tree map and integration status
+- **[docs/BTRFS_IMPLEMENTATION.md](docs/BTRFS_IMPLEMENTATION.md)** – Btrfs implementation details
+- **[docs/BTRFS_QUICK_REFERENCE.md](docs/BTRFS_QUICK_REFERENCE.md)** – Btrfs quick reference
 - **[user_prog/README.md](user_prog/README.md)** – User program examples
 
-## Project Structure
+## Current limitations
 
-```bash
-kernel/
-├── arch/x86_64/kernel_entry.asm  64-bit entry point
-├── arch/x86_64/gdt.c/.h/.asm     Global Descriptor Table
-├── arch/x86_64/idt.c/.h/.asm     Interrupt Descriptor Table
-├── arch/x86_64/pic.c/.h          PIC remap + interrupt control
-├── arch/x86_64/tss.c/.h          Task State Segment
-├── arch/x86_64/syscall.c/.h/.asm System call interface
-├── init/kernel.c                 Main kernel init (kmain_init)
-├── mm/paging.c/.h                Page frame allocator
-├── mm/heap.c/.h                  Kernel heap allocator
-├── mm/vmm.c/.h                   Virtual memory manager
-├── mm/cow.c/.h                   Copy-on-write
-├── task/task.c/.h                Task management + scheduler
-├── task/signal.c/.h              Signal framework
-├── task/sync.c/.h                Synchronization primitives
-├── task/ipc.c/.h                 Message queues / IPC
-├── task/pipe.c/.h                Pipe IPC
-├── task/capability.c/.h          Capability table
-├── drivers/ata.c/.h              ATA PIO/DMA driver
-├── drivers/block.c/.h            Block device layer
-├── drivers/block_cache.c/.h      LRU block cache
-├── drivers/console.c/.h          VGA text mode
-├── drivers/framebuffer.c/.h      Framebuffer driver
-├── drivers/keyboard.c/.h         PS/2 keyboard driver
-├── drivers/pci.c/.h              PCI enumeration
-├── drivers/serial.c/.h           COM1 serial port
-├── drivers/timer.c/.h            PIT timer driver
-├── exec/elf.c/.h                 ELF loader
-├── exec/usermode.c/.h            User mode transitions
-├── lib/crypto.c/.h               BLAKE2B implementation
-├── lib/debug.c/.h                Debug logging
-├── lib/panic.c/.h                Error handling
-├── lib/string.c/.h               String utilities
-├── lib/libc.c/.h                 Minimal libc
-├── shell/shell.c/.h              Interactive shell
-├── shell/minimal_shell.c         Minimal shell
-├── fs/vfs.c/.h                   Virtual filesystem
-├── fs/devfs.c/.h                 Device filesystem
-├── fs/btrfs/btrfs.c/.h           Btrfs filesystem
-├── fs/btrfs/btrfs_tree.c/.h      B-tree navigation
-├── fs/btrfs/btrfs_trans.c/.h     Btrfs transactions
-└── linker.ld                     Kernel linker script (linked at 1MiB)
-```
+- BIOS and OVMF UEFI boot are VM-tested only; no physical-machine firmware or device compatibility is claimed.
+- No physical reference machine has been tested. Generic bare-metal compatibility is not claimed.
+- Timer-based preemption is disabled.
+- Normal boot does not initialize the block/ATA and VFS stack or mount Btrfs.
+- User programs are built separately and are not packaged into the boot image.
+- `make iso` and `make bootable` produce artifacts but do not establish supported CD/USB boot paths. See [deployment limitations](docs/DEPLOYMENT.md).
+- Btrfs is read-only for root; writes go to `/mem` (memfs overlay) via Phase 1 in-memory CoW.
 
-user_prog/            – Test programs
-├── libc/              – User-mode libc
-│   ├── libc.c
-│   └── libc.h
-├── test_signals.c   – Signal handling
-├── test_pipes.c     – IPC with pipes
-├── test_fork.c      – Process creation
-├── test_args_env.c  – Arguments/env vars
-├── test_files.c     – File I/O
-├── calc.c           – Calculator
-├── fileutil.c       – File utilities
-├── editor.c         – Text editor
-├── test_mmap.c      – mmap tests
-└── test_dlopen.c    – Dynamic linking tests
-
-bootloader/         – 16-bit boot code
-scripts/            – Build scripts
-docs/               – Documentation
-
-## Shell Commands
-
-```bash
-help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe testdev
-```
-
-## Syscalls
-
-| Syscall | Purpose |
-| --------- | --------- |
-| SYS_EXEC (9) | Execute program |
-| SYS_EXEC_WITH_ARGS (10) | Execute with argc/argv |
-| SYS_FORK (11) | Fork process |
-| SYS_WAIT (12) | Wait for child |
-| SYS_KILL (13) | Send signal |
-| SYS_SIGNAL (14) | Register signal handler |
-| SYS_PIPE (15) | Create pipe for IPC |
-| SYS_GETENV (not in kernel) | Get env var via libc |
-| SYS_SETENV (not in kernel) | Set env var via libc |
-
-## Status
-
-**Working:**
-
-- ✅ Bootloader (BIOS LBA, 198 sectors)
-- ✅ 64-bit kernel (long mode, paging, GDT/IDT)
-- ✅ VGA console with front page display
-- ✅ Timer IRQ (IRQ0) + keyboard interrupts (IRQ1) and shell
-- ✅ **Preemptive multitasking** with priority-based scheduler
-- ✅ Signal framework, pipe IPC, device files
-- ✅ Copy-on-write fork, environment variables
-- ✅ Enhanced shell (18 commands)
-- ✅ 5 test programs
-- ✅ ATA Bus Master DMA, block cache, /dev/random+urandom
-- ✅ BTRFS Phase 1 in-memory write support
-
-**Known Issues:**
-
-- ⚠️ DMA needs testing
-- ⚠️ Page faults in user mode sometimes panic instead of handling gracefully
-- ⚠️ Btrfs is read-only for root; writes go to `/mem` (memfs overlay)
+The intended end goal and acceptance criteria are in the [roadmap](docs/ROADMAP.md).

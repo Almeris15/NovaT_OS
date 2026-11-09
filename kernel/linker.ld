@@ -12,6 +12,7 @@ SECTIONS
 {
   /* Load the kernel at 1 MiB */
   . = 1M;
+  __kernel_start = .;
 
   .text : ALIGN(4K) {
     *(.text*)
@@ -24,9 +25,13 @@ SECTIONS
   .data : ALIGN(4K) {
     *(.data*)
   } :data
+  __kernel_file_end = .;
 
   .bss : ALIGN(4K) {
+    __bss_start = .;
     *(.bss*)
     *(COMMON)
+    __bss_end = .;
   } :data
+  __kernel_end = .;
 }

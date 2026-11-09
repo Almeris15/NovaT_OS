@@ -24,32 +24,13 @@ $bootAsm = Join-Path $repoRoot 'bootloader/boot.asm'
 $bootBin = Join-Path $buildDir 'boot.bin'
 $imgPath = Join-Path $buildDir 'os.img'
 
-Write-Host '[build] Assembling bootloader (boot.asm -> boot.bin)'
-nasm -f bin $bootAsm -o $bootBin
-
-Write-Host '[build] Creating 1.44MB floppy image (os.img)'
-$size = 1474560 # 1.44MB
-$bytes = New-Object byte[] $size
-[IO.File]::WriteAllBytes($imgPath, $bytes)
-
-Write-Host '[build] Writing boot sector into os.img'
-$boot = [IO.File]::ReadAllBytes($bootBin)
-$img = [IO.File]::ReadAllBytes($imgPath)
-[Array]::Copy($boot, 0, $img, 0, [Math]::Min(512, $boot.Length))
-[IO.File]::WriteAllBytes($imgPath, $img)
-
 Write-Host '[build] Attempting 64-bit kernel build (requires x86_64-elf toolchain)...'
 
 $haveGcc = Get-Command x86_64-elf-gcc -ErrorAction SilentlyContinue
 $haveLd  = Get-Command x86_64-elf-ld  -ErrorAction SilentlyContinue
 
 if (-not $haveGcc -or -not $haveLd) {
-    Write-Host "[build] x86_64-elf toolchain not found in PATH" -ForegroundColor Yellow
-    Write-Host "[build] Run: .\scripts\setup-toolchain.ps1" -ForegroundColor Yellow
-    Write-Host "[build] Then retry: .\scripts\build.ps1" -ForegroundColor Yellow
-    Write-Host ""
-    Write-Host "[build] Bootloader completed. Kernel build skipped." -ForegroundColor Cyan
-    exit 0
+    throw 'x86_64-elf toolchain not found in PATH. Run .\scripts\setup-toolchain.ps1 and retry.'
 }
 
 $kerDir = Join-Path $repoRoot 'kernel'
@@ -224,10 +205,22 @@ $kerEntry = Join-Path $kerDir 'kernel_entry.asm'
     Write-Host '[build] Converting kernel.elf to flat binary'
     x86_64-elf-objcopy -O binary $kerElf $kerBin
 
-    Write-Host '[build] Writing kernel to disk image (sector 2+)'
+    Write-Host '[build] Assembling bootloader and creating disk image'
     $kernel = [IO.File]::ReadAllBytes($kerBin)
-    $img = [IO.File]::ReadAllBytes($imgPath)
-    [Array]::Copy($kernel, 0, $img, 512, $kernel.Length)
+    $kernelSectors = [int][Math]::Ceiling($kernel.Length / 512.0)
+    $imageSize = 1474560 # 1.44MB
+    $kernelOffset = 10 * 512
+    if ($kernelOffset + $kernel.Length -gt $imageSize) {
+        throw "Kernel image ($($kernel.Length) bytes) does not fit in the floppy image."
+    }
+    nasm -f bin "-DKERNEL_SECTORS=$kernelSectors" $bootAsm -o $bootBin
+    $boot = [IO.File]::ReadAllBytes($bootBin)
+    if ($boot.Length -gt $kernelOffset) {
+        throw "Bootloader ($($boot.Length) bytes) overlaps the kernel disk area."
+    }
+    $img = New-Object byte[] $imageSize
+    [Array]::Copy($boot, 0, $img, 0, $boot.Length)
+    [Array]::Copy($kernel, 0, $img, $kernelOffset, $kernel.Length)
     [IO.File]::WriteAllBytes($imgPath, $img)
 
 Write-Host "[build] Kernel built: $kerElf" -ForegroundColor Green
