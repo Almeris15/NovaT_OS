@@ -2,7 +2,7 @@
 # Usage: docker build -t novatos-build .
 #        docker run --rm -v $(pwd):/src novatos-build make
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
