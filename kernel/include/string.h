@@ -13,6 +13,7 @@ int strcmp(const char* s1, const char* s2);
 int strncmp(const char* s1, const char* s2, size_t n);
 int snprintf(char* buf, size_t size, const char* fmt, ...);
 char* strchr(const char* s, int c);
+char* strrchr(const char* s, int c);
 /* Safe copy that always NUL-terminates. Returns length of src. */
 size_t strlcpy(char* dest, const char* src, size_t size);
 /* Safe memcpy that checks destination capacity. Returns 0 on success, -1 on overflow. */

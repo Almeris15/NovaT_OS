@@ -31,6 +31,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 **Root Cause:** Hardware IRQ0 delivery corrupted stack/frame vs. manual `int $0x20` working.
 
 **Fix Applied:**
+
 1. **`kernel/idt.asm`**: Stack alignment in `irq_common` corrected — 176 bytes total (CPU 40 + stub 16 + 15 regs 120 = 176, 176 % 16 = 0 ✓)
 2. **`kernel/idt.asm`**: IST1 added for Double Fault handler (vector 8) to prevent triple faults
 3. **`kernel/timer.c`**: Simplified `timer_handler()` — minimal COM1 breadcrumb; calls `scheduler_tick()`
@@ -300,7 +301,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] **SSDT loading**: Load and parse secondary SSDTs
 - [ ] **PCIe enumeration**: Walk PCIe bus via ACPI _BBN methods
 - [ ] **Interrupt routing**: Map SCI/MSI/MSI-X via ACPI _PRT
-- [ ] **Power management**: _PRS/_PS0/_PS3 evaluation, _STA methods
+- [ ] **Power management**: _PRS/_PS0/_PS3 evaluation,_STA methods
 - [ ] **Register with kernel**: `acpi_init()` called from `kmain_init()` before other drivers
 - [x] Add `#include <drivers/acpi.h>` to `kernel/include/kernel.h`
 
@@ -412,7 +413,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 
 - ✅ Auto-detect toolchain via `CROSS_COMPILE` env var → `x86_64-elf-gcc` in PATH → `x86_64-linux-gcc` in PATH → fallback paths
 - ✅ `toolchain.mk` included by both Makefiles with common flags, validation, and targets
-- ✅ Dockerfile for reproducible builds (Ubuntu 24.04 + GCC 14.2 cross-compiler + QEMU)
+- ✅ Dockerfile for reproducible builds (Ubuntu 26.04 + GCC 15.2 host toolchain with x86_64-elf symlinks + NASM + QEMU 10.2.1). **Verified working**: `docker build -t novatos-build .` builds the kernel image end-to-end; `docker run --rm -v $(pwd):/src novatos-build make run` launches QEMU.
 - ✅ GitHub Actions CI (build, QEMU smoke test, Docker test, release on tag)
 - ✅ `make toolchain-check` target with clear error messages
 - ✅ `make info` shows full build configuration

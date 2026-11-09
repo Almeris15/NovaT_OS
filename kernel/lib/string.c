@@ -104,6 +104,20 @@ char* strchr(const char* s, int c) {
     return NULL;
 }
 
+char* strrchr(const char* s, int c) {
+    const char* last = NULL;
+    while (*s != '\0') {
+        if (*s == (char)c) {
+            last = s;
+        }
+        s++;
+    }
+    if ((char)c == '\0') {
+        return (char*)s;
+    }
+    return (char*)last;
+}
+
 /* Safe copy that always NUL-terminates. Returns length of src. */
 size_t strlcpy(char* dest, const char* src, size_t size) {
     size_t src_len = 0;

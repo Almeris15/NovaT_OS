@@ -14,6 +14,7 @@
 ## 🎯 Vision: A Capability-Based, Rust-First, Verified OS
 
 ### Target: NovaT_OS as a **Research-Grade, Production-Ready** OS
+
 - **Capability-based security** (like seL4, Fuchsia, Capsicum)
 - **Rust-first** with formal verification aspirations
 - **Hybrid microkernel** with user-space servers
@@ -50,7 +51,7 @@ cap_revoke(cap: Capability) -> bool
 ### 2. Formal Verification Targets
 
 | Component | Tool | Goal |
-|-----------|------|------|
+| ----------- | ------ | ------ |
 | **Memory allocator** | Prusti / Creusot | Prove no double-free, use-after-free, leaks |
 | **Page table operations** | Kani / Prusti | Prove no privilege escalation, correct mapping |
 | **Scheduler** | Creusot | Prove no starvation, priority inversion freedom |
@@ -87,7 +88,7 @@ async fn timer_irq() {
 ### 4. Memory Safety Everywhere
 
 | Layer | Approach |
-|-------|----------|
+| ------- | ---------- |
 | **Kernel** | Rust + `unsafe` only at FFI/hardware boundaries |
 | **Drivers** | Pure Rust (no `unsafe` except register access) |
 | **Userspace** | Rust std + musl, no C |
@@ -100,7 +101,7 @@ async fn timer_irq() {
 
 ### 5. Modern Graphics Stack
 
-```
+```bash
 ┌─────────────────────────────────────┐
 │         Compositor (User)           │  ← Wayland-style protocol
 ├─────────────────────────────────────┤
@@ -113,6 +114,7 @@ async fn timer_irq() {
 ```
 
 **Features:**
+
 - Vulkan/DRM-like explicit synchronization
 - HDR, VRR, multi-monitor
 - GPU compute via compute shaders (for ML, video encode)
@@ -122,7 +124,7 @@ async fn timer_irq() {
 ### 6. Distributed/Cluster Capabilities (Long-Term)
 
 | Feature | Description |
-|---------|-------------|
+| --------- | ------------- |
 | **Transparent IPC** | Capabilities work across network (like Erlang/CloudABI) |
 | **Process Migration** | Live migrate tasks between nodes |
 | **Distributed FS** | Btrfs-style replication across nodes |
@@ -133,7 +135,7 @@ async fn timer_irq() {
 ### 7. AI/ML Integration (Modern Workloads)
 
 | Feature | Implementation |
-|---------|----------------|
+| --------- | ---------------- |
 | **GPU Compute** | Vulkan compute / CUDA-like for inference |
 | **NPU Support** | Intel NPU, Apple Neural Engine drivers |
 | **Tensor IPC** | Zero-copy tensor sharing between processes |
@@ -143,7 +145,7 @@ async fn timer_irq() {
 
 ### 8. Immutable Root + Atomic Updates
 
-```
+```bash
 ┌─────────────────────────────────────┐
 │         A/B Root Partitions         │  ← Active / Staging
 ├─────────────────────────────────────┤
@@ -160,7 +162,7 @@ async fn timer_irq() {
 ### 9. Developer Experience: First-Class Tooling
 
 | Tool | Description |
-|------|-------------|
+| ------ | ------------- |
 | **`nova` CLI** | Build, test, deploy, debug unified command |
 | **Live Kernel REPL** | `nova repl` - inspect kernel state interactively |
 | **Time-Travel Debugging** | `rr`-style record/replay for kernel |
@@ -186,7 +188,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ### 11. Advanced Filesystem Features
 
 | Feature | Btrfs Extension / New |
-|---------|----------------------|
+| --------- | ---------------------- |
 | **Encryption** | Per-file/per-subvolume (fscrypt-style) |
 | **Deduplication** | Online, background, content-addressable |
 | **Tiering** | Hot data on NVMe, cold on HDD/Cloud |
@@ -197,7 +199,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 
 ### 12. Network Stack: Modern & Verified
 
-```
+```bash
 ┌─────────────────────────────────────┐
 │   Application (QUIC, HTTP/3, gRPC)  │
 ├─────────────────────────────────────┤
@@ -212,6 +214,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ```
 
 **Features:**
+
 - eBPF-like programmable packet filter (but Rust, verified)
 - QUIC-first, TCP as legacy
 - WireGuard built-in
@@ -221,7 +224,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ### 13. Observability & Introspection
 
 | Feature | Implementation |
-|---------|----------------|
+| --------- | ---------------- |
 | **Structured Logging** | Kernel emits JSON/MessagePack to ring buffer |
 | **Metrics** | Prometheus-compatible `/metrics` endpoint |
 | **Tracing** | OpenTelemetry-compatible, async context propagation |
@@ -232,7 +235,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 
 ### 14. Hardware Abstraction: Platform-Independent Kernel
 
-```
+```bash
 ┌─────────────────────────────────────┐
 │         Kernel Core (Arch-Neutral)  │  ← Scheduler, VM, IPC, Capabilities
 ├─────────────────────────────────────┤
@@ -249,7 +252,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ### 15. Security: Post-Quantum Ready
 
 | Area | Algorithm |
-|------|-----------|
+| ------ | ----------- |
 | **TLS/QUIC** | ML-KEM (Kyber), ML-DSA (Dilithium) |
 | **Secure Boot** | XMSS/LMS signatures for bootloader |
 | **Disk Encryption** | AES-256-GCM + Kyber for key exchange |
@@ -260,7 +263,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ## 📅 Long-Term Roadmap (3-5 Years)
 
 | Year | Milestone |
-|------|-----------|
+| ------ | ----------- |
 | **Year 1** | BTRFS Phase 2, Process Groups, Dynamic Linking, UEFI Boot, Rust Migration Start |
 | **Year 2** | Hybrid Kernel + Capability IPC, NVMe/XHCI/i915 Drivers, Security Features |
 | **Year 3** | Formal Verification (core subsystems), Async Kernel, Graphics Stack |
@@ -272,7 +275,7 @@ nova build --unikernel myapp --target x86_64-unknown-none
 ## 🎯 Success Metrics
 
 | Metric | Target |
-|--------|--------|
+| -------- | -------- |
 | **Boot Time** | < 500ms (UEFI → Shell) |
 | **Context Switch** | < 1µs |
 | **Syscall Latency** | < 200ns (async) |

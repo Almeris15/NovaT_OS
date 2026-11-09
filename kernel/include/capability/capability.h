@@ -3,6 +3,12 @@
 
 #include <stdint.h>
 
+/* Forward declarations to break circular dependency with task.h */
+struct task;
+typedef struct task task_t;
+
+#include <task/ipc.h>
+
 /* Capability rights - bitmask of allowed operations */
 #define CAP_RIGHT_READ      (1 << 0)  /* Can read from endpoint */
 #define CAP_RIGHT_WRITE     (1 << 1)  /* Can write to endpoint */
@@ -77,6 +83,7 @@ typedef struct {
 /* Endpoint object */
 typedef struct endpoint {
     uint64_t id;             /* Unique endpoint ID */
+    uint64_t gen;            /* Generation counter (anti-forgery) */
     uint32_t rights;         /* Default rights for new capabilities */
     struct task* owner;      /* Owning task */
     ipc_queue_t recv_queue;  /* Receive queue */
@@ -92,6 +99,15 @@ typedef struct {
 
 /* Initialize capability system */
 void cap_init(void);
+
+/* Initialize a capability table */
+void cap_table_init(cap_table_t* table);
+
+/* Install a capability into a task's table */
+int cap_install(task_t* task, capability_t cap, uint32_t obj_type);
+
+/* Get a capability from a task's table by slot */
+capability_t cap_get(task_t* task, int slot);
 
 /* Create a new endpoint */
 capability_t cap_endpoint_create(uint32_t default_rights);

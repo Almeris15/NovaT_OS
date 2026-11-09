@@ -11,6 +11,7 @@
 This document analyzes the current NovaT_OS implementation against the "Non-Retrocompatible OS Design" philosophy and provides a prioritized roadmap.
 
 **Current NovaT_OS** (as of Sep 2026) has **all Critical, High, and Medium priorities COMPLETE**:
+
 - ✅ Timer IRQ fixed, preemptive scheduler enabled
 - ✅ Stack guard pages + auto-growth (8MB max)
 - ✅ Page fault → SIGSEGV/SIGBUS signal delivery
@@ -22,8 +23,9 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 - ✅ 33+ syscalls with priority-based preemptive scheduler
 
 **Remaining Gaps vs Philosophy:**
+
 | Principle | Current State | Gap |
-|-----------|---------------|-----|
+| ----------- | --------------- | ----- |
 | **UEFI Only Boot** | BIOS/MBR for QEMU | **Critical** - Need UEFI for bare metal |
 | **Modern Language (Rust)** | Pure C | **Major** - Migration planned |
 | **Hybrid/Microkernel** | Monolithic | **Major** - IPC + user-space servers |
@@ -38,10 +40,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ## Updated Sprint Plan (Next Development Cycle)
 
 ### Sprint 1: BTRFS Phase 2 - Disk Persistence (3-4 weeks) 🎯 **TOP PRIORITY**
+
 **Goal:** Actual on-disk writes with crash consistency (WAL, extent allocation)
 
 | Task | Files | Notes |
-|------|-------|-------|
+| ------ | ------- | ------- |
 | Transaction log / WAL | `btrfs.c`, new `btrfs_trans.c` | Write-ahead logging for metadata; commit on `fsync`/`sync` |
 | Extent allocation | `btrfs.c`, `btrfs_alloc.c` | Free space tree, block group management |
 | Inode/item insertion | `btrfs_tree.c` | B-tree insert/delete for INODE_ITEM, DIR_ITEM, EXTENT_DATA |
@@ -54,10 +57,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 2: Process Groups & Job Control (2-3 weeks) 🎯 **HIGH PRIORITY**
+
 **Goal:** Shell job control (`fg`, `bg`, `Ctrl+Z`)
 
 | Task | Files | Notes |
-|------|-------|-------|
+| ------ | ------- | ------- |
 | Task fields (pgid, sid, tty) | `task.h`, `task.c` | Add process group, session, controlling terminal |
 | Syscalls | `syscall.c`, `syscall.h` | `setsid`, `setpgid`, `getpgid`, `tcgetpgrp`, `tcsetpgrp` |
 | Job control signals | `signal.c` | SIGTSTP, SIGTTIN, SIGTTOU, SIGCONT |
@@ -67,10 +71,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 3: Dynamic Linking - `ld.so` + musl (4-6 weeks) 🎯 **HIGH PRIORITY**
+
 **Goal:** Run dynamically linked programs
 
 | Phase | Tasks | Files |
-|-------|-------|-------|
+| ------- | ------- | ------- |
 | 3a: ELF Dynamic Sections | Parse `.dynsym`, `.dynstr`, `.rela.plt`, `.got.plt` | `elf.c`, `elf.h` |
 | 3b: Syscalls | `mmap` (MAP_SHARED), `mprotect`, `munmap`, `dlopen`, `dlsym`, `dlclose` | `syscall.c`, `vmm.c` |
 | 3c: `ld.so` | User-space dynamic linker (PT_INTERP) | `user_prog/ldso/` (new) |
@@ -81,10 +86,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 4: UEFI Bootloader + Bare Metal Prep (2-3 weeks, Parallel) 🎯 **CRITICAL FOR BARE METAL**
+
 **Goal:** UEFI boot for real hardware; keep BIOS for QEMU testing
 
 | Task | Files | Notes |
-|------|-------|-------|
+| ------ | ------- | ------- |
 | UEFI bootloader | `bootloader/bootx64.efi` | `gnu-efi` (C) - familiar, minimal |
 | GPT parsing + ESP | `bootloader/uefi_boot.c` | Locate kernel on EFI System Partition |
 | ExitBootServices handoff | `kernel/kernel_entry.asm` | Memory map, framebuffer, RSDP |
@@ -96,10 +102,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 5: Rust Migration (Incremental, Ongoing) 🎯 **LANGUAGE TARGET**
+
 **Goal:** Migrate kernel from C to Rust for memory safety
 
 | Phase | Approach | Notes |
-|-------|----------|-------|
+| ------- | ---------- | ------- |
 | 5a: Toolchain | Add `rustc` + `cargo` to `toolchain.mk` | `x86_64-unknown-none` target |
 | 5b: FFI Boundary | `extern "C"` for asm interfaces, `bindgen` for headers | Keep asm entry points in C/asm |
 | 5c: Core Subsystems First | Memory (paging, heap, vmm) → Sync → Task | Highest ROI for borrow checker |
@@ -111,10 +118,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 6: Hybrid Kernel + Capability IPC (3-4 weeks)
+
 **Goal:** Move filesystems/drivers to user-space servers
 
 | Component | Current | Target |
-|-----------|---------|--------|
+| ----------- | --------- | -------- |
 | Btrfs Driver | In-kernel | FS Server (user) |
 | Block Driver | In-kernel | Block Server (user) |
 | Device FS | In-kernel | Device Server (user) |
@@ -122,6 +130,7 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 | Graphics | None | Compositor/GPU Server (user) |
 
 **Implementation:**
+
 1. Design capability-based IPC (not POSIX pipes)
 2. Kernel IPC syscalls: `ipc_send`, `ipc_recv`, `ipc_call`
 3. Move Btrfs to user-space server first
@@ -129,10 +138,11 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 7: Modern Hardware Drivers (4-6 weeks)
+
 **Goal:** Custom drivers for target hardware (i7-8750H / NVMe / USB 3.x / i915)
 
 | Priority | Driver | Implementation |
-|----------|--------|----------------|
+| ---------- | -------- | ---------------- |
 | **P0** | **NVMe** | PCIe queue pairs, admin/submission queues, TRIM |
 | **P0** | **XHCI (USB 3.x)** | Capability registers, TRB rings, HID/Mass Storage |
 | **P1** | **i915 (Intel UHD 630)** | Modesetting + linear framebuffer (no 3D) |
@@ -144,8 +154,9 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ---
 
 ### Sprint 8: Security by Default (2-3 weeks)
+
 | Feature | Implementation |
-|---------|----------------|
+| --------- | ---------------- |
 | **Secure Boot** | UEFI signed bootloader, kernel module verification |
 | **SMEP/SMAP** | Enable in CR4 at boot, never disable |
 | **KPTI** | Kernel Page Table Isolation for syscalls |
@@ -159,7 +170,7 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ## Current Development Constraints
 
 | Constraint | Decision |
-|------------|----------|
+| ------------ | ---------- |
 | **QEMU Testing** | Keep BIOS bootloader (`boot.asm`) for QEMU |
 | **Bare Metal** | UEFI bootloader (`bootx64.efi`) for real hardware |
 | **Language** | **Rust** (not C++) - migrate incrementally via FFI |
@@ -180,8 +191,9 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ## Appendix: Migration Strategy (C → Rust)
 
 ### Files to Eventually Rewrite in Rust
+
 | Priority | Current C File | Target Rust Module |
-|----------|----------------|-------------------|
+| ---------- | ---------------- | ------------------- |
 | **P0** | `kernel/paging.c` | `kernel/memory/paging.rs` |
 | **P0** | `kernel/heap.c` | `kernel/memory/heap.rs` |
 | **P0** | `kernel/vmm.c` | `kernel/memory/vmm.rs` |
@@ -192,12 +204,14 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 | **P1** | `kernel/fs/devfs.c` | `server/device.rs` (user-space) |
 
 ### Files to Keep in C (FFI Boundary)
+
 - `kernel/kernel_entry.asm` - Assembly entry point
 - `kernel/idt.asm`, `kernel/gdt.asm`, `kernel/syscall.asm` - Assembly interrupts
 - `kernel/serial.c`, `kernel/console.c` - Simple drivers, low churn
 - `kernel/panic.c` - Panic handler
 
 ### Build System Updates Needed
+
 - `toolchain.mk`: Add `rustc`, `cargo`, `bindgen` detection
 - `Makefile`: Cargo integration for Rust crates
 - `Cargo.toml` at kernel root with `[target.x86_64-unknown-none]`
@@ -208,7 +222,7 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ## Decision Log
 
 | Decision | Choice | Rationale |
-|----------|--------|-----------|
+| ---------- | -------- | ----------- |
 | **Target Language** | **Rust** | Memory safety, no runtime, philosophy alignment |
 | **QEMU Boot** | Keep BIOS (`boot.asm`) | Testing velocity, familiar |
 | **Bare Metal Boot** | UEFI (`bootx64.efi`) | Philosophy mandate, Secure Boot |
@@ -223,7 +237,7 @@ This document analyzes the current NovaT_OS implementation against the "Non-Retr
 ## Quick Reference: Current Working Features (Ready for Next Sprints)
 
 | Subsystem | Status | Ready For |
-|-----------|--------|-----------|
+| ----------- | -------- | ----------- |
 | Scheduler | ✅ Preemptive | Process groups |
 | VMM | ✅ Demand paging, CoW | `mmap`, Rust migration |
 | Signals | ✅ 20+ signals, delivery | Job control |

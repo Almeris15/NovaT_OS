@@ -49,7 +49,15 @@ IMAGE_SIZE_SECTORS ?= 2880
 
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
+	-I$(KERNEL_DIR) \
 	-I$(KERNEL_DIR)/include \
+	-I$(KERNEL_DIR)/include/task \
+	-I$(KERNEL_DIR)/include/drivers \
+	-I$(KERNEL_DIR)/include/mm \
+	-I$(KERNEL_DIR)/include/fs \
+	-I$(KERNEL_DIR)/include/exec \
+	-I$(KERNEL_DIR)/include/capability \
+	-I$(KERNEL_DIR)/include/arch/x86_64 \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
 
@@ -69,23 +77,22 @@ ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 # C source files organized by subsystem
 MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
-	$(TASK_DIR)/capability.c $(TASK_DIR)/proc.c
+	$(TASK_DIR)/capability.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/xhci.c \
-	$(DRIVERS_DIR)/i915.c $(DRIVERS_DIR)/hda.c
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
 INIT_SRCS := $(INIT_DIR)/kernel.c
 ARCH_SRCS := $(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/tss.c \
 	$(ARCH_DIR)/syscall.c
-SHELL_SRCS := $(SHELL_DIR)/shell.c $(SHELL_DIR)/minimal_shell.c
+SHELL_SRCS := $(SHELL_DIR)/shell.c
 IPC_SRCS :=
-DEBUG_SRCS := $(KERNEL_DIR)/kgdb.c $(KERNEL_DIR)/kdump.c
+DEBUG_SRCS :=
 
 ifeq ($(MINIMAL),1)
 # Minimal kernel sources: essential entry, basic drivers and core subsystems
@@ -98,8 +105,8 @@ C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LI
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
 endif
 
-# Object files - use full paths to avoid conflicts
-C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES))
+# Object files - flatten names (like asm objects) to keep pattern rules simple
+C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
 # All object files
 ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS)
@@ -448,12 +455,15 @@ user:
 	$(MAKE) -C user_prog all
 
 # Test target: build user programs and run them in QEMU headless
-test: $(OS_IMG) user
-
-# Test target: build user programs and run them in QEMU headless
+.PHONY: test
 test: $(OS_IMG) user
 	@echo "[TEST] Running user program tests in QEMU (headless)..."
 	@mkdir -p $(BUILD_DIR)/log
 	@timeout 60 $(QEMU) $(QEMU_FLAGS_NODISPLAY) -serial file:$(BUILD_DIR)/log/test.log 2>&1 || true
 	@echo "[TEST] Test output:"
 	@cat $(BUILD_DIR)/log/test.log 2>/dev/null || echo "No test log found"
+
+# Run in QEMU headless (foreground) - suitable for Docker/CI
+# Serial output is written to $(BUILD_DIR)/log/serial.log
+.PHONY: run-headless
+run-headless: run-serial

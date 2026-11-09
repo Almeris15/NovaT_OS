@@ -5,6 +5,7 @@
 #include <mm/heap.h>
 #include <drivers/pci.h>
 #include <mm/paging.h>
+#include <string.h>
 
 static uint64_t disk_sector_count = 0;
 static int use_lba48 = 0;  /* Flag: 1 if disk supports LBA48 */
@@ -117,124 +118,9 @@ void ata_init(void) {
     ata_dma_init();
 }
 
-int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer) {
-    if (count == 0 || count > 256) {
-        serial_printf("[ata] Invalid sector count: %d\n", count);
-        return -1;
-    }
-    
-    ata_wait_ready();
-    
-    if (use_lba48 && lba >= (1ULL << 28)) {
-        /* LBA48 extended read command */
-        /* Write sector count (low then high byte) */
-        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
-        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
-        
-        /* LBA address (extended then basic) */
-        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
-        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
-        
-        /* Device select: 0xE0 = LBA mode, drive 0 */
-        outb(ATA_PRIMARY_HEAD, 0xE0);
-        
-        /* Issue LBA48 read command */
-        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_SECTORS_EXT);
-        
-        serial_printf("[ata] Reading %d sectors from LBA48 0x%llx\n", count, (uint64_t)lba);
-    } else {
-        /* LBA28 read command */
-        outb(ATA_PRIMARY_SECTOR, count);
-        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
-        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
-        
-        /* Issue LBA28 read command */
-        outb(ATA_PRIMARY_STATUS, ATA_CMD_READ_SECTORS);
-        
-        serial_printf("[ata] Reading %d sectors from LBA28 0x%x\n", count, lba);
-    }
-    
-    /* Read sectors */
-    uint16_t* data = (uint16_t*)buffer;
-    for (int sec = 0; sec < count; sec++) {
-        if (ata_wait_data() != 0) {
-            serial_printf("[ata] Read error at sector %d\n", lba + sec);
-            return -1;
-        }
-        
-        /* Read 256 words per sector (512 bytes / 2) */
-        for (int i = 0; i < 256; i++) {
-            data[sec * 256 + i] = inw(ATA_PRIMARY_DATA);
-        }
-    }
-    
-    return count;
-}
-
-int ata_write_sectors(uint32_t lba, uint16_t count, const void* buffer) {
-    if (count == 0 || count > 256) {
-        serial_printf("[ata] Invalid sector count: %d\n", count);
-        return -1;
-    }
-    
-    ata_wait_ready();
-    
-    if (use_lba48 && lba >= (1ULL << 28)) {
-        /* LBA48 extended write command */
-        /* Write sector count (low then high byte) */
-        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
-        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
-        
-        /* LBA address (extended then basic) */
-        outb(ATA_PRIMARY_SECTOR, (count >> 8) & 0xFF);
-        outb(ATA_PRIMARY_SECTOR, count & 0xFF);
-        outb(ATA_PRIMARY_LBA_LOW, ((uint64_t)lba >> 40) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, ((uint64_t)lba >> 32) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER + 1, (lba >> 24) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 16) & 0xFF);
-        outb(ATA_PRIMARY_LBA_LOW, (lba >> 8) & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, lba & 0xFF);
-        
-        /* Device select: 0xE0 = LBA mode, drive 0 */
-        outb(ATA_PRIMARY_HEAD, 0xE0);
-        
-        /* Issue LBA48 write command */
-        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_SECTORS_EXT);
-        
-        serial_printf("[ata] Writing %d sectors to LBA48 0x%llx\n", count, (uint64_t)lba);
-    } else {
-        /* LBA28 write command */
-        outb(ATA_PRIMARY_SECTOR, count);
-        outb(ATA_PRIMARY_LBA_LOW, lba & 0xFF);
-        outb(ATA_PRIMARY_CYLINDER, (lba >> 8) & 0xFF);
-        outb(ATA_PRIMARY_HEAD, 0xE0 | ((lba >> 24) & 0x0F));
-        
-        /* Issue LBA28 write command */
-        outb(ATA_PRIMARY_STATUS, ATA_CMD_WRITE_SECTORS);
-        
-        serial_printf("[ata] Writing %d sectors to LBA28 0x%x\n", count, lba);
-    }
-    
-    /* Write sectors */
-    const uint16_t* data = (const uint16_t*)buffer;
-    for (int sec = 0; sec < count; sec++) {
-        if (ata_wait_data() != 0) {
-            serial_printf("[ata] Write error at sector %d\n", lba + sec);
-            return -1;
-        }
-        
-        for (int i = 0; i < 256; i++) {
-            outw(ATA_PRIMARY_DATA, data[sec * 256 + i]);
-        }
-    }
-    
-    return count;
-}
+/* Forward declarations for PIO implementations (defined later) */
+int ata_read_pio(uint32_t lba, uint16_t count, void* buffer);
+int ata_write_pio(uint32_t lba, uint16_t count, const void* buffer);
 
 /* Build PRD (Physical Region Descriptor) table for DMA transfer */
 static void ata_build_prd(void* buffer, uint32_t count) {

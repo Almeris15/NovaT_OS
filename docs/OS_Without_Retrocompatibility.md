@@ -9,7 +9,7 @@ An operating system can choose not to preserve compatibility with older applicat
 “No retrocompatibility” is not a single technical setting. A project can make a different choice for each boundary:
 
 | Boundary | Possible policy decision |
-|---|---|
+| --- | --- |
 | Application ABI | Preserve selected stable interfaces, or require applications to be rebuilt |
 | Driver model | Support only a deliberately selected set of modern devices |
 | Firmware | Support UEFI, BIOS, or both as separate boot paths |

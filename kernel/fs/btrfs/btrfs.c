@@ -3,14 +3,15 @@
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
+#include <fs/vfs.h>
 #include <mm/heap.h>
 #include <panic.h>
 #include <string.h>
 #include <crypto.h>
 #include "btrfs_trans.h"
 
-static btrfs_fs_t btrfs_fs;
-static btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
+btrfs_fs_t btrfs_fs;
+btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
 
 void btrfs_init(void) {
     serial_puts("[btrfs] Initializing Btrfs filesystem support\n");
@@ -397,9 +398,6 @@ typedef struct {
     int valid;
 } dirty_node_t;
 
-static dirty_node_t dirty_nodes[BTRFS_MAX_DIRTY_NODES];
-static int dirty_node_count = 0;
-
 /* Track in-memory extent modifications per file */
 typedef struct {
     uint64_t inode_num;
@@ -409,63 +407,9 @@ typedef struct {
     int valid;
 } btrfs_extent_track_t;
 
-static btrfs_extent_track_t extent_tracks[BTRFS_MAX_EXTENTS_PER_FILE];
-static int extent_track_count = 0;
-
-/* Get or create a dirty node copy for CoW */
-static btrfs_node_t* get_dirty_node(uint64_t bytenr) {
-    /* Check if already dirty */
-    for (int i = 0; i < dirty_node_count; i++) {
-        if (dirty_nodes[i].valid && dirty_nodes[i].bytenr == bytenr) {
-            return &dirty_nodes[i].node;
-        }
-    }
-    /* Load original node */
-    btrfs_node_t* new_node = (btrfs_node_t*)malloc(sizeof(btrfs_node_t));
-    if (!new_node) return NULL;
-    if (btrfs_load_node(bytenr, new_node) != 0) {
-        free(new_node);
-        return NULL;
-    }
-    /* Add to dirty list */
-    if (dirty_node_count < BTRFS_MAX_DIRTY_NODES) {
-        dirty_nodes[dirty_node_count].bytenr = bytenr;
-        dirty_nodes[dirty_node_count].node = *new_node;
-        dirty_nodes[dirty_node_count].valid = 1;
-        dirty_node_count++;
-        return &dirty_nodes[dirty_node_count - 1].node;
-    }
-    free(new_node);
-    return NULL;
-}
-
-/* Find or allocate extent tracking entry */
-static btrfs_extent_track_t* get_extent_track(uint64_t inode_num, uint64_t logical_offset) {
-    for (int i = 0; i < extent_track_count; i++) {
-        if (extent_tracks[i].valid && extent_tracks[i].inode_num == inode_num && 
-            extent_tracks[i].logical_offset == logical_offset) {
-            return &extent_tracks[i];
-        }
-    }
-    if (extent_track_count < BTRFS_MAX_EXTENTS_PER_FILE) {
-        btrfs_extent_track_t* t = &extent_tracks[extent_track_count++];
-        t->inode_num = inode_num;
-        t->logical_offset = logical_offset;
-        t->length = 0;
-        t->data_bytenr = 0;
-        t->valid = 1;
-        return t;
-    }
-    return NULL;
-}
-
-/* Allocate in-memory buffer for extent data */
-static uint8_t* alloc_extent_data(uint64_t size) {
-    return (uint8_t*)malloc(size);
-}
-
 /* Create directory - Phase 1: in-memory tracking */
 int btrfs_mkdir(const char* path, uint32_t mode) {
+    (void)mode; /* Phase 1: mode not yet enforced */
     if (!path) return -1;
     serial_printf("[btrfs] mkdir %s (Phase 1: in-memory)\n", path);
     
@@ -607,7 +551,6 @@ int btrfs_write(int fd, const void* buffer, uint32_t size) {
 
     uint64_t pos = open_files[fd].position;
     uint64_t inode_num = open_files[fd].inode_num;
-    uint64_t file_size = open_files[fd].size;
 
     serial_printf("[btrfs] Write %u bytes to inode %llu at offset %llu (Phase 2: WAL + extent)\n", 
                   size, (unsigned long long)inode_num, (unsigned long long)pos);

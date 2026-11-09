@@ -7,6 +7,7 @@
 #include "btrfs_tree.h"
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
+#include <drivers/serial.h>
 #include <string.h>
 #include <crypto.h>
 #include <stddef.h>
@@ -39,6 +40,10 @@ typedef struct {
     uint64_t total_bytes;
     uint8_t  bitmap[BTRFS_BITMAP_WORDS]; /* Bit per block */
 } extent_bitmap_t;
+
+_Static_assert(sizeof(uint64_t) == 8, "uint64_t must be 8 bytes");
+_Static_assert(sizeof(wal_entry_t) == 8 + 4096 + 4096 + 4 + 4, "wal_entry_t size check");
+_Static_assert(sizeof(extent_bitmap_t) == 8 + BTRFS_BITMAP_WORDS, "extent_bitmap_t size check");
 
 /* Get bitmap block from filesystem */
 static extent_bitmap_t* btrfs_get_extent_bitmap(void) {
@@ -149,6 +154,7 @@ void btrfs_wal_abort(void) {
  * ============================================================ */
 
 uint64_t btrfs_alloc_extent(uint64_t min_blocks, uint64_t* out_blocknr) {
+    (void)min_blocks; /* Phase 1: extent allocation not yet size-constrained */
     extent_bitmap_t* bitmap = btrfs_get_extent_bitmap();
     uint64_t block = extent_alloc_block(bitmap);
     if (block == (uint64_t)-1) {
@@ -163,99 +169,6 @@ uint64_t btrfs_alloc_extent(uint64_t min_blocks, uint64_t* out_blocknr) {
 void btrfs_free_extent(uint64_t blocknr) {
     extent_bitmap_t* bitmap = btrfs_get_extent_bitmap();
     extent_free_block(bitmap, blocknr);
-}
-
-/* ============================================================
- * btrfs_write with WAL + extent allocation
- * ============================================================ */
-
-int btrfs_write(int fd, const void* buffer, uint32_t size) {
-    if (fd < 0 || fd >= BTRFS_MAX_OPEN_FILES) return -1;
-    if (!open_files[fd].in_use) return -1;
-    if (!buffer || size == 0) return 0;
-
-    uint64_t pos = open_files[fd].position;
-    uint64_t inode_num = open_files[fd].inode_num;
-    uint64_t file_size = open_files[fd].size;
-
-    serial_printf("[btrfs] Write %u bytes to inode %llu at offset %llu (Phase 2: WAL + extent)\n", 
-                  size, (unsigned long long)inode_num, (unsigned long long)pos);
-
-    /* Phase 2: Allocate extents from disk and use WAL */
-    
-    /* Calculate how many 4KB blocks we need */
-    uint32_t blocks_needed = (size + 4095) / 4096;
-    
-    /* Allocate extents from the block allocator */
-    uint64_t first_block = 0;
-    if (blocks_needed > 0) {
-        first_block = btrfs_alloc_extent(blocks_needed, NULL);
-        if (first_block == 0) {
-            serial_puts("[btrfs] Write failed: no free extents\n");
-            return -1;
-        }
-        serial_printf("[btrfs] Allocated extent at block %llu\n", (unsigned long long)first_block);
-    }
-    
-    /* Register the modification in WAL before writing */
-    int rc = btrfs_wal_begin((uint64_t)fd << 32 | pos, NULL, (void*)buffer);
-    if (rc != 0) return -1;
-    
-    /* For inline data or regular extents, write data via block cache */
-    uint32_t remaining = size;
-    uint8_t* out = (uint8_t*)buffer;
-    
-    while (remaining > 0) {
-        uint32_t this_block = (remaining >= 4096) ? 4096 : remaining;
-        uint32_t lba = (uint32_t)((first_block * 4096) / 512); /* Convert block to LBA */
-        uint32_t lba_off = (uint32_t)((first_block * 4096) % 512);
-        
-        /* Write block to block cache (will be flushed later) */
-        int write_rc = block_cache_write(btrfs_fs.device, lba, out);
-        if (write_rc != 512) {
-            serial_puts("[btrfs] Write block cache failed\n");
-            btrfs_wal_abort();
-            return -1;
-        }
-        
-        out += this_block;
-        remaining -= this_block;
-        first_block++; /* Move to next allocated block */
-    }
-    
-    /* Update in-memory tracking */
-    open_files[fd].position = pos + size;
-    if (pos + size > open_files[fd].size) {
-        open_files[fd].size = pos + size;
-    }
-    
-    /* Commit WAL to persist changes to disk */
-    btrfs_wal_commit();
-    
-    /* Update generation number in superblock for atomic update */
-    btrfs_fs.sb.generation++;
-    /* Re-calculate checksum after all modifications */
-    uint8_t calc_csum[32];
-    blake2b(calc_csum, 32, (uint8_t*)&btrfs_fs.sb, 4096);
-    memcpy(btrfs_fs.sb.checksum, calc_csum, 32);
-    
-    serial_puts("[btrfs] Write complete: WAL committed, generation incremented\n");
-    
-    return (int)size;
-}
-
-/* ============================================================
- * btrfs_sync: Flush WAL and sync cache to disk
- * ============================================================ */
-
-int btrfs_sync(void) {
-    int rc = btrfs_wal_commit();
-    if (rc == 0) {
-        serial_puts("[btrfs] sync: WAL committed + block cache synced\n");
-        /* Flush block cache to device */
-        block_cache_sync(btrfs_fs.device);
-    }
-    return rc;
 }
 
 /* ============================================================

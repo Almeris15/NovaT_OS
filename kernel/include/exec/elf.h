@@ -2,6 +2,7 @@
 #define _ELF_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "task.h"
 
 /* Basic ELF header structures */
@@ -181,7 +182,9 @@ typedef struct {
 #define ELF64_ST_TYPE(info) ((info) & 0xF)
 
 /* Dynamic linking structures */
-typedef struct {
+typedef struct dynlib dynlib_t;
+
+struct dynlib {
     const char* name;              /* Library name (DT_NEEDED) */
     void* base_addr;               /* Load address */
     uint64_t dyn_addr;             /* .dynamic section address */
@@ -200,8 +203,8 @@ typedef struct {
     uint64_t init_arraysz;         /* .init_array size */
     uint64_t fini_array;           /* .fini_array address */
     uint64_t fini_arraysz;         /* .fini_array size */
-    struct dynlib* next;           /* Next library in chain */
-} dynlib_t;
+    dynlib_t* next;                /* Next library in chain */
+};
 
 /* Dynamic linker state */
 typedef struct {
@@ -232,3 +235,5 @@ int elf_apply_relocations(dynlib_t* lib, const elf64_rela_t* rela, size_t count,
 
 /* Symbol lookup */
 void* elf_lookup_symbol(const char* name, dynlib_t* start);
+
+#endif

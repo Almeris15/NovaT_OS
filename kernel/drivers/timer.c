@@ -39,10 +39,6 @@ uint64_t timer_handler(void* frame_ptr) {
     if (ticks % 100 == 0) {
         seconds++;
     }
-    /* Breadcrumb every 100 ticks via direct COM1 (no serial_printf) */
-    if ((ticks % 100) == 0) {
-        __asm__ __volatile__("mov $0x3F8, %%dx; mov $'H', %%al; out %%al, %%dx" ::: "dx", "al");
-    }
     /* Collect timer entropy for /dev/random */
     devfs_collect_timer_entropy();
     /* Call scheduler tick if scheduler is running */

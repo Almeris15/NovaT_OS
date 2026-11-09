@@ -1,55 +1,69 @@
 # NovaT_OS Dockerfile - Reproducible build environment
-# Usage: docker build -t novatos-build .
-#        docker run --rm -v $(pwd):/src novatos-build make
+#
+# Build the image:
+#   docker build -t novatos-build .
+#
+# Build the OS image:
+#   docker run --rm -v $(pwd):/src novatos-build make
+#
+# Build and test in QEMU (headless, foreground - recommended for Docker):
+#   docker run --rm -v $(pwd):/src novatos-build make run-serial
+#
+# Bounded smoke test (exits 0 when the [shell] ready marker is seen):
+#   docker run --rm -v $(pwd):/src novatos-build make smoke-test
+#
+# UEFI image + test:
+#   docker run --rm -v $(pwd):/src novatos-build make uefi-image
+#   docker run --rm -v $(pwd):/src novatos-build make uefi-smoke-test OVMF=/usr/share/qemu/OVMF.fd
 
 FROM ubuntu:26.04
 
-# Prevent interactive prompts
+# Prevent interactive prompts during package install
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install build dependencies
+#   build-essential  - gcc, make, libc headers (host tools for UEFI loader build)
+#   binutils         - host binutils (symlinked to x86_64-elf-*)
+#   nasm             - assembler for kernel/bootloader asm
+#   qemu-system-x86  - QEMU emulator (provides qemu-system-x86_64)
+#   qemu-utils       - disk image utilities
+#   git, wget        - source fetching
+#   ca-certificates  - HTTPS for wget
+#   python3          - UEFI image helper scripts (create-uefi-image.py, etc.)
+#   parted           - UEFI disk image partitioning (uefi-img target)
+#   dosfstools       - mkfs.fat for UEFI ESP partition (uefi-img target)
+#   procps           - ps command used by smoke-test.sh
+#   xorriso          - ISO image creation (make iso)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    binutils \
     nasm \
     qemu-system-x86 \
     qemu-utils \
     git \
     wget \
     ca-certificates \
+    python3 \
+    parted \
+    dosfstools \
+    procps \
+    xorriso \
     && rm -rf /var/lib/apt/lists/*
 
-# Build and install cross-compiler (x86_64-elf-gcc)
-# Using GCC 14.x with newlib
-ENV CROSS_PREFIX=/opt/cross
-ENV TARGET=x86_64-elf
-ENV PATH="${CROSS_PREFIX}/bin:${PATH}"
+# NovaT_OS builds with -ffreestanding -nostdlib, so the host gcc/binutils
+# work directly as a bare-metal cross toolchain. No x86_64-elf-* symlinks
+# are needed; toolchain.mk falls back to host gcc when no cross-compiler is
+# found in PATH.
 
-RUN mkdir -p /tmp/toolchain && cd /tmp/toolchain && \
-    wget -q https://ftp.gnu.org/gnu/binutils/binutils-2.42.tar.gz && \
-    tar xf binutils-2.42.tar.gz && \
-    mkdir build-binutils && cd build-binutils && \
-    ../binutils-2.42/configure --target=${TARGET} --prefix=${CROSS_PREFIX} --with-sysroot --disable-nls --disable-werror && \
-    make -j$(nproc) && make install && \
-    cd /tmp/toolchain && \
-    wget -q https://ftp.gnu.org/gnu/gcc/gcc-15.3.0/gcc-15.3.0.tar.gz && \
-    tar xf gcc-14.2.0.tar.gz && \
-    cd gcc-14.2.0 && \
-    ./contrib/download_prerequisites && \
-    cd .. && \
-    mkdir build-gcc && cd build-gcc && \
-    ../gcc-14.2.0/configure --target=${TARGET} --prefix=${CROSS_PREFIX} --disable-nls --enable-languages=c --without-headers --with-newlib && \
-    make -j$(nproc) all-gcc && make -j$(nproc) all-target-libgcc && \
-    make install-gcc && make install-target-libgcc && \
-    rm -rf /tmp/toolchain
-
-# Verify toolchain
-RUN ${TARGET}-gcc --version && \
-    ${TARGET}-ld --version && \
+# Verify toolchain is functional
+RUN gcc --version && \
+    ld --version && \
     nasm --version && \
-    qemu-system-x86_64 --version
+    qemu-system-x86_64 --version && \
+    python3 --version
 
-# Set working directory
+# Set working directory (mount your repo here with -v)
 WORKDIR /src
 
-# Default command
+# Default command: build the OS image
 CMD ["make"]

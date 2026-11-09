@@ -171,9 +171,9 @@ fn main() {
 RUST_KERNEL := $(BUILD_DIR)/libnovatos_kernel.a
 
 $(RUST_KERNEL): kernel/Cargo.toml kernel/src/**/*.rs kernel/build.rs
-	@echo "[CARGO] Building Rust kernel..."
-	@cd kernel && cargo build --target x86_64-novatos.json --release
-	@cp kernel/target/x86_64-novatos/release/libnovatos_kernel.a $(RUST_KERNEL)
+ @echo "[CARGO] Building Rust kernel..."
+ @cd kernel && cargo build --target x86_64-novatos.json --release
+ @cp kernel/target/x86_64-novatos/release/libnovatos_kernel.a $(RUST_KERNEL)
 
 ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(RUST_KERNEL)
 ```
@@ -185,6 +185,7 @@ ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(RUST_KERNEL)
 ### 1.1 Memory Model & Primitives (`kernel/src/mm/`)
 
 **Files to create:**
+
 - `kernel/src/mm/mod.rs` - Module declarations
 - `kernel/src/mm/page.rs` - Physical page frame management
 - `kernel/src/mm/frame.rs` - Frame allocator (bitmap-based)
@@ -194,6 +195,7 @@ ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(RUST_KERNEL)
 - `kernel/src/mm/heap.rs` - Locked heap allocator
 
 **Key types:**
+
 ```rust
 // kernel/src/mm/page.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,12 +216,14 @@ pub struct FrameAllocator {
 ### 1.2 Port `paging.c` → `paging.rs`
 
 **Migration strategy:**
+
 1. Create `kernel/src/paging.rs` with identical page table structures
 2. Keep C version for now, call Rust via FFI
 3. Verify with existing tests
 4. Switch over
 
 **Critical functions to port:**
+
 - `vmm_create_page_table()`
 - `vmm_map_page()` / `vmm_unmap_page()`
 - `vmm_get_physical()`
@@ -229,6 +233,7 @@ pub struct FrameAllocator {
 ### 1.3 Port `heap.c` → `heap.rs`
 
 **Use `linked_list_allocator` or custom bump/linked-list allocator:**
+
 ```rust
 use linked_list_allocator::LockedHeap;
 
@@ -243,6 +248,7 @@ pub fn heap_init(start: VirtAddr, size: usize) {
 ### 1.4 Port `vmm.c` → `vmm.rs`
 
 **Higher-level VMM operations:**
+
 - Kernel heap management
 - User stack guard pages
 - Stack auto-growth on page fault
@@ -255,6 +261,7 @@ pub fn heap_init(start: VirtAddr, size: usize) {
 ### 2.1 Port `sync.c` → `sync.rs`
 
 **Primitives to implement:**
+
 ```rust
 // spinlock.rs
 pub struct Spinlock<T> { ... }
@@ -428,7 +435,7 @@ novatos-user = { path = "../kernel/user_api" }
 
 ### 7.1 Design
 
-```
+```bash
 ┌─────────────────────────────────────┐
 │           Kernel                    │
 │  - Scheduling                       │
@@ -513,7 +520,7 @@ bindgen::Builder::default()
 
 ## Migration Order & Dependencies
 
-```
+```bash
 Phase 0: Toolchain ✓ (Foundation)
     │
     ├─→ Phase 1: Memory (paging, heap, vmm)
@@ -538,7 +545,7 @@ Phase 0: Toolchain ✓ (Foundation)
 ## Risk Mitigation
 
 | Risk | Mitigation |
-|------|------------|
+| ------ | ------------ |
 | Build system complexity | Keep Makefile as primary, Cargo as secondary for Rust crate |
 | FFI boundary bugs | Extensive unit tests at each boundary; use `#[repr(C)]` strictly |
 | Assembly compatibility | Define `Context` struct in Rust matching asm exactly; add compile-time assertions |

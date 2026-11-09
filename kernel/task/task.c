@@ -11,7 +11,7 @@
 #include <task/signal.h>
 
 /* Global task state */
-static task_t* task_head = NULL;
+task_t* task_head = NULL;
 static uint32_t next_pid = 1;
 static task_t* current_task = NULL;
 static uint64_t scheduler_ticks = 0;

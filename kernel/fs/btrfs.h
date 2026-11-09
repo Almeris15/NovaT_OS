@@ -129,6 +129,8 @@ typedef struct {
     const char* device;       /* Block device name (e.g., "ata0") */
 } btrfs_fs_t;
 
+extern btrfs_fs_t btrfs_fs;
+
 /* File handle */
 typedef struct {
     uint64_t inode_num;       /* Inode number */
@@ -136,6 +138,9 @@ typedef struct {
     uint64_t size;            /* File size */
     int in_use;               /* Whether this FD is open */
 } btrfs_file_t;
+
+/* Open file table */
+extern btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
 
 /* Initialize btrfs filesystem */
 void btrfs_init(void);

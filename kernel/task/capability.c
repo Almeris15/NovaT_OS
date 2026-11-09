@@ -1,5 +1,6 @@
 #include <capability/capability.h>
 #include <task/task.h>
+#include <arch/x86_64/syscall.h>
 #include <mm/heap.h>
 #include <drivers/serial.h>
 #include <string.h>

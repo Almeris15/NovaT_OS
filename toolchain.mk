@@ -7,14 +7,20 @@
 # 3. x86_64-linux-* in PATH (Linux cross-compiler)
 # 4. Hardcoded fallback path (original location)
 
-# Allow override via environment or command line
+# Allow override via environment or command line.
+# CROSS_COMPILE is a path prefix: $(CROSS_COMPILE)gcc must exist.
+# Detection priority:
+# 1. Explicit CROSS_COMPILE environment variable
+# 2. x86_64-elf-gcc in PATH -> directory containing it
+# 3. x86_64-linux-gcc in PATH -> directory containing it
+# 4. Hardcoded fallback paths
 CROSS_COMPILE ?= $(shell if [ -n "$$CROSS_COMPILE" ]; then echo "$$CROSS_COMPILE"; \
-	elif command -v x86_64-elf-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-elf-gcc))/.."; \
-	elif command -v x86_64-linux-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-linux-gcc))/.."; \
-	elif [ -d "/home/user/gcc-15.2.0-nolibc/x86_64-linux" ]; then echo "/home/user/gcc-15.2.0-nolibc/x86_64-linux"; \
-	elif [ -d "/opt/cross/x86_64-elf" ]; then echo "/opt/cross/x86_64-elf"; \
-	elif [ -d "$$HOME/cross/x86_64-elf" ]; then echo "$$HOME/cross/x86_64-elf"; \
-	elif [ -d "/usr/local/cross/x86_64-elf" ]; then echo "/usr/local/cross/x86_64-elf"; \
+	elif command -v x86_64-elf-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-elf-gcc))/"; \
+	elif command -v x86_64-linux-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-linux-gcc))/"; \
+	elif [ -d "/home/user/gcc-15.2.0-nolibc/x86_64-linux" ]; then echo "/home/user/gcc-15.2.0-nolibc/x86_64-linux/"; \
+	elif [ -d "/opt/cross/x86_64-elf" ]; then echo "/opt/cross/x86_64-elf/"; \
+	elif [ -d "$$HOME/cross/x86_64-elf" ]; then echo "$$HOME/cross/x86_64-elf/"; \
+	elif [ -d "/usr/local/cross/x86_64-elf" ]; then echo "/usr/local/cross/x86_64-elf/"; \
 	else echo ""; fi)
 
 # Toolchain binaries
@@ -24,16 +30,9 @@ CC := x86_64-elf-gcc
 LD := x86_64-elf-ld
 OBJCOPY := x86_64-elf-objcopy
 else
-CC := $(CROSS_COMPILE)/bin/x86_64-elf-gcc
-LD := $(CROSS_COMPILE)/bin/x86_64-elf-ld
-OBJCOPY := $(CROSS_COMPILE)/bin/x86_64-elf-objcopy
-# Fallback to x86_64-linux- if -elf- not found
-ifneq ($(wildcard $(CC)),)
-else
-	CC := $(CROSS_COMPILE)/bin/x86_64-linux-gcc
-	LD := $(CROSS_COMPILE)/bin/x86_64-linux-ld
-	OBJCOPY := $(CROSS_COMPILE)/bin/x86_64-linux-objcopy
-endif
+CC := $(CROSS_COMPILE)x86_64-elf-gcc
+LD := $(CROSS_COMPILE)x86_64-elf-ld
+OBJCOPY := $(CROSS_COMPILE)x86_64-elf-objcopy
 endif
 
 # Assembler (NASM) - try to find in PATH
@@ -48,6 +47,7 @@ OPTIMIZE := -O2
 DEBUG ?= 0
 ifeq ($(DEBUG),1)
 OPTIMIZE := -Og -g
+KERNEL_CFLAGS += -DDEBUG_BUILD
 endif
 
 # Enable optional VMM debug prints at build time by setting VMM_DEBUG=1
@@ -61,9 +61,12 @@ CFLAGS += -DMINIMAL
 endif
 
 # Common C compiler flags for kernel
+# -Werror is enabled to treat all warnings as errors; this is the cheapest
+# way to catch real bugs early. Add -Wno-<warning> here only for specific,
+# documented exceptions.
 KERNEL_CFLAGS := -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib \
 		 -mno-red-zone -mcmodel=kernel \
-		 -Wall -Wextra $(OPTIMIZE) -fno-stack-protector -fno-omit-frame-pointer
+		 -Wall -Wextra -Werror $(OPTIMIZE) -fno-stack-protector -fno-omit-frame-pointer
 
 # Common C compiler flags for user programs
 USER_CFLAGS := -fno-builtin -ffreestanding -mcmodel=large -fPIE -c -I../libc

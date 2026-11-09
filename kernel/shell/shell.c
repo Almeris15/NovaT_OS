@@ -499,12 +499,14 @@ static void cmd_jobs(void) {
 }
 
 static void cmd_fg(int argc, char* argv[]) {
+    (void)argc; (void)argv;
     /* For simplicity, just list jobs - full implementation needs job tracking */
     console_write("fg: not fully implemented yet\n");
     cmd_jobs();
 }
 
 static void cmd_bg(int argc, char* argv[]) {
+    (void)argc; (void)argv;
     /* For simplicity, just list jobs - full implementation needs job tracking */
     console_write("bg: not fully implemented yet\n");
     cmd_jobs();

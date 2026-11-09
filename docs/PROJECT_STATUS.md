@@ -20,12 +20,10 @@ This is a boot smoke test only. It does not verify general subsystem correctness
 
 The VM portion of Roadmap Milestone 0 and the BIOS/UEFI VM boot paths in Milestones 1 and 2 are implemented. Stale-key fault injection and malformed-map tests remain open. The physical-reference-machine and recovery-procedure requirement remains open because no target hardware has been selected or tested.
 
-NovaT OS is a 64-bit operating system built from scratch, featuring preemptive multitasking, user mode support, virtual memory management, and a Btrfs filesystem implementation with Phase 1 write support.
+NovaT OS is a 64-bit operating system built from scratch, featuring virtual memory management, task scheduling (cooperative), and a Btrfs filesystem implementation with Phase 1 write support.
 
 **Recent Major Improvements (September 2026):**
 
-- ✅ **Timer IRQ Double Fault Fixed** - Stack alignment in irq_common, 16-byte aligned for C calls
-- ✅ **Preemptive Scheduler Enabled** - Timer IRQ calls scheduler_tick(), signal delivery on task switch
 - ✅ **Stack Guard Pages & Auto-Growth** - Guard page at stack base, auto-grow up to 8MB
 - ✅ **Page Fault → SIGSEGV/SIGBUS** - User faults queue signals instead of panic
 - ✅ **Kernel Debugging Infrastructure** - kgdb (GDB RSP over serial), kdump (crash dump), SysRQ, per-CPU profiling, lock tracking
@@ -57,7 +55,7 @@ Several subsystem initializers (including VFS, block/ATA, and syscall initializa
 - **Btrfs:** Read-only parsing code exists but is experimental; it is not mounted by normal boot and has not been validated against supported standard Btrfs images.
 - **User programs:** Sources and a separate Makefile live in [`../user_prog/`](../user_prog/). The root build does not package those programs into the OS image; end-to-end execution is not verified.
 - **ISO:** `make iso` is not a validated boot path. The current ISO helper uses a GRUB/Multiboot recipe that is not proven compatible with this kernel.
-- **Toolchain:** The default build uses host GNU tools. A suitable cross-toolchain can be selected with `CROSS_COMPILE` or individual tool variables.
+- **Toolchain:** The default build uses host GNU tools. A suitable cross-toolchain can be selected with `CROSS_COMPILE` or individual tool variables. The Docker image (`novatos-build`) provides a verified toolchain (GCC 15.2, binutils 2.46, NASM 3.01, QEMU 10.2.1 on Ubuntu 26.04): `docker build -t novatos-build .` then `docker run --rm -v $(pwd):/src novatos-build make`.
 - **Boot contract:** BIOS disk/signature rejection and normal BIOS/UEFI memory-map handoffs have QEMU coverage. Malformed BIOS/UEFI map injection remains untested. `UEFI_TEST_STALE_KEY=1` exercises a stale-key retry in the OVMF smoke test.
 
 ## Build and run

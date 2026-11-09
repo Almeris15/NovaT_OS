@@ -33,22 +33,6 @@ void debug_init(void) {
 void debug_set_level(log_level_t level) {
     if (level <= LOG_NONE) {
         current_log_level = level;
-        /* Avoid calling LOG_* macros here (they call back into debug_log)
-         * because debug_set_level may be called very early in boot and
-         * nested logging has caused issues. Emit a single COM1 breadcrumb
-         * indicating the new level instead. */
-        char mark = '?';
-        switch (level) {
-            case LOG_TRACE: mark = 'T'; break;
-            case LOG_DEBUG: mark = 'D'; break;
-            case LOG_INFO:  mark = 'I'; break;
-            case LOG_WARN:  mark = 'W'; break;
-            case LOG_ERROR: mark = 'E'; break;
-            case LOG_FATAL: mark = 'F'; break;
-            case LOG_NONE:  mark = 'N'; break;
-            default: mark = '?'; break;
-        }
-        __asm__ __volatile__("mov $0x3F8, %%dx; mov %0, %%al; out %%al, %%dx" :: "r"(mark) : "dx", "al");
     }
 }
 
@@ -171,3 +155,85 @@ void debug_log(log_level_t level, const char* file, int line, const char* func, 
     serial_putc('\n');
     va_end(args);
 }
+
+/* Simple formatted print to serial (no level/location prefix) */
+void debug_print(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    for (const char* p = fmt; *p; p++) {
+        if (*p == '%' && *(p + 1)) {
+            p++;
+            switch (*p) {
+                case 'd': {
+                    int value = va_arg(args, int);
+                    serial_printf("%d", value);
+                    break;
+                }
+                case 's': {
+                    const char* str = va_arg(args, const char*);
+                    if (str) serial_puts(str);
+                    else serial_puts("(null)");
+                    break;
+                }
+                case 'c': {
+                    int ch = va_arg(args, int);
+                    serial_putc((char)ch);
+                    break;
+                }
+                case '%': {
+                    serial_putc('%');
+                    break;
+                }
+                default:
+                    serial_putc('%');
+                    serial_putc(*p);
+                    break;
+            }
+        } else {
+            serial_putc(*p);
+        }
+    }
+    va_end(args);
+}
+
+#ifdef DEBUG_BUILD
+/* Debug-only serial output: compiled in only when DEBUG_BUILD is defined */
+void serial_debug(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    for (const char* p = fmt; *p; p++) {
+        if (*p == '%' && *(p + 1)) {
+            p++;
+            switch (*p) {
+                case 'd': {
+                    int value = va_arg(args, int);
+                    serial_printf("%d", value);
+                    break;
+                }
+                case 's': {
+                    const char* str = va_arg(args, const char*);
+                    if (str) serial_puts(str);
+                    else serial_puts("(null)");
+                    break;
+                }
+                case 'c': {
+                    int ch = va_arg(args, int);
+                    serial_putc((char)ch);
+                    break;
+                }
+                case '%': {
+                    serial_putc('%');
+                    break;
+                }
+                default:
+                    serial_putc('%');
+                    serial_putc(*p);
+                    break;
+            }
+        } else {
+            serial_putc(*p);
+        }
+    }
+    va_end(args);
+}
+#endif

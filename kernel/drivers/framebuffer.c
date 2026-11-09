@@ -392,3 +392,24 @@ void fb_console_get_cursor(uint32_t* x, uint32_t* y) {
     if (x) *x = console_x;
     if (y) *y = console_y;
 }
+
+/* Write raw bytes to the framebuffer (used by /dev/fb device) */
+int framebuffer_write(const void* buf, uint32_t sz, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp) {
+    (void)w; (void)h; (void)p;
+    if (!buf || !fb_info.base) return -1;
+    if (bpp != 32) return -1;  /* Only support 32-bit for now */
+
+    uint32_t* fb = (uint32_t*)fb_info.base;
+    const uint32_t* src = (const uint32_t*)buf;
+    uint32_t pixels = sz / 4;  /* 32-bit = 4 bytes per pixel */
+
+    /* Clamp to framebuffer dimensions */
+    uint32_t max_pixels = fb_info.width * fb_info.height;
+    if (pixels > max_pixels) pixels = max_pixels;
+
+    for (uint32_t i = 0; i < pixels; i++) {
+        fb[i] = src[i];
+    }
+
+    return (int)(pixels * 4);
+}

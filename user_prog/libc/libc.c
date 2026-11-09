@@ -1,5 +1,40 @@
-/* relocated userland libc (moved from kernel/libc.c) */
+/*
+ * user_prog/libc/libc.c - User-space libc
+ *
+ * This file provides the full libc for user programs running in NovaT_OS.
+ * It is NOT the kernel-side libc; that lives in kernel/lib/libc.c.
+ *
+ * User-space responsibilities:
+ *   - Complete syscall wrappers (all 34 syscalls)
+   - String functions (strlen, strcpy, strcmp, memcpy, memset, etc.)
+   - Memory allocation (malloc, free, realloc, calloc)
+   - Formatted output (printf, snprintf, sprintf, vprintf)
+   - Environment variables (getenv, setenv, unsetenv, putenv)
+   - Integer conversion (atoi, ltoa)
+   - Utility functions (abs, min, max)
+   - Dynamic linking stubs (dlopen, dlsym, dlclose)
+   - Memory mapping (mmap, munmap)
+   - Memory protection (mprotect)
+   - Capability IPC (cap_create, cap_grant, cap_revoke, ipc_*)
+   - Job control (setsid, setpgid, getpgid, tcgetpgrp, tcsetpgrp)
+ *
+ * The kernel-side libc (kernel/lib/libc.c) is a minimal shim that provides
+ * only what the kernel needs internally: syscall wrappers, environment
+ * variables, and low-level serial I/O. User programs must use this file,
+ * not kernel/lib/libc.c.
+ *
+ * Syscall ABI (x86-64 System V convention):
+ *   rax = syscall number
+ *   rdi = arg1, rsi = arg2, rdx = arg3, r10 = arg4, r8 = arg5, r9 = arg6
+ *   Return value in rax, error if negative.
+ */
+
 #include "libc.h"
+
+_Static_assert(sizeof(pid_t) == 4, "pid_t must be 32-bit");
+_Static_assert(sizeof(off_t) == 8, "off_t must be 64-bit");
+_Static_assert(STDOUT_FILENO == 1, "STDOUT_FILENO must be 1");
+_Static_assert(IPC_MAX_DATA == 120, "IPC_MAX_DATA must be 120");
 
 /* Generic syscall wrapper */
 uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {

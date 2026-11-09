@@ -1,12 +1,31 @@
-/* Userland libc relocated to `user_prog/libc/`.
- * This shim remains to avoid accidental build breakage in scripts
- * that reference `kernel/lib/libc.c`. Prefer `user_prog/libc/libc.c`.
+/*
+ * kernel/lib/libc.c - Kernel-side libc shim
+ *
+ * This file provides the minimal libc subset needed by the kernel itself.
+ * It is NOT the user-space libc; that lives in user_prog/libc/libc.c.
+ *
+ * Kernel-side responsibilities:
+ *   - Syscall wrappers (stat, unlink, exec, fork, wait, kill, signal, pipe)
+   - Environment variables (getenv, setenv, unsetenv, putenv)
+   - Low-level I/O (write -> serial port)
+ *
+ * String functions (strlen, strcpy, strcmp, memcpy, memset, etc.) are
+ * provided by kernel/lib/string.c.
+ * Memory allocation (malloc, free, realloc, calloc) is provided by
+ * kernel/mm/heap.c.
+ * Formatted output (printf, snprintf, etc.) is provided by kernel/lib/debug.c.
+ *
+ * User programs must NOT include or link against this file. They should
+ * use user_prog/libc/libc.c instead.
  */
 
 #include "libc.h"
+#include <drivers/serial.h>
 
-/* Empty shim - real implementation is in user_prog/libc/libc.c */
+_Static_assert(sizeof(pid_t) == 4, "pid_t must be 32-bit");
+_Static_assert(STDOUT_FILENO == 1, "STDOUT_FILENO must be 1");
 
+/* Syscall wrappers - kernel-side */
 
 int stat(const char* path, vfs_stat_t* st) {
     return (int)_syscall2(SYS_STAT, (uint64_t)path, (uint64_t)st);
@@ -64,7 +83,6 @@ int setenv(const char* name, const char* value, int overwrite) {
     int idx = __env_find(name);
     if (idx >= 0) {
         if (!overwrite) return 0;
-        /* Replace existing */
         size_t nlen = strlen(name) + 1;
         size_t vlen = strlen(value) + 1;
         char* ndup = (char*)malloc(nlen);
@@ -117,304 +135,14 @@ int putenv(char* string) {
     return rc;
 }
 
-/* ============ String Functions ============ */
+/* ============ Low-level I/O ============ */
 
-size_t strlen(const char* s) {
-    size_t len = 0;
-    while (s && s[len]) len++;
-    return len;
-}
-
-char* strcpy(char* dest, const char* src) {
-    char* orig = dest;
-    while (*src) {
-        *dest++ = *src++;
+int write(int fd, const void* buf, size_t count) {
+    (void)fd;
+    if (!buf || count == 0) return 0;
+    const char* p = (const char*)buf;
+    for (size_t i = 0; i < count; i++) {
+        serial_putc(p[i]);
     }
-    *dest = '\0';
-    return orig;
-}
-
-int strcmp(const char* s1, const char* s2) {
-    while (*s1 && *s2 && *s1 == *s2) {
-        s1++;
-        s2++;
-    }
-    return (unsigned char)*s1 - (unsigned char)*s2;
-}
-
-int strncmp(const char* s1, const char* s2, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        if (!s1[i] || !s2[i] || s1[i] != s2[i])
-            return (unsigned char)s1[i] - (unsigned char)s2[i];
-    }
-    return 0;
-}
-
-char* strcat(char* dest, const char* src) {
-    while (*dest) dest++;
-    while (*src) {
-        *dest++ = *src++;
-    }
-    *dest = '\0';
-    return dest;
-}
-
-char* strncat(char* dest, const char* src, size_t n) {
-    while (*dest) dest++;
-    for (size_t i = 0; i < n && src[i]; i++) {
-        *dest++ = src[i];
-    }
-    *dest = '\0';
-    return dest;
-}
-
-char* strdup(const char* s) {
-    size_t len = strlen(s) + 1;
-    char* dup = (char*)malloc(len);
-    if (dup) memcpy(dup, s, len);
-    return dup;
-}
-
-void* memcpy(void* dest, const void* src, size_t n) {
-    uint8_t* d = (uint8_t*)dest;
-    const uint8_t* s = (const uint8_t*)src;
-    for (size_t i = 0; i < n; i++) {
-        d[i] = s[i];
-    }
-    return dest;
-}
-
-void* memset(void* s, int c, size_t n) {
-    uint8_t* p = (uint8_t*)s;
-    for (size_t i = 0; i < n; i++) {
-        p[i] = (uint8_t)c;
-    }
-    return s;
-}
-
-/* ============ Memory Allocation ============ */
-
-/* Simple heap allocator - uses a free list */
-#define HEAP_SIZE (64 * 1024)  /* 64KB heap for user programs */
-#define ALLOC_MAGIC 0xDEADBEEF
-
-typedef struct alloc_header {
-    uint32_t magic;
-    size_t size;
-    int is_free;
-    struct alloc_header* next;
-} alloc_header_t;
-
-static uint8_t __heap[HEAP_SIZE] = {0};
-static alloc_header_t* __heap_free_list = NULL;
-
-static void __heap_init(void) {
-    if (__heap_free_list) return;  /* Already initialized */
-    alloc_header_t* hdr = (alloc_header_t*)__heap;
-    hdr->magic = ALLOC_MAGIC;
-    hdr->size = HEAP_SIZE - sizeof(alloc_header_t);
-    hdr->is_free = 1;
-    hdr->next = NULL;
-    __heap_free_list = hdr;
-}
-
-void* malloc(size_t size) {
-    if (size == 0) return NULL;
-    if (!__heap_free_list) __heap_init();
-
-    alloc_header_t* curr = __heap_free_list;
-    alloc_header_t* best = NULL;
-
-    /* Find best-fit free block */
-    while (curr) {
-        if (curr->is_free && curr->size >= size) {
-            if (!best || curr->size < best->size) {
-                best = curr;
-            }
-        }
-        curr = curr->next;
-    }
-
-    if (!best) return NULL;  /* Out of memory */
-
-    /* Split block if large enough */
-    if (best->size > size + sizeof(alloc_header_t) + 16) {
-        alloc_header_t* new_hdr = (alloc_header_t*)((uint8_t*)best + sizeof(alloc_header_t) + size);
-        new_hdr->magic = ALLOC_MAGIC;
-        new_hdr->size = best->size - size - sizeof(alloc_header_t);
-        new_hdr->is_free = 1;
-        new_hdr->next = best->next;
-        best->next = new_hdr;
-        best->size = size;
-    }
-
-    best->is_free = 0;
-    return (void*)((uint8_t*)best + sizeof(alloc_header_t));
-}
-
-void free(void* ptr) {
-    if (!ptr) return;
-    alloc_header_t* hdr = (alloc_header_t*)((uint8_t*)ptr - sizeof(alloc_header_t));
-    if (hdr->magic != ALLOC_MAGIC) return;  /* Invalid pointer */
-    hdr->is_free = 1;
-
-    /* Coalesce adjacent free blocks */
-    alloc_header_t* curr = __heap_free_list;
-    while (curr && curr->next) {
-        if (curr->is_free && curr->next->is_free) {
-            curr->size += sizeof(alloc_header_t) + curr->next->size;
-            curr->next = curr->next->next;
-        } else {
-            curr = curr->next;
-        }
-    }
-}
-
-void* calloc(size_t nmemb, size_t size) {
-    size_t total = nmemb * size;
-    void* ptr = malloc(total);
-    if (ptr) {
-        memset(ptr, 0, total);
-    }
-    return ptr;
-}
-
-void* realloc(void* ptr, size_t size) {
-    if (!ptr) return malloc(size);
-    if (size == 0) { free(ptr); return NULL; }
-
-    alloc_header_t* hdr = (alloc_header_t*)((uint8_t*)ptr - sizeof(alloc_header_t));
-    if (hdr->magic != ALLOC_MAGIC) return NULL;
-
-    if (hdr->size >= size) return ptr;  /* Block is large enough */
-
-    void* new_ptr = malloc(size);
-    if (!new_ptr) return NULL;
-    memcpy(new_ptr, ptr, hdr->size);
-    free(ptr);
-    return new_ptr;
-}
-
-/* ============ Printf Implementation ============ */
-
-static int __vsnprintf(char* buf, size_t size, const char* fmt, __builtin_va_list args) {
-    size_t written = 0;
-    const char* p = fmt;
-
-    while (*p && written < size - 1) {
-        if (*p != '%') {
-            buf[written++] = *p++;
-            continue;
-        }
-
-        p++;  /* Skip '%' */
-        if (!*p) break;
-
-        switch (*p) {
-        case 'd': {
-            int val = __builtin_va_arg(args, int);
-            char nbuf[32];
-            int nlen = 0;
-            if (val < 0) {
-                buf[written++] = '-';
-                val = -val;
-            }
-            if (val == 0) {
-                nbuf[nlen++] = '0';
-            } else {
-                int tmp = val;
-                while (tmp > 0) {
-                    nbuf[nlen++] = '0' + (tmp % 10);
-                    tmp /= 10;
-                }
-            }
-            for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
-                buf[written++] = nbuf[i];
-            }
-            break;
-        }
-        case 's': {
-            const char* str = __builtin_va_arg(args, const char*);
-            while (*str && written < size - 1) {
-                buf[written++] = *str++;
-            }
-            break;
-        }
-        case 'c': {
-            int val = __builtin_va_arg(args, int);
-            buf[written++] = (char)val;
-            break;
-        }
-        case 'x': {
-            unsigned int val = __builtin_va_arg(args, unsigned int);
-            const char* hex = "0123456789abcdef";
-            char nbuf[16];
-            int nlen = 0;
-            if (val == 0) {
-                nbuf[nlen++] = '0';
-            } else {
-                while (val > 0) {
-                    nbuf[nlen++] = hex[val & 0xF];
-                    val >>= 4;
-                }
-            }
-            for (int i = nlen - 1; i >= 0 && written < size - 1; i--) {
-                buf[written++] = nbuf[i];
-            }
-            break;
-        }
-        case '%':
-            buf[written++] = '%';
-            break;
-        default:
-            buf[written++] = *p;
-            break;
-        }
-        p++;
-    }
-
-    if (written < size) {
-        buf[written] = '\0';
-    }
-    return (int)written;
-}
-
-int snprintf(char* buf, size_t size, const char* fmt, ...) {
-    __builtin_va_list args;
-    __builtin_va_start(args, fmt);
-    int ret = __vsnprintf(buf, size, fmt, args);
-    __builtin_va_end(args);
-    return ret;
-}
-
-int sprintf(char* buf, const char* fmt, ...) {
-    __builtin_va_list args;
-    __builtin_va_start(args, fmt);
-    int ret = __vsnprintf(buf, 4096, fmt, args);  /* Large buffer */
-    __builtin_va_end(args);
-    return ret;
-}
-
-int printf(const char* fmt, ...) {
-    __builtin_va_list args;
-    __builtin_va_start(args, fmt);
-    char buf[1024];
-    int ret = __vsnprintf(buf, sizeof(buf), fmt, args);
-    __builtin_va_end(args);
-    write(STDOUT_FILENO, buf, ret);
-    return ret;
-}
-
-/* ============ Utility Functions ============ */
-
-int abs(int x) {
-    return x < 0 ? -x : x;
-}
-
-int min(int a, int b) {
-    return a < b ? a : b;
-}
-
-int max(int a, int b) {
-    return a > b ? a : b;
+    return (int)count;
 }

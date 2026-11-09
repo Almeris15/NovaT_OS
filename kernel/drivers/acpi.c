@@ -1,6 +1,7 @@
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
 #include <mm/heap.h>
+#include <stddef.h>
 #include <debug.h>
 
 static rsdp_v2_t* rsdp = NULL;
@@ -18,14 +19,20 @@ int acpi_init(void) {
 }
 
 rsdp_v2_t* acpi_find_rsdp(void) {
-    uint64_t* ebda = (uint64_t*)0x40E;
-    if (ebda && *ebda) {
-        for (uint64_t* p = (uint64_t*)*ebda; p < (uint64_t*)(*ebda + 0x400); p += 1) {
+    uint16_t ebda_seg;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds=0"
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+    __builtin_memcpy(&ebda_seg, (const void*)0x40E, sizeof(ebda_seg));
+#pragma GCC diagnostic pop
+    if (ebda_seg) {
+        uint64_t* ebda = (uint64_t*)(uintptr_t)(ebda_seg << 4);
+        for (uint64_t* p = ebda; p < (uint64_t*)((uintptr_t)ebda + 0x400); p += 1) {
             rsdp_v2_t* rsdp = (rsdp_v2_t*)p;
             if (rsdp->signature[0] == 'R' && rsdp->signature[1] == 'S' &&
                 rsdp->signature[2] == 'D' && rsdp->signature[3] == ' ') {
                 uint8_t sum = 0;
-                for (int i = 0; i < rsdp->length; i++) {
+                for (uint32_t i = 0; i < rsdp->length; i++) {
                     sum += ((uint8_t*)rsdp)[i];
                 }
                 if (sum == 0) {
@@ -66,19 +73,23 @@ madt_t* acpi_parse_madt(void) {
 }
 
 int acpi_parse_prt(acpi_irq_entry_t* entries, int max_entries) {
+    (void)entries; (void)max_entries;
     int count = 0;
     return count;
 }
 
 int acpi_enumerate_pci(acpi_pci_device_t* devices, int max_devices) {
+    (void)devices; (void)max_devices;
     return 0;
 }
 
 int acpi_get_irq(acpi_pci_device_t* dev) {
+    (void)dev;
     return -1;
 }
 
 int acpi_eval_method(const char* path, const char* method) {
+    (void)path; (void)method;
     return ACPI_NOT_FOUND;
 }
 

@@ -3,7 +3,7 @@
 
 /* Scan PCI bus for a device with given class/subclass */
 int pci_find_device(uint8_t class_code, uint8_t subclass, uint8_t* bus_out, uint8_t* device_out, uint8_t* func_out) {
-    for (uint8_t bus = 0; bus < 256; bus++) {
+    for (int bus = 0; bus < 256; bus++) {
         for (uint8_t device = 0; device < 32; device++) {
             for (uint8_t func = 0; func < 8; func++) {
                 uint16_t vendor = pci_read_word(bus, device, func, PCI_VENDOR_ID);

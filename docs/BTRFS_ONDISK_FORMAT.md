@@ -14,7 +14,7 @@ NovaT_OS implements a **read-only Btrfs subset** with **Phase 1 in-memory write 
 
 Located at physical byte offset 0 (LBA 0). Size: 4096 bytes.
 
-```
+```bash
 ┌────────────────────────────────────────────────────────────────────┐
 │ Offset │ Size │ Field                    │ Description            │
 ├────────┼──────┼──────────────────────────┼────────────────────────┤
@@ -50,6 +50,7 @@ Located at physical byte offset 0 (LBA 0). Size: 4096 bytes.
 ```
 
 ### Verification (in `btrfs_mount()`)
+
 ```c
 // Magic check
 if (sb.magic[0] != '_' || sb.magic[1] != 'B' || sb.magic[2] != 'H') fail;
@@ -69,7 +70,7 @@ All tree nodes (internal + leaves) are 4096 bytes (nodesize).
 
 ### Node Header (256 bytes at start of block)
 
-```
+```bash
 ┌────────────────────────────────────────────────────────────────────┐
 │ Offset │ Size │ Field                    │ Description            │
 ├────────┼──────┼──────────────────────────┼────────────────────────┤
@@ -102,11 +103,12 @@ typedef struct {
 
 ### Leaf Node (level = 0)
 
-After header: 
+After header:
+
 1. **Item headers** (24 bytes each, grow from header end)
 2. **Item payloads** (grow from block end backward)
 
-```
+```bash
 Leaf Block (4096 bytes):
 ┌─────────────────────────────────────────────────────────────┐
 │ Header (256B)                                               │
@@ -153,7 +155,7 @@ typedef struct {
 ### Key Types (from `btrfs.h`)
 
 | Type | Value | Name | Payload |
-|------|-------|------|---------|
+| ------ | ------- | ------ | --------- |
 | 1 | `BTRFS_INODE_ITEM` | Inode metadata | `btrfs_inode_item_t` |
 | 12 | `BTRFS_INODE_REF` | Directory entry (name → inode) | name + index |
 | 13 | `BTRFS_INODE_EXTREF` | Extended ref (for hardlinks) | parent + name + index |
@@ -194,7 +196,8 @@ typedef struct {
 ```
 
 **Mode bits** (POSIX-compatible):
-```
+
+```bash
 S_IFMT  0xF000  // File type mask
 S_IFREG 0x8000  // Regular file
 S_IFDIR 0x4000  // Directory
@@ -248,6 +251,7 @@ typedef struct {
 ```
 
 **Extent types**:
+
 - **Inline** (type=0): Small files stored directly in leaf
 - **Regular** (type=1): Points to physical extent on disk
 - **Preallocated** (type=2): Reserved space, no data yet
@@ -257,14 +261,17 @@ typedef struct {
 ## 5. Tree Structure
 
 ### Root Tree (objectid = 1)
+
 - Contains `ROOT_ITEM` for each subvolume/snapshot
 - Key: `(1, BTRFS_ROOT_ITEM, root_id)`
 
 ### Chunk Tree (objectid = 2)
+
 - Maps logical → physical address ranges
 - Key: `(2, BTRFS_CHUNK_ITEM, offset)`
 
 ### FS Tree (objectid = root_dir_objectid, typically 256)
+
 - Main filesystem tree
 - Contains inodes, dir items, extent data
 - Key: `(inode_num, type, offset)`
@@ -274,15 +281,17 @@ typedef struct {
 ## 6. NovaT_OS Implementation Details
 
 ### Supported Operations (Read-Only)
+
 | Operation | Implementation |
-|-----------|---------------|
+| ----------- | --------------- |
 | `open(path)` | `btrfs_resolve_path()` → walk dir items |
 | `read(fd, buf, size)` | `btrfs_read()` → extent data lookup |
 | `readdir(path)` | `btrfs_readdir()` → scan DIR_ITEM in leaf |
 | `stat(path)` | `btrfs_stat()` → read INODE_ITEM |
 
 ### Path Resolution (`btrfs_resolve_path`)
-```
+
+```bash
 Input: "/dir1/dir2/file"
 1. Start at root_dir_objectid (from superblock)
 2. For each component:
@@ -292,7 +301,8 @@ Input: "/dir1/dir2/file"
 ```
 
 ### Extent Reading (`btrfs_read`)
-```
+
+```bash
 For position P, size S:
 1. Search EXTENT_DATA key (inode, type=108, offset=P)
 2. If exact match: use it
@@ -316,11 +326,13 @@ The block cache layer is documented in **[ARCHITECTURE.md §6](ARCHITECTURE.md#6
 ## 7. Checksums
 
 ### BLAKE2B-256
+
 - Used for: superblock, all tree nodes
 - 32-byte hash
 - Algorithm: `blake2b()` in `kernel/crypto.c`
 
 ### Node Checksum Verification
+
 ```c
 // In btrfs_verify_node():
 memcpy(expected, node->hdr->csum, 32);
@@ -335,7 +347,7 @@ if (memcmp(calc, expected, 32) != 0) fail;
 ## 8. Limitations & Assumptions
 
 | Aspect | Assumption |
-|--------|------------|
+| -------- | ------------ |
 | Sector size | 4096 bytes (nodesize) |
 | Leaf/Node size | 4096 bytes |
 | Checksum | BLAKE2B-256 only |
@@ -351,7 +363,7 @@ if (memcmp(calc, expected, 32) != 0) fail;
 ## 9. Future Phases
 
 | Phase | Scope |
-|-------|-------|
+| ------- | ------- |
 | 2 | Transaction log / WAL for metadata atomicity |
 | 3 | Extent allocation, block group management, `write`/`truncate` |
 | 4 | fsck/repair utilities |
@@ -370,6 +382,7 @@ if (memcmp(calc, expected, 32) != 0) fail;
 ## 11. Revision History
 
 | Date | Changes |
-|------|---------|
+| ------ | --------- |
 | 2026-09-04 | Removed Phase 1 write support and block cache sections (now in ARCHITECTURE.md); added cross-references |
 | 2026-09-02 | Initial Btrfs on-disk format documentation |
+| 2026-11-09 | Typo and Mardown warnings change |

@@ -7,6 +7,7 @@
 ## Quick Debug Commands
 
 ### Build & Run
+
 ```bash
 # Full debug build
 make clean && make DEBUG=1 VMM_DEBUG=1
@@ -22,8 +23,9 @@ make debug
 ```
 
 ### Log Files
+
 | Log File | Description |
-|----------|-------------|
+| ---------- | ------------- |
 | `build/log/serial.log` | Serial output from COM1 |
 | `build/log/qemu_debug.log` | QEMU debug output |
 | `build/log/qemu_int.log` | Interrupt/exception trace (from `make debug-int`) |
@@ -44,12 +46,14 @@ make debug
 ### Debugging Steps
 
 1. **Enable interrupt logging:**
+
    ```bash
    make debug-int
    # Output in build/log/qemu_int.log
    ```
 
 2. **Check serial breadcrumbs:**
+
    ```bash
    # In serial output, look for:
    I    # IRQ breadcrumb (every timer tick)
@@ -57,6 +61,7 @@ make debug
    ```
 
 3. **GDB attach for deeper analysis:**
+
    ```bash
    # Terminal 1:
    make debug
@@ -70,6 +75,7 @@ make debug
    ```
 
 ### Key Breakpoints
+
 ```gdb
 # In .gdbinit (auto-loaded)
 break scheduler_start
@@ -80,6 +86,7 @@ break syscall_handler
 ```
 
 ### QEMU Debug Flags
+
 ```bash
 # Interrupt + CPU reset logging
 -d int,cpu_reset
@@ -92,8 +99,10 @@ break syscall_handler
 ```
 
 ### Analyzing `qemu_int.log`
+
 Look for:
-```
+
+```bash
 v=20 e=0000 i=1 cpl=0 IP=0008:...  # Timer IRQ (vector 0x20)
 v=08 e=0000 i=0 cpl=0 IP=0008:...  # Double fault (vector 8)
 check_exception old: 0xffffffff new 0x8
@@ -104,20 +113,23 @@ check_exception old: 0xffffffff new 0x8
 ## Page Fault Debugging
 
 ### VMM Debug Build
+
 ```bash
 make DEBUG=1 VMM_DEBUG=1
 ```
 
 ### Serial Output Patterns
-```
+
+```bash
 [vmm] Demand-paged: 0x7ff... -> 0x... (flags=0x...)
 [vmm] Stack grown: new base=0x..., guard=0x...
 [vmm] User page fault at 0x... (error code: 0x...) - sending SIGSEGV
 ```
 
 ### Error Code Bits
+
 | Bit | Meaning |
-|-----|---------|
+| ----- | --------- |
 | 0 (P) | 0 = page not present, 1 = protection violation |
 | 1 (W/R) | 0 = read, 1 = write |
 | 2 (U/S) | 0 = supervisor, 1 = user |
@@ -127,6 +139,7 @@ make DEBUG=1 VMM_DEBUG=1
 ## GDB Debugging
 
 ### Common Commands
+
 ```gdb
 # Inspect current task
 (gdb) print current_task
@@ -148,6 +161,7 @@ make DEBUG=1 VMM_DEBUG=1
 ```
 
 ### Memory Inspection
+
 ```gdb
 # Physical to virtual (kernel base = 0xFFFF800000000000)
 (gdb) print/x (void*)(0x100000 + 0xFFFF800000000000)
@@ -161,6 +175,7 @@ make DEBUG=1 VMM_DEBUG=1
 ## Serial Debugging
 
 ### COM1 Breadcrumbs (from assembly)
+
 ```asm
 ; Single byte output to COM1 (0x3F8)
 mov dx, 0x3F8
@@ -169,8 +184,9 @@ out dx, al
 ```
 
 ### Used Breadcrumbs
+
 | Byte | Location | Meaning |
-|------|----------|---------|
+| ------ | ---------- | --------- |
 | `I` | `irq_common` | IRQ arrived |
 | `H` | `timer_handler` | Heartbeat (1s) |
 | `S` | `kernel.c` pre-STI | STI reached |
@@ -202,7 +218,7 @@ bash scripts/shell/module_bisect.sh
 ## Common Issues & Fixes
 
 | Issue | Likely Cause | Fix |
-|-------|--------------|-----|
+| ------- | -------------- | ----- |
 | Triple fault | IDT corruption / bad IST | Verify IDT base/limit, check IST1 for vector 8 |
 | Page fault in kernel | NULL pointer deref | Check `vmm_page_fault_handler` |
 | User program crashes | Stack overflow / invalid access | Check guard page logic; signals delivered instead of panic |
@@ -212,6 +228,7 @@ bash scripts/shell/module_bisect.sh
 ---
 
 ## Useful QEMU Monitor Commands
+
 ```bash
 # Enter monitor: Ctrl+A then C (in serial mode)
 (qemu) info registers
@@ -226,12 +243,14 @@ bash scripts/shell/module_bisect.sh
 
 ## Adding New Debug Breadcrumbs
 
-### In C code:
+### In C code
+
 ```c
 __asm__ __volatile__("mov $0x3F8, %%dx; mov $'X', %%al; out %%al, %%dx" ::: "dx", "al");
 ```
 
-### In Assembly:
+### In Assembly
+
 ```asm
 mov dx, 0x3F8
 mov al, 'X'
@@ -243,7 +262,7 @@ out dx, al
 ## Debug Build Flags
 
 | Flag | Effect |
-|------|--------|
+| ------ | -------- |
 | `DEBUG=1` | `-Og -g` instead of `-O2` |
 | `VMM_DEBUG=1` | Enable VMM debug prints |
 | `MINIMAL=1` | Minimal kernel (faster build) |
@@ -253,6 +272,7 @@ out dx, al
 ## Revision History
 
 | Date | Changes |
-|------|---------|
+| ------ | --------- |
 | 2026-09-04 | Updated Timer IRQ section: double fault fixed; stack alignment confirmed; IST1 added for double fault handler |
 | 2026-09-02 | Initial debugging guide |
+| 2026-11-09 | Typo and Mardown warnings change |

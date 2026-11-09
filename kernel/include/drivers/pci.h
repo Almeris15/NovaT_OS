@@ -49,9 +49,10 @@
 /* Read PCI config dword */
 static inline uint32_t pci_read_dword(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset) {
     uint32_t address = (1U << 31) | ((uint32_t)bus << 16) | ((uint32_t)device << 11) | ((uint32_t)func << 8) | (offset & 0xFC);
-    __asm__ __volatile__("outl %0, %1" : : "a"(address), "Nd"(PCI_CONFIG_ADDRESS));
+    uint16_t port = PCI_CONFIG_ADDRESS;
+    __asm__ __volatile__("outl %0, %1" : : "a"(address), "d"(port));
     uint32_t data;
-    __asm__ __volatile__("inl %1, %0" : "=a"(data) : "Nd"(PCI_CONFIG_DATA));
+    __asm__ __volatile__("inl %1, %0" : "=a"(data) : "d"(port));
     return data;
 }
 
@@ -70,8 +71,10 @@ static inline uint8_t pci_read_byte(uint8_t bus, uint8_t device, uint8_t func, u
 /* Write PCI config dword */
 static inline void pci_write_dword(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset, uint32_t value) {
     uint32_t address = (1U << 31) | ((uint32_t)bus << 16) | ((uint32_t)device << 11) | ((uint32_t)func << 8) | (offset & 0xFC);
-    __asm__ __volatile__("outl %0, %1" : : "a"(address), "Nd"(PCI_CONFIG_ADDRESS));
-    __asm__ __volatile__("outl %0, %1" : : "a"(value), "Nd"(PCI_CONFIG_DATA));
+    uint16_t port = PCI_CONFIG_ADDRESS;
+    uint16_t data_port = PCI_CONFIG_DATA;
+    __asm__ __volatile__("outl %0, %1" : : "a"(address), "d"(port));
+    __asm__ __volatile__("outl %0, %1" : : "a"(value), "d"(data_port));
 }
 
 /* Scan PCI bus for a device with given class/subclass */

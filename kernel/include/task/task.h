@@ -133,6 +133,9 @@ uint64_t scheduler_tick(irq_frame_t* frame);
 void scheduler_start(task_t* first_task);
 task_t* task_next_ready_after(task_t* start);
 
+/* Global task list head (for shell and debug) */
+extern task_t* task_head;
+
 /* Debugging */
 void task_print_info(task_t* task);
 void task_list_all(void);

@@ -47,6 +47,12 @@ int devfs_is_device(const char* path);
 void devfs_add_entropy(uint32_t entropy);
 int devfs_get_entropy_estimate(void);
 
+/* Collect keyboard entropy from scancodes */
+void devfs_collect_keyboard_entropy(uint8_t scancode);
+
+/* Collect timer entropy */
+void devfs_collect_timer_entropy(void);
+
 /* Virtual terminal management */
 int devfs_tty_switch(int tty_num);
 int devfs_tty_get_active(void);

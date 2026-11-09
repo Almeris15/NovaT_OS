@@ -262,7 +262,6 @@ int elf_apply_relocations(dynlib_t* lib, const elf64_rela_t* rela, size_t count,
         if (sym != 0) {
             /* Look up symbol value */
             const elf64_sym_t* symtab = (const elf64_sym_t*)lib->symtab;
-            const char* strtab = (const char*)lib->strtab;
             
             if (sym < lib->strsz / sizeof(elf64_sym_t)) {
                 const elf64_sym_t* s = &symtab[sym];

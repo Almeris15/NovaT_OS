@@ -27,6 +27,16 @@ log_level_t debug_get_level(void);
 /* Log a message at specified level */
 void debug_log(log_level_t level, const char* file, int line, const char* func, const char* fmt, ...);
 
+/* Simple formatted print to serial (no level/location prefix) */
+void debug_print(const char* fmt, ...);
+
+/* Debug-only serial output: compiled out unless DEBUG_BUILD is defined */
+#ifdef DEBUG_BUILD
+void serial_debug(const char* fmt, ...);
+#else
+static inline void serial_debug(const char* fmt, ...) { (void)fmt; }
+#endif
+
 /* Boot-phase tracking: announce a boot phase and optionally pause execution
  * if a pause phase is configured. This centralizes high-level boot progress
  * logging so tests can advance/inspect phases reliably. */

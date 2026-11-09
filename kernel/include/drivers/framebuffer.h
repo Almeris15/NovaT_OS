@@ -40,6 +40,7 @@ void framebuffer_clear(color_t color);
 void framebuffer_putpixel(uint32_t x, uint32_t y, color_t color);
 void framebuffer_putchar(uint8_t c, uint32_t x, uint32_t y, color_t fg, color_t bg);
 void framebuffer_write_string(const char* str, uint32_t x, uint32_t y, color_t fg, color_t bg);
+int framebuffer_write(const void* buf, uint32_t sz, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp);
 void framebuffer_scroll_up(uint32_t lines);
 
 /* Text console emulation */

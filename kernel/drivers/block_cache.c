@@ -61,7 +61,6 @@ static int cache_find_victim(void) {
 static void cache_writeback(int index) {
     if (!(cache[index].flags & CACHE_FLAG_DIRTY)) return;
     
-    block_device_t* dev = NULL;
     for (int i = 0; i < 4; i++) {  /* BLOCK_MAX_DEVICES from block.c */
         /* We can't access devices[] directly, so use block_write */
         if (block_write(cache[index].device, cache[index].lba, 1, cache[index].data) > 0) {

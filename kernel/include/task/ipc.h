@@ -5,7 +5,7 @@
 
 #define IPC_QUEUE_CAP 16
 
-typedef struct {
+typedef struct ipc_queue {
     uint64_t buffer[IPC_QUEUE_CAP];
     uint32_t head;
     uint32_t tail;

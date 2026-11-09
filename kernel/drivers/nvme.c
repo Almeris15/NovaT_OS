@@ -3,10 +3,8 @@
 #include <drivers/pci.h>
 #include <mm/heap.h>
 #include <mm/paging.h>
+#include <stddef.h>
 #include <debug.h>
-
-static nvme_controller_t* controllers = NULL;
-static int controller_count = 0;
 
 static uint32_t nvme_read_dword(nvme_controller_t* ctrl, uint32_t offset) {
     return ((volatile uint32_t*)(ctrl->mmio + offset))[0];
@@ -32,29 +30,36 @@ void nvme_shutdown(nvme_controller_t* ctrl) {
 }
 
 int nvme_admin_cmd(nvme_controller_t* ctrl, nvme_admin_cmd_t* cmd, nvme_cqe_t* cqe, int timeout) {
+    (void)ctrl; (void)cmd; (void)cqe; (void)timeout;
     return -1;
 }
 
 int nvme_io_cmd(nvme_controller_t* ctrl, int qid, nvme_io_cmd_t* cmd, nvme_cqe_t* cqe, int timeout) {
+    (void)ctrl; (void)qid; (void)cmd; (void)cqe; (void)timeout;
     return -1;
 }
 
 int nvme_identify(nvme_controller_t* ctrl, void* buffer) {
+    (void)ctrl; (void)buffer;
     return -1;
 }
 
 int nvme_read(nvme_controller_t* ctrl, uint32_t lba, uint16_t count, void* buffer) {
+    (void)ctrl; (void)lba; (void)count; (void)buffer;
     return -1;
 }
 
 int nvme_write(nvme_controller_t* ctrl, uint32_t lba, uint16_t count, const void* buffer) {
+    (void)ctrl; (void)lba; (void)count; (void)buffer;
     return -1;
 }
 
 int nvme_trim(nvme_controller_t* ctrl, uint32_t lba, uint32_t count) {
+    (void)ctrl; (void)lba; (void)count;
     return -1;
 }
 
 int nvme_register_block_device(nvme_controller_t* ctrl, const char* name) {
+    (void)ctrl; (void)name;
     return -1;
 }

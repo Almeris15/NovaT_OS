@@ -34,10 +34,21 @@ int block_register(const char* name, block_ops_t* ops, uint32_t sector_size) {
     }
     
     devices[device_count++] = dev;
-    
-    serial_printf("[block] Registered block device: %s (%d sectors, %d bytes/sector)\n",
-                 name, dev->sector_count, sector_size);
-    
+
+    serial_puts("[block] Registered block device: ");
+    serial_puts(name);
+    serial_puts(" sectors=");
+    /* Print sector count manually */
+    {
+        char buf[24];
+        int idx = 0;
+        uint64_t sc = dev->sector_count;
+        if (sc == 0) buf[idx++] = '0';
+        while (sc > 0) { buf[idx++] = '0' + (sc % 10); sc /= 10; }
+        for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
+    }
+    serial_puts("\n");
+
     return 0;
 }
 

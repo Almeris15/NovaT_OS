@@ -7,7 +7,7 @@
 ## Table of Contents
 
 | # | Section | Description |
-|---|---------|-------------|
+| --- | --------- | ------------- |
 | 1 | [Memory Layout](#1-memory-layout) | Virtual address space, page tables, kernel/user split |
 | 2 | [Boot Flow](#2-boot-flow) | BIOS → Bootloader → Kernel init sequence |
 | 3 | [Interrupt & Exception Flow](#3-interrupt--exception-flow) | IDT gates, IRQ routing, timer/keyboard handlers |

@@ -98,7 +98,7 @@ With musl vendored (Linux host with cross-compiler):
 
 ## 6. File map
 
-```
+```bash
 kernel/arch/x86_64/syscall.{h,c}   Gates 34-60 + handlers
 kernel/include/task/task.h         brk/TLS fields
 kernel/task/task.c                 init

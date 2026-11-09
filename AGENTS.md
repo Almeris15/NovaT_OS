@@ -71,7 +71,7 @@ gdb build/kernel.elf
 target remote :1234
 ```
 
-**Known issues**: Page faults in user mode sometimes panic instead of handling gracefully; DMA needs testing; Windows build script skips kernel compilation. Timer IRQ (IRQ0/PIT) now works and drives preemptive multitasking.
+**Known issues**: Page faults in user mode sometimes panic instead of handling gracefully; DMA needs testing; Windows build script skips kernel compilation. Timer IRQ (IRQ0/PIT) is masked during boot — preemptive multitasking is not active. See docs/STATUS_MATRIX.md for the full status matrix.
 
 ## Key Architecture Points
 
@@ -94,8 +94,8 @@ target remote :1234
 ## Known Limitations
 
 - Btrfs is read-only for root; writes go to `/mem` (memfs overlay) via Phase 1 in-memory CoW
-- Timer IRQ disabled (double fault on IRQ0)
-- Preemptive multitasking/scheduler not yet running (per README)
+- Timer IRQ masked during boot (preemptive multitasking not active)
+- Scheduler runs cooperatively (timer preemption disabled)
 - Btrfs parsing and `/mem` code are not integrated as a verified mounted filesystem in normal boot
 - No dynamic linking for user programs (static only)
 - DMA implemented but needs testing
