@@ -24,12 +24,6 @@ static inline void outb(uint16_t port, uint8_t value) {
     __asm__ __volatile__("outb %0, %1" : : "a" (value), "Nd" (port));
 }
 
-static inline uint8_t inb(uint16_t port) {
-    uint8_t value;
-    __asm__ __volatile__("inb %1, %0" : "=a" (value) : "Nd" (port));
-    return value;
-}
-
 /* IRQ0 (Timer) handler - calls scheduler for preemptive multitasking */
 uint64_t timer_handler(void* frame_ptr) {
     static volatile uint32_t call_count = 0;
@@ -57,11 +51,6 @@ void timer_init(void) {
     outb(PIT_CHANNEL0, (uint8_t)(PIT_DIVISOR & 0xFF));
     outb(PIT_CHANNEL0, (uint8_t)((PIT_DIVISOR >> 8) & 0xFF));
     
-    /* Enable IRQ0 at the PIC (Programmable Interrupt Controller) */
-    /* This is simple masking: clear bit 0 in IMR (Interrupt Mask Register) */
-    uint8_t imr = inb(0x21);
-    imr &= ~0x01;  /* Clear bit 0 for IRQ0 */
-    outb(0x21, imr);
 }
 
 /* Get current ticks */

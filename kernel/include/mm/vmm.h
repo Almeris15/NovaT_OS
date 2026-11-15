@@ -11,6 +11,8 @@
 #define PTE_USER       (1 << 2)
 #define PTE_ACCESSED   (1 << 5)
 #define PTE_DIRTY      (1 << 6)
+#define PTE_PS         (1ULL << 7)   /* Page Size: PD entry is a 2MB huge page */
+#define PTE_PS         (1ULL << 7)   /* Page Size: PD entry is a 2MB huge page */
 
 #define USER_STACK_TOP    0x00007FFFFFFFFFFF
 #define USER_STACK_SIZE   (2 * 1024 * 1024)  /* 2MB */
@@ -40,16 +42,24 @@ void vmm_destroy_page_table(page_table_t* pt);
 /* Map a virtual address to physical address */
 int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags);
 
+/* Split a 2MB huge page at vaddr into 512 4KB pages in the given page table.
+ * Needed because the bootloader may map low addresses as huge pages without
+ * PTE_USER, blocking user-mode access. */
+int vmm_split_huge_page(page_table_t* pt, uint64_t vaddr);
+
 /* Unmap a virtual address */
 void vmm_unmap_page(page_table_t* pt, uint64_t vaddr);
 
 /* Get physical address from virtual address */
 uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr);
 
+/* Check that a virtual address resolves through user-accessible page entries. */
+int vmm_is_user_accessible(page_table_t* pt, uint64_t vaddr);
+
 /* Switch to a page table (load CR3) */
 void vmm_switch_page_table(page_table_t* pt);
 
-/* Get current page table from CR3 */
+/* Get a static wrapper for current CR3; callers must not free the returned pointer. */
 page_table_t* vmm_get_current_page_table(void);
 
 /* Page fault handler */

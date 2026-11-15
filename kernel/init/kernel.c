@@ -19,11 +19,23 @@
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
+#include <exec/elf.h>
 #include "boot_contract.h"
+
+/* Forward declaration for the bootstrap that creates tasks and starts scheduler */
+void scheduler_bootstrap(void);
+
+/* Embedded user program (hello) - linked into the kernel image by the Makefile */
+extern char _hello_embed_start[];
+extern char _hello_embed_end[];
 #include "shell.h"
 #include <task/signal.h>
 #include <fs/devfs.h>
+#include <fs/vfs.h>
 #include <mm/cow.h>
+#include <debug/kgdb.h>
+#include <debug/kdump.h>
+#include <string.h>
 
 /* Set to 1 from GDB to stop after the front page during boot debugging. */
 volatile int __halt_after_frontpage = 0;
@@ -124,6 +136,10 @@ void kmain_init(const boot_params_t* boot_params) {
     /* Load IDT */
     idt_install();
 
+    /* Install full GDT with user segment descriptors (entries 3 and 4).
+     * The bootloader GDT only has kernel segments; user-mode needs entries 3/4. */
+    gdt_install();
+
     /* Remap PIC to vectors 0x20..0x2F so IRQs map to IDT entries 32..47 */
     pic_remap(0x20, 0x28);
 
@@ -148,6 +164,16 @@ void kmain_init(const boot_params_t* boot_params) {
     debug_phase("after_heap_init");
     serial_puts("[init] heap_init complete\n");
 
+    /* Initialize VFS (filesystem layer) and syscall interface after heap is up.
+     * Both allocate / set up state that user-mode and subsequent subsystems depend on. */
+    serial_puts("[init] about to vfs_init\n");
+    vfs_init();
+    serial_puts("[init] vfs_init done\n");
+
+    serial_puts("[init] about to syscall_init\n");
+    syscall_init();
+    serial_puts("[init] syscall_init done\n");
+
     /* Initialize block cache and ATA driver */
     block_cache_init();
     block_init();
@@ -158,8 +184,21 @@ void kmain_init(const boot_params_t* boot_params) {
 #ifndef MINIMAL
     serial_puts("[init] about to btrfs_init\n");
     btrfs_init();
+    serial_puts("[init] btrfs_init done\n");
+
+    /* Btrfs is registered with VFS but not mounted as root in normal boot.
+     * Per AGENTS.md: "Btrfs parsing and /mem code are not integrated as a
+     * verified mounted filesystem in normal boot." Writes go to /mem overlay. */
     serial_puts("[init] about to devfs_init\n");
     devfs_init();
+    serial_puts("[init] devfs_init done\n");
+
+    /* Register and mount devfs at /dev and memfs at /mem under VFS */
+    serial_puts("[init] about to devfs_register_vfs\n");
+    devfs_register_vfs();
+    serial_puts("[init] about to memfs_register_vfs\n");
+    memfs_register_vfs();
+    serial_puts("[init] memfs_register_vfs\n");
 #endif
 
     /* Install IRQ handlers BEFORE initializing hardware */
@@ -209,6 +248,12 @@ void kmain_init(const boot_params_t* boot_params) {
 }
 
 void scheduler_bootstrap(void) {
+    signal_init();
+    cow_init();
+    /* kdump_init() deferred - code compiled and linked but not auto-started
+     * to avoid CR3 issues during early boot */
+    kgdb_init();
+
     task_t* idle = task_create("idle");
     task_set_entry(idle, idle_task);
     idle->priority = 1;
@@ -229,12 +274,71 @@ void scheduler_bootstrap(void) {
     task_set_entry(sh, shell_run);
     sh->priority = 30;
 
+    /* Embedded user program: hello (runs in user mode / ring 3). */
+    task_t* hello = task_create("hello");
+    task_set_usermode(hello);
+    {
+        /* Split bootloader 2MB huge page at user entry point (0x400000) so
+         * user mode can access it with PTE_USER after iretq. The bootloader
+         * identity-maps low addresses as huge pages without PTE_USER. */
+        vmm_split_huge_page(vmm_get_current_page_table(), 0x400000);
+        if (hello->page_table) {
+            vmm_split_huge_page(hello->page_table, 0x400000);
+        }
+
+        uint64_t hello_entry = 0;
+        size_t hello_size = (size_t)(_hello_embed_end - _hello_embed_start);
+        if (elf_load_from_memory(_hello_embed_start, hello_size, hello, &hello_entry) == 0) {
+#if USERMODE_TEST
+            hello->priority = 30;
+#else
+            hello->priority = 5;
+#endif
+            serial_puts("[kernel] hello user program loaded (ring 3)\n");
+            /* Ensure all code pages are mapped with USER in task page table */
+            {
+                page_table_t* kpt2 = vmm_get_current_page_table();
+                for (uint64_t va = 0x400000ULL; va < 0x402000ULL; va += 4096) {
+                    uint64_t paddr = vmm_get_physical(kpt2, va);
+                    if (!paddr) paddr = vmm_get_physical(hello->page_table, va);
+                    if (paddr) {
+                        uint64_t pf = paddr & ~0xFFFULL;
+                        /* Try with different permission combinations - ensure executable */
+                        vmm_map_page(hello->page_table, va, pf, PTE_PRESENT | PTE_USER);
+                        vmm_map_page(kpt2, va, pf, PTE_PRESENT | PTE_USER | PTE_WRITE);
+                    }
+                }
+            }
+            /* Set up user stack */
+            hello->context.rsp = 0x7FFFFFF000ULL;
+            hello->user_stack_top = 0x7FFFFFF000ULL;
+            hello->user_stack_base = 0x7FFFFFE000ULL;
+            /* Map user stack pages */
+            page_table_t* kpt = vmm_get_current_page_table();
+            for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
+                uint64_t paddr = paging_alloc_frame();
+                if (paddr) {
+                    vmm_map_page(hello->page_table, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX);
+                    vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE);
+                    memset((void*)va, 0, 4096);
+                }
+            }
+        } else {
+            serial_puts("[kernel] hello: failed to load from memory\n");
+        }
+    }
+
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    /* Enable keyboard IRQ1 only; keep the known-bad timer IRQ0 masked. */
-    pic_set_masks(0xFD, 0xFF);
+    /* Unmask IRQ0 (timer) so the scheduler can preemptively switch tasks.
+     * Interrupts remain disabled in the CPU (IF=0) until scheduler_start
+     * executes iretq with IF=1 in RFLAGS. */
+    pic_set_masks(0xFE, 0xFF);
 
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
-    /* Enable interrupts and start with kernel-mode tasks. */
-    __asm__ __volatile__("sti");
+#if USERMODE_TEST
+    serial_puts("[test] starting embedded hello in ring 3\n");
+    scheduler_start(hello);
+#else
     scheduler_start(sh);
+#endif
 }

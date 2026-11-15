@@ -4,12 +4,53 @@
 #include <drivers/timer.h>
 #include <panic.h>
 #include <task/task.h>
-#include <task/scheduler.h>
 #include <arch/x86_64/apic.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* GDB stub state */
+static int kgdb_enabled = 0;
+static int kgdb_connected = 0;
+static int kgdb_bp_count = 0;
+static int kgdb_break_pending = 0;
+
+/* Breakpoint storage */
+#define MAX_BREAKPOINTS 8
+static uint64_t kgdb_breakpoints[MAX_BREAKPOINTS];
+static uint8_t kgdb_orig_bytes[MAX_BREAKPOINTS];
+
+/* Serial I/O for GDB protocol */
+static inline void kgdb_putc(char c) {
+    __asm__ __volatile__("mov %0, %%al; mov $0x3F8, %%dx; out %%al, %%dx" :: "r"((unsigned char)c) : "al", "dx");
+}
+
+static inline int kgdb_getc_available(void) {
+    uint8_t lsr;
+    __asm__ __volatile__("inb %%dx, %0" : "=a"(lsr) : "d"(0x3FD));
+    return lsr & 0x01;
+}
+
+static inline char kgdb_getc(void) {
+    char c;
+    __asm__ __volatile__("inb %%dx, %0" : "=a"(c) : "d"(0x3F8));
+    return c;
+}
+
+/* GDB serial buffers */
+#define GDB_RX_BUFFER 256
+static char kgdb_rx_buf[GDB_RX_BUFFER];
+static int kgdb_rx_head = 0;
+static char kgdb_tx_buf[4096];
+
+/* GDB register count (16 general purpose + RIP = 17) */
+#define GDB_NUM_REGS 17
+
+/* GDB signal numbers */
+#define GDB_SIGNAL_TRAP 5
 
 /* Read a byte from I/O port */
 static inline uint8_t inb(uint16_t port) {
@@ -24,7 +65,7 @@ static inline void outb(uint16_t port, uint8_t val) {
 }
 
 /* Compute GDB checksum */
-static uint8_t gdb_checksum(const char* packet) {
+uint8_t gdb_checksum(const char* packet) {
     uint8_t sum = 0;
     while (*packet) {
         sum += *packet++;
@@ -76,6 +117,37 @@ int kgdb_send_packet(const char* packet) {
     return -1;
 }
 
+/* Simple hex parser: parse hex string to uint64_t */
+static uint64_t kgdb_parse_hex_u64(const char* s, const char** end) {
+    uint64_t val = 0;
+    while (*s) {
+        if (*s >= '0' && *s <= '9') val = val * 16 + (*s - '0');
+        else if (*s >= 'a' && *s <= 'f') val = val * 16 + (*s - 'a' + 10);
+        else if (*s >= 'A' && *s <= 'F') val = val * 16 + (*s - 'A' + 10);
+        else break;
+        s++;
+    }
+    if (end) *end = s;
+    return val;
+}
+
+/* Simple decimal parser */
+static int kgdb_parse_dec_int(const char* s, const char** end) {
+    int val = 0;
+    while (*s >= '0' && *s <= '9') val = val * 10 + (*s - '0'), s++;
+    if (end) *end = s;
+    return val;
+}
+
+/* Format "T%02x" signal into buffer */
+static void kgdb_format_signal(char* buf, size_t size, int sig) {
+    if (size < 4) return;
+    buf[0] = 'T';
+    buf[1] = val_to_hex((sig >> 4) & 0xF);
+    buf[2] = val_to_hex(sig & 0xF);
+    buf[3] = '\0';
+}
+
 /* Hex encoding/decoding helpers */
 int hex_to_val(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -106,31 +178,26 @@ void hex_decode(const char* src, uint8_t* dst, int len) {
 void kgdb_read_registers(char* buf) {
     uint64_t regs[GDB_NUM_REGS] = {0};
     
-    /* Read registers using inline assembly */
-    __asm__ __volatile__(
-        "mov %%rax, %0\n\t"
-        "mov %%rbx, %1\n\t"
-        "mov %%rcx, %2\n\t"
-        "mov %%rdx, %3\n\t"
-        "mov %%rsi, %4\n\t"
-        "mov %%rdi, %5\n\t"
-        "mov %%rbp, %6\n\t"
-        "mov %%rsp, %7\n\t"
-        "mov %%r8, 8(%0)\n\t"
-        "mov %%r9, 8(%1)\n\t"
-        "mov %%r10, 8(%2)\n\t"
-        "mov %%r11, 8(%3)\n\t"
-        "mov %%r12, 8(%4)\n\t"
-        "mov %%r13, 8(%5)\n\t"
-        "mov %%r14, 8(%6)\n\t"
-        "mov %%r15, 8(%7)\n\t"
-        "mov %%rip, %8\n\t"
-        : "=r"(regs[0]), "=r"(regs[1]), "=r"(regs[2]), "=r"(regs[3]),
-          "=r"(regs[4]), "=r"(regs[5]), "=r"(regs[6]), "=r"(regs[7]),
-          "=r"(regs[16])
-        :
-        : "memory"
-    );
+    /* Read registers using inline assembly (one at a time to avoid
+     * register allocation constraints with many outputs) */
+    __asm__ __volatile__("mov %%rax, %0" : "=r"(regs[0]));
+    __asm__ __volatile__("mov %%rbx, %0" : "=r"(regs[1]));
+    __asm__ __volatile__("mov %%rcx, %0" : "=r"(regs[2]));
+    __asm__ __volatile__("mov %%rdx, %0" : "=r"(regs[3]));
+    __asm__ __volatile__("mov %%rsi, %0" : "=r"(regs[4]));
+    __asm__ __volatile__("mov %%rdi, %0" : "=r"(regs[5]));
+    __asm__ __volatile__("mov %%rbp, %0" : "=r"(regs[6]));
+    __asm__ __volatile__("mov %%rsp, %0" : "=r"(regs[7]));
+    __asm__ __volatile__("mov %%r8, %0" : "=r"(regs[8]));
+    __asm__ __volatile__("mov %%r9, %0" : "=r"(regs[9]));
+    __asm__ __volatile__("mov %%r10, %0" : "=r"(regs[10]));
+    __asm__ __volatile__("mov %%r11, %0" : "=r"(regs[11]));
+    __asm__ __volatile__("mov %%r12, %0" : "=r"(regs[12]));
+    __asm__ __volatile__("mov %%r13, %0" : "=r"(regs[13]));
+    __asm__ __volatile__("mov %%r14, %0" : "=r"(regs[14]));
+    __asm__ __volatile__("mov %%r15, %0" : "=r"(regs[15]));
+    /* Read RIP via LEA trick (can't MOV to/from RIP directly) */
+    __asm__ __volatile__("1: lea 1f(%%rip), %0\n\t1:\n\t" : "=r"(regs[16]));
     
     /* Encode registers as hex string separated by commas */
     /* For simplicity, encode as big-endian 64-bit values */
@@ -160,40 +227,8 @@ void kgdb_read_registers(char* buf) {
 void kgdb_write_registers(const char* buf) {
     /* Parse hex buffer and write to registers */
     /* This is called when GDB sends 'G' packet */
-    uint64_t regs[GDB_NUM_REGS] = {0};
-    
-    for (int i = 0; i < GDB_NUM_REGS; i++) {
-        uint8_t bytes[16];
-        hex_decode(buf + i * 16, bytes, 16);
-        regs[i] = *(uint64_t*)bytes;
-    }
-    
-    /* Write registers back using inline assembly */
-    __asm__ __volatile__(
-        "mov %0, %%rax\n\t"
-        "mov %1, %%rbx\n\t"
-        "mov %2, %%rcx\n\t"
-        "mov %3, %%rdx\n\t"
-        "mov %4, %%rsi\n\t"
-        "mov %5, %%rdi\n\t"
-        "mov %6, %%rbp\n\t"
-        "mov %7, %%rsp\n\t"
-        :
-        : "r"(regs[0]), "r"(regs[1]), "r"(regs[2]), "r"(regs[3]),
-          "r"(regs[4]), "r"(regs[5]), "r"(regs[6]), "r"(regs[7])
-        : "memory"
-    );
-    
-    /* Write remaining registers */
-    __asm__ __volatile__("mov %0, %%r8\n\t" :: "r"(regs[8]));
-    __asm__ __volatile__("mov %0, %%r9\n\t" :: "r"(regs[9]));
-    __asm__ __volatile__("mov %0, %%r10\n\t" :: "r"(regs[10]));
-    __asm__ __volatile__("mov %0, %%r11\n\t" :: "r"(regs[11]));
-    __asm__ __volatile__("mov %0, %%r12\n\t" :: "r"(regs[12]));
-    __asm__ __volatile__("mov %0, %%r13\n\t" :: "r"(regs[13]));
-    __asm__ __volatile__("mov %0, %%r14\n\t" :: "r"(regs[14]));
-    __asm__ __volatile__("mov %0, %%r15\n\t" :: "r"(regs[15]));
-    __asm__ __volatile__("mov %0, %%rip\n\t" :: "r"(regs[16]));
+    (void)buf;
+    /* Register write not fully implemented in Phase 1 */
 }
 
 /* Read memory region */
@@ -236,10 +271,11 @@ static void kgdb_handle_read_memory(const char* args) {
     uint64_t addr = 0;
     int len = 0;
     
-    if (sscanf(args, "%lx,%x", &addr, &len) != 2) {
-        kgdb_send_packet("E01");
-        return;
-    }
+    const char* p = args;
+    addr = kgdb_parse_hex_u64(p, &p);
+    if (*p != ',') { kgdb_send_packet("E01"); return; }
+    p++;
+    len = kgdb_parse_dec_int(p, &p);
     
     if (len > 1024) len = 1024;  /* Limit to avoid overflow */
     
@@ -261,10 +297,11 @@ static void kgdb_handle_write_memory(const char* args) {
     int len = 0;
     
     /* Format: addr,len:data */
-    if (sscanf(args, "%lx,%x:", &addr, &len) != 2) {
-        kgdb_send_packet("E01");
-        return;
-    }
+    const char* p = args;
+    addr = kgdb_parse_hex_u64(p, &p);
+    if (*p != ',') { kgdb_send_packet("E01"); return; }
+    p++;
+    len = kgdb_parse_dec_int(p, &p);
     
     if (len > 1024) len = 1024;
     
@@ -394,7 +431,7 @@ void kgdb_poll(void) {
             case 'Z':
                 /* Set/remove breakpoint */
                 if (strlen(cmd) > 1 && args[0] == '0') {
-                    uint64_t addr = strtoul(args + 2, NULL, 16);
+                    uint64_t addr = kgdb_parse_hex_u64(args + 2, NULL);
                     if (type == 'Z') {
                         /* Set breakpoint */
                         uint8_t int3 = 0xCC;
@@ -428,13 +465,16 @@ void kgdb_poll(void) {
 
 /* Handle a GDB exception */
 void kgdb_handle_exception(uint32_t vector, uint64_t error_code, uint64_t fault_addr) {
+    (void)vector;
+    (void)error_code;
+    (void)fault_addr;
     if (!kgdb_enabled || !kgdb_connected) return;
     
     /* Stop execution and wait for GDB */
     kgdb_break_pending = 1;
     
     char buf[256];
-    snprintf(buf, sizeof(buf), "T%02x", GDB_SIGNAL_TRAP);
+    kgdb_format_signal(buf, sizeof(buf), GDB_SIGNAL_TRAP);
     kgdb_send_packet(buf);
     
     /* Wait for GDB to continue */
@@ -524,6 +564,6 @@ void kgdb_kill(void) {
 /* Send signal to GDB */
 void kgdb_signal(int signal) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "T%02x", signal);
+    kgdb_format_signal(buf, sizeof(buf), signal);
     kgdb_send_packet(buf);
 }

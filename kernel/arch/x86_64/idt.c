@@ -331,16 +331,13 @@ void exception_handler(int num, uint64_t err_code) {
 }
 
 /* IRQ breadcrumb called from assembly IRQ stub; prints IRQ number and saved RIP */
-void irq_breadcrumb(int irq) {
+void irq_breadcrumb(int irq, const uint64_t* frame) {
     /* Print IRQ number */
     serial_puts("[IRQ] num=");
     serial_printf("%d", irq);
     serial_puts(" ");
 
-    /* Get current RSP and saved RIP from the interrupt frame */
-    uint64_t cur_rsp = 0;
-    __asm__ __volatile__("mov %%rsp, %0" : "=r" (cur_rsp));
-    uint64_t saved_rip = *((uint64_t*)(cur_rsp + 136));
+    uint64_t saved_rip = frame[17];
 
     serial_puts("saved_rip=");
     serial_printf("%x\n", saved_rip);

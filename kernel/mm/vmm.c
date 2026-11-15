@@ -8,6 +8,7 @@
 
 static page_table_t* kernel_page_table = NULL;
 static page_table_t kernel_page_table_storage;
+static page_table_t current_page_table_storage;
 
 /* Small helper to print 64-bit hex via serial without relying on printf */
 static void serial_puthex64(uint64_t v) {
@@ -32,6 +33,7 @@ void vmm_init(void) {
      */
     kernel_page_table = &kernel_page_table_storage;
     kernel_page_table->pml4 = (uint64_t*)(cr3 + KERNEL_BASE);
+    current_page_table_storage.pml4 = kernel_page_table->pml4;
     
     /* Enable NX (No-Execute) if supported: set EFER.NXE */
     const uint32_t MSR_EFER = 0xC0000080;
@@ -97,10 +99,21 @@ page_table_t* vmm_create_page_table(void) {
     pt->pml4 = (uint64_t*)(pml4_frame + KERNEL_BASE);
     memset((void*)pt->pml4, 0, 4096);
     
-    /* Copy kernel mappings (upper half) from kernel page table */
+    /* Copy all kernel mappings from kernel page table (both lower and upper
+     * half). User mode needs access to low memory (e.g., the kernel stack used
+     * by syscall_entry at 0x9FB00) because CR3 switches to the user page table.
+     * PML4 entries 0-255 map the lower half (user space); they must have PTE_USER
+     * set or user-mode accesses will fault at the PML4 level regardless of PTE
+     * permissions. Entries 256-511 map the upper half (kernel space) and stay
+     * supervisor-only. */
     if (kernel_page_table) {
-        for (int i = 256; i < 512; i++) {
-            safe_write_pte(&pt->pml4[i], kernel_page_table->pml4[i], "create:copy_kernel_pml4");
+        for (int i = 0; i < 512; i++) {
+            uint64_t entry = kernel_page_table->pml4[i];
+            /* Lower half (user space): add PTE_USER so ring 3 can traverse */
+            if (i < 256) {
+                entry |= PTE_USER;
+            }
+            safe_write_pte(&pt->pml4[i], entry, "create:copy_kernel_pml4");
         }
     }
     
@@ -194,6 +207,16 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     }
     VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pd entry = "); serial_puthex64(pd[pd_idx]); serial_puts("\n"););
     
+    /* Propagate PTE_USER up through all page-table levels so the CPU's
+     * user-mode page-table walk succeeds at every level. The kernel page table
+     * has supervisor-only upper-level entries; user mappings need US=1 on
+     * PML4, PDPT, and PD entries or the CPU faults before reaching the PTE. */
+    if (flags & PTE_USER) {
+        pt->pml4[pml4_idx] |= PTE_USER;
+        pdpt[pdpt_idx] |= PTE_USER;
+        pd[pd_idx] |= PTE_USER;
+    }
+    
     /* Get or create PT */
     uint64_t* pt_table;
     if (!(pd[pd_idx] & PTE_PRESENT)) {
@@ -202,8 +225,17 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
         if (!frame) return -1;
         memset((void*)(frame + KERNEL_BASE), 0, 4096);
         safe_write_pte(&pd[pd_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pt");
-    }
-    {
+        pt_table = (uint64_t*)(frame + KERNEL_BASE);
+    } else if (pd[pd_idx] & PTE_PS) {
+        /* PD entry is a 2MB huge page (PS bit set). Split into 4KB pages so
+         * we can map individual pages with per-page flags (e.g., PTE_USER).
+         * The bootloader may identity-map low addresses as huge pages without
+         * PTE_USER. */
+        vmm_split_huge_page(pt, vaddr);
+        /* Now pd[pd_idx] points to a regular PT page */
+        uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
+        pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
+    } else {
         uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
         if (!phys_in_range(pt_phys)) {
             serial_puts("[vmm] SANITY FAIL: pd entry physical out-of-range: "); serial_puthex64(pt_phys); serial_puts("\n");
@@ -272,6 +304,87 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
     return (pt_table[pt_idx] & ~0xFFF) | (vaddr & 0xFFF);
 }
 
+int vmm_is_user_accessible(page_table_t* pt, uint64_t vaddr) {
+    if (!pt || !pt->pml4) return 0;
+
+    uint64_t pml4_idx = (vaddr >> 39) & 0x1FF;
+    uint64_t pdpt_idx = (vaddr >> 30) & 0x1FF;
+    uint64_t pd_idx = (vaddr >> 21) & 0x1FF;
+    uint64_t pt_idx = (vaddr >> 12) & 0x1FF;
+
+    uint64_t pml4e = pt->pml4[pml4_idx];
+    if (!(pml4e & PTE_PRESENT) || !(pml4e & PTE_USER)) return 0;
+    uint64_t* pdpt = (uint64_t*)((pml4e & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+
+    uint64_t pdpte = pdpt[pdpt_idx];
+    if (!(pdpte & PTE_PRESENT) || !(pdpte & PTE_USER)) return 0;
+    if (pdpte & PTE_PS) return 1;
+    uint64_t* pd = (uint64_t*)((pdpte & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+
+    uint64_t pde = pd[pd_idx];
+    if (!(pde & PTE_PRESENT) || !(pde & PTE_USER)) return 0;
+    if (pde & PTE_PS) return 1;
+    uint64_t* pt_table = (uint64_t*)((pde & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+
+    uint64_t pte = pt_table[pt_idx];
+    return (pte & (PTE_PRESENT | PTE_USER)) == (PTE_PRESENT | PTE_USER);
+}
+
+/* Split a 2MB huge page at vaddr into 512 4KB pages in the given page table.
+ * The bootloader may identity-map low addresses as huge pages without
+ * PTE_USER, which blocks user-mode access after iretq to ring 3.
+ * Returns 0 on success, -1 on failure. */
+int vmm_split_huge_page(page_table_t* pt, uint64_t vaddr) {
+    if (!pt) return -1;
+
+    uint64_t pml4_idx = (vaddr >> 39) & 0x1FF;
+    uint64_t pdpt_idx = (vaddr >> 30) & 0x1FF;
+    uint64_t pd_idx   = (vaddr >> 21) & 0x1FF;
+
+    if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) return -1;
+    uint64_t pdpt_phys = pt->pml4[pml4_idx] & ~0xFFF;
+    if (!phys_in_range(pdpt_phys)) {
+        serial_puts("[vmm_split_huge_page] BAD pdpt phys\n");
+        return -1;
+    }
+    uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+    if (!(pdpt[pdpt_idx] & PTE_PRESENT)) return -1;
+    uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
+    if (!phys_in_range(pd_phys)) {
+        serial_puts("[vmm_split_huge_page] BAD pd phys\n");
+        return -1;
+    }
+    uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+
+    if (!(pd[pd_idx] & PTE_PRESENT)) return -1;
+
+    /* Not a huge page, nothing to split */
+    if (!(pd[pd_idx] & PTE_PS)) return 0;
+
+    uint64_t huge_phys = pd[pd_idx] & ~0x1FFFFFULL; /* 2MB-aligned physical address for 2MB huge page */
+    uint64_t huge_flags = pd[pd_idx] & (0xFFFULL | PAGE_NX);        /* original flags (PS will be dropped) */
+    huge_flags &= ~PTE_PS;
+
+    uint64_t frame = paging_alloc_frame();
+    VMM_DEBUG_BLOCK(serial_puts("[vmm_split_huge_page] vaddr="); serial_puthex64(vaddr);
+        serial_puts(" huge_phys="); serial_puthex64(huge_phys); serial_puts("\n"););
+    if (!frame) return -1;
+    memset((void*)(frame + KERNEL_BASE), 0, 4096);
+
+    uint64_t* pt_table = (uint64_t*)(frame + KERNEL_BASE);
+    /* Map all 512 4KB pages covering the full 2MB range */
+    for (int i = 0; i < 512; i++) {
+        pt_table[i] = (huge_phys + (uint64_t)i * 4096) | huge_flags | PTE_USER | PTE_PRESENT | PTE_WRITE;
+    }
+
+    /* Update PDE to point to new PT, dropping the huge-page flag */
+    safe_write_pte(&pd[pd_idx], frame | PTE_PRESENT | PTE_WRITE | PTE_USER,
+                   "map:split_huge_page");
+    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+
+    return 0;
+}
+
 void vmm_switch_page_table(page_table_t* pt) {
     if (!pt) return;
     /* pt->pml4 is a kernel-virtual pointer (phys + KERNEL_BASE). CR3 expects a
@@ -279,14 +392,11 @@ void vmm_switch_page_table(page_table_t* pt) {
      */
     uint64_t pml4_phys = (uint64_t)pt->pml4 - KERNEL_BASE;
     __asm__ __volatile__("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
+    current_page_table_storage.pml4 = pt->pml4;
 }
 
 page_table_t* vmm_get_current_page_table(void) {
-    /* Return the kernel's current page table wrapper. Avoid malloc here
-     * because this function may be called very early during init when the
-     * heap is not yet available.
-     */
-    return kernel_page_table;
+    return &current_page_table_storage;
 }
 
 #define MAX_USER_STACK_SIZE (8 * 1024 * 1024)  /* 8MB max stack */
@@ -310,6 +420,64 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
      * vmm_map_page and other helpers can dereference page-table entries.
      */
     pt_wrapper.pml4 = (uint64_t*)(cr3 + KERNEL_BASE);
+    
+    /* Debug: dump page table entries at faulting address */
+    serial_puts("[PF] PTE walk: ");
+    {
+        uint64_t faddr = faulting_addr;
+        uint64_t pml4_idx = (faddr >> 39) & 0x1FF;
+        uint64_t pdpt_idx = (faddr >> 30) & 0x1FF;
+        uint64_t pd_idx   = (faddr >> 21) & 0x1FF;
+        uint64_t pt_idx   = (faddr >> 12) & 0x1FF;
+        
+        serial_puts("PML4[");
+        serial_putc('0' + pml4_idx);
+        serial_puts("]=");
+        uint64_t pml4e = pt_wrapper.pml4[pml4_idx];
+        serial_puthex64(pml4e);
+        serial_puts(" ");
+        if (pml4e & PTE_PRESENT) {
+            uint64_t pdpt_phys = pml4e & ~0xFFF;
+            uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+            serial_puts("PDPT[");
+            serial_putc('0' + pdpt_idx);
+            serial_puts("]=");
+            uint64_t pdpte = pdpt[pdpt_idx];
+            serial_puthex64(pdpte);
+            serial_puts(" ");
+            if (pdpte & PTE_PRESENT) {
+                uint64_t pd_phys = pdpte & ~0xFFF;
+                uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+                serial_puts("PD[");
+                serial_putc('0' + pd_idx);
+                serial_puts("]=");
+                uint64_t pde = pd[pd_idx];
+                serial_puthex64(pde);
+                serial_puts(" ");
+                if (pde & PTE_PRESENT) {
+                    if (pde & PTE_PS) {
+                        serial_puts("HUGEPAGE ");
+                    } else {
+                        uint64_t pt_phys = pde & ~0xFFF;
+                        uint64_t* pt = (uint64_t*)(pt_phys + KERNEL_BASE);
+                        serial_puts("PT[");
+                        serial_putc('0' + pt_idx);
+                        serial_puts("]=");
+                        uint64_t pte = pt[pt_idx];
+                        serial_puthex64(pte);
+                        serial_puts(" ");
+                    }
+                } else {
+                    serial_puts("PD-NP ");
+                }
+            } else {
+                serial_puts("PDPT-NP ");
+            }
+        } else {
+            serial_puts("PML4-NP ");
+        }
+        serial_puts("\r\n");
+    }
     
     /* Check if page not present */
     if (!(error_code & 0x1)) {
@@ -363,6 +531,7 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
             if (error_code & 0x2) {  /* Write access */
                 flags |= PTE_WRITE;
             }
+            flags |= PTE_USER;
             
             /* Map the page */
             if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {

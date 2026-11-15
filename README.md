@@ -42,6 +42,8 @@ sudo dnf install nasm qemu make gcc
 
 #### Option B: Docker (Recommended for Windows & Simplified Workflow)
 
+**Verified working** — `docker build -t novatos-build .` builds successfully; `docker run --rm -v $(pwd):/src novatos-build make` produces `build/os.img`; `make smoke-test` reaches the `[shell] ready` marker inside the container.
+
 ```bash
 # Build the Docker image (first time only)
 docker build -t novatos-build .
@@ -267,23 +269,16 @@ help clear mem ps top date ls cd pwd mkdir cat touch rm echo exec kill testpipe 
 
 ## Documentation
 
-- **[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)** – Full project status and roadmap
+- **[docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md)** – Authoritative feature × status matrix (implemented / initialized in boot / tested end-to-end)
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** – System architecture diagrams
-- **[docs/QUICK_START.md](docs/QUICK_START.md)** – Quick build and test guide
-- **[docs/DEBUGGING.md](docs/DEBUGGING.md)** – Debugging guide (GDB, serial, IRQ)
-- **[docs/BTRFS_ONDISK_FORMAT.md](docs/BTRFS_ONDISK_FORMAT.md)** – Btrfs on-disk format
-- **[docs/USER_MODE_GUIDE.md](docs/USER_MODE_GUIDE.md)** – User mode and demand paging
-- **[docs/DRIVER_DEVELOPMENT.md](docs/DRIVER_DEVELOPMENT.md)** – Driver development guide
-- **[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)** – Detailed improvement roadmap
-- **[docs/IMPROVEMENT_PLAN_NO_RETRO.md](docs/IMPROVEMENT_PLAN_NO_RETRO.md)** – Philosophy-aligned roadmap
-- **[docs/LONG_TERM_VISION.md](docs/LONG_TERM_VISION.md)** – Long-term vision (3-5 years)
-- **[docs/RUST_MIGRATION_PLAN.md](docs/RUST_MIGRATION_PLAN.md)** – C → Rust migration plan
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** – milestones toward VM and bare-metal boot
-- **[docs/BOOT_CONTRACT.md](docs/BOOT_CONTRACT.md)** – BIOS/UEFI boot contract
-- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** – deployment limitations
-- **[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)** – source-tree map and integration status
-- **[docs/BTRFS_IMPLEMENTATION.md](docs/BTRFS_IMPLEMENTATION.md)** – Btrfs implementation details
-- **[docs/BTRFS_QUICK_REFERENCE.md](docs/BTRFS_QUICK_REFERENCE.md)** – Btrfs quick reference
+- **[docs/LONG_TERM_VISION.md](docs/LONG_TERM_VISION.md)** – Long-term vision (3-5 years)
+- **[docs/reference/BOOT_CONTRACT.md](docs/reference/BOOT_CONTRACT.md)** – Boot parameters and contract
+- **[docs/reference/USER_MODE_PROGRAMMING.md](docs/reference/USER_MODE_PROGRAMMING.md)** – User mode programming guide
+- **[docs/reference/DRIVER_DEVELOPMENT.md](docs/reference/DRIVER_DEVELOPMENT.md)** – Driver development guide
+- **[docs/reference/BTRFS_ONDISK_FORMAT.md](docs/reference/BTRFS_ONDISK_FORMAT.md)** – Btrfs on-disk format
+- **[docs/reference/DEBUGGING.md](docs/reference/DEBUGGING.md)** – Debugging guide
+- **[docs/reference/MUSL_PORTING.md](docs/reference/MUSL_PORTING.md)** – Musl porting notes
 - **[user_prog/README.md](user_prog/README.md)** – User program examples
 
 ## Current limitations

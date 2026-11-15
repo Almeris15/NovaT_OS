@@ -2,6 +2,8 @@
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <stdint.h>
+#include <string.h>
+#include <debug/kdump.h>
 
 /* Enhanced kernel panic: prints message, file:line and CPU registers to
  * both console and serial. Useful for post-mortem debugging. */
@@ -31,6 +33,19 @@ void kernel_panic(const char* msg, const char* file, int line) {
 
     /* Disable interrupts */
     __asm__ __volatile__("cli");
+
+    /* Capture crash dump via kdump if initialized */
+    if (kdump_get_status() != NULL && kdump_get_status()[0] != '\0') {
+        crash_info_t* info = kdump_get_crash_info();
+        if (info) {
+            strncpy(info->reason, msg ? msg : "panic", sizeof(info->reason) - 1);
+            info->rip = rip;
+            info->rsp = rsp;
+            info->fault_addr = cr2;
+        }
+        kdump_capture(KDUMP_ALL);
+        kdump_write_serial();
+    }
 
     /* Print header */
     console_set_color(VGA_WHITE, VGA_RED);

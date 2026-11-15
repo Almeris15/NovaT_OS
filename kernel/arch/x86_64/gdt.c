@@ -67,9 +67,9 @@ void gdt_init(void) {
 
     /* Entry 4: User data segment (ring 3)
        - Access byte: P=1, DPL=3, S=1, Type=0x2 (data, write, accessed)
-       - Granularity: G=1 (4K)
+       - Granularity: G=1 (4K), L=0 (not code segment), D=0
     */
-    gdt_set_entry(4, 0, 0xFFFFF, 0xF2, 0xA0);
+    gdt_set_entry(4, 0, 0xFFFFF, 0xF2, 0x80);
 
      /* Entry 5..6: TSS descriptor (uses two GDT entries). We'll set this up
       * after the TSS is created. We write raw 64-bit descriptor values below

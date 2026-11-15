@@ -306,8 +306,10 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
                 return -1;
             }
-            /* Map same frame in kernel page table at same VA (for writing) */
-            if (vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_WRITE) != 0) {
+            /* Map same frame in kernel page table at same VA (for writing).
+             * Include PTE_USER so user mode can access the page (we run user
+             * mode with the kernel's page table for Phase 1 simplicity). */
+            if (vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE) != 0) {
                 return -1;
             }
             /* Zero the page via kernel mapping */

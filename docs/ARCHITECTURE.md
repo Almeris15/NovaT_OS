@@ -35,6 +35,8 @@ NovaT_OS/
 │   │   ├── gdt.c/.h/.asm     # Global Descriptor Table
 │   │   ├── idt.c/.h/.asm     # Interrupt Descriptor Table
 │   │   ├── pic.c/.h          # Programmable Interrupt Controller
+│   │   ├── apic.h            # Local APIC access (read-only)
+│   │   ├── cpuid.h           # CPUID access
 │   │   ├── tss.c/.h          # Task State Segment
 │   │   ├── syscall.c/.h/.asm # SYSCALL/SYSRET interface
 │   │   └── kernel_entry.asm  # 64-bit kernel entry point
@@ -251,13 +253,17 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
 │  8.  block_init()                        │  - Block device layer
 │  9.  ata_init()                          │  - ATA PIO/DMA driver
 │ 10.  ata_register_block_device("ata0")   │
-│ 11.  btrfs_init() + mount                │  - Filesystem
-│ 12.  devfs_init()                        │  - /dev devices
-│ 13.  Install IRQ handlers                │  - Timer (IRQ0) + Keyboard (IRQ1)
-│ 14.  timer_init()                        │  - PIT @ 100Hz (IRQ0 unmasked)
-│ 15.  display_front_page()                │  - VGA splash screen
-│ 16.  Unmask PIC (0x00, 0x00)             │  - Enable interrupts
-│ 17.  scheduler_bootstrap()               │  - Create 5 tasks, start scheduler
+│ 11.  btrfs_init()                        │  - Btrfs filesystem support (registered with VFS, not mounted)
+│ 12.  vfs_init()                          │  - Virtual filesystem layer
+│  13.  syscall_init()                     │  - SYSCALL interface (EFER.SCE, MSRs)
+│  14.  devfs_init()                       │  - /dev device nodes
+│  15.  devfs_register_vfs()               │  - Register devfs with VFS
+│  16.  memfs_register_vfs()               │  - Register memfs with VFS
+│  17.  Install IRQ handlers               │  - Timer (IRQ0) + Keyboard (IRQ1)
+│  18.  timer_init()                       │  - Program PIT @ 100Hz (IRQ remains masked)
+│  19.  display_front_page()               │  - VGA splash screen
+│  20.  scheduler_bootstrap()               │  - Create tasks and prepare stacks
+│  21.  pic_set_masks(0xFE, 0xFF)          │  - Unmask IRQ0 before scheduler_start()
 └──────────────────────────────────────────┘
 ```
 
@@ -266,11 +272,13 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
 | Task | Priority | Mode | Purpose |
 | ------ | ---------- | ------ | --------- |
 | `idle` | 1 | Kernel | HLT loop, idle task |
-| `blink` | 20 | User | Console blinker |
-| `writer` | 15 | User | Pong writer |
+| `blink` | 20 | Kernel* | Console blinker (user-mode execution not yet verified) |
+| `writer` | 15 | Kernel* | Pong writer (user-mode execution not yet verified) |
 | `counter` | 10 | User | Counter display |
 | `debug` | 5 | Kernel | Serial debug heartbeat |
 | `shell` | 30 | User | Interactive shell |
+
+**Note:** Tasks marked `Kernel*` remain kernel-mode tasks. `make test` verifies only the embedded hello program's ring-3 path.
 
 ---
 
@@ -1063,17 +1071,35 @@ typedef struct {
 | `DEBUG=1` | 0 | `-Og -g` instead of `-O2` |
 | `MINIMAL=1` | 0 | Minimal kernel (no FS, no user mode) |
 | `VMM_DEBUG=1` | 0 | Enable VMM debug prints |
+| `USERMODE_TEST=1` | 0 | Boot embedded hello in ring 3 (used by `make test`) |
 | `EXTRA_MINIMAL_SOURCES` | "" | Extra C files for minimal build |
 
 ### Targets
 
 ```bash
 make              # Build kernel + os.img
+make user_progs   # Build user programs (user_prog/ directory)
+make test         # Clean build + ring-3 hello/syscall/exit + shell assertions
 make run          # QEMU framebuffer
 make run-serial   # QEMU + serial log
 make debug        # QEMU paused for GDB (port 1234)
-cd user_prog && make   # Build user programs
+make smoke-test   # Clean build + bounded QEMU run reaching [shell] ready within 60s
 ```
+
+### Embedded Hello ELF Flow
+
+The `hello` user program is compiled separately and embedded into the kernel image at build time:
+
+| Step | Description |
+| ------ | ------------- |
+| 1. | `make -C user_prog hello` — Compiles `user_prog/hello.c` → `user_prog/build/hello` |
+| 2. | `ld -r -b binary` — Embeds ELF binary into `build/hello_embed.o` |
+| 3. | `ld -r` — Links embedded object into `build/kernel.elf` |
+| 4. | `make test` sets `USERMODE_TEST=1` and starts hello in ring 3 via `iretq` |
+| 5. | `sys_write(1, msg, sizeof(msg) - 1)` prints `Hello from user mode!` via serial |
+| 6. | `sys_exit(0)` yields to the shell task |
+
+**Note:** `make smoke-test` uses the normal kernel-mode shell path. `make test` separately verifies ring-3 entry, the complete `sys_write` output, task exit, and shell readiness in QEMU.
 
 ### Cross-Compiler
 
@@ -1193,18 +1219,7 @@ Pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `sched
 
 ## 13. Known Limitations
 
-| Area | Limitation |
-| ------ | ------------ |
-| Timer IRQ | Fixed — IRQ0 now works and drives preemptive scheduler |
-| Btrfs | Read-only root + Phase 1 in-memory writes only; disk persistence pending |
-| Disk I/O | DMA implemented but needs testing; PIO fallback only |
-| User programs | Static linking only, no dynamic loader |
-| Stack | Auto-growth implemented up to 8MB; no guard beyond that |
-| Network | Not implemented |
-| Power management | No ACPI/Sleep states |
-| Multi-extent optimization | Reads spanning many extents not yet optimized |
-| Out-of-memory | No graceful handling; no OOM killer |
-| Windows build | Cross-compiler unavailable on Windows host |
+See **docs/STATUS_MATRIX.md** — section "Limitations" — for the authoritative list of limitations. That document is the single source of truth for known limitations; updates to status must be made there and this section will not be duplicated.
 
 ---
 

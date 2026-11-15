@@ -152,9 +152,9 @@ static inline uint64_t syscall_impl(uint64_t num, uint64_t a1, uint64_t a2, uint
 static inline uint64_t _syscall6(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
     uint64_t ret;
     __asm__ __volatile__(
-        "mov %6, %%r10\n\t"
-        "mov %7, %%r8\n\t"
-        "mov %8, %%r9\n\t"
+        "mov %5, %%r10\n\t"
+        "mov %6, %%r8\n\t"
+        "mov %7, %%r9\n\t"
         "syscall"
         : "=a"(ret)
         : "a"(num), "S"(a1), "d"(a2), "r"(a3), "r"(a4), "r"(a5), "r"(a6)

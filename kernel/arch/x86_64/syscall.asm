@@ -4,52 +4,86 @@ GLOBAL syscall_entry
 EXTERN syscall_handler
 
 syscall_entry:
-    ; Save user stack
+    ; Save user stack pointer
     mov [rel user_rsp], rsp
-    
+
     ; Switch to kernel stack
     mov rsp, [rel kernel_rsp]
-    
-    ; Save user registers
-    push rcx    ; RIP to return to
-    push r11    ; RFLAGS
-    push rbp
+
+    ; Save all user registers
+    push rax
     push rbx
+    push rcx    ; RIP to return to (syscall saved next RIP here)
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11    ; RFLAGS (syscall saved RFLAGS here)
     push r12
     push r13
     push r14
     push r15
-    
-    ; Arguments already in: rsi (arg1), rdx (arg2), r10 (arg3), r8 (arg5), r9 (arg6)
-    ; Move syscall number (rax) to rdi (1st C argument) and arg3 (rdx) to rcx (4th C argument)
-    mov rdi, rax
-    mov rcx, r10
+
+    ; Arguments per x86-64 syscall ABI:
+    ; rax = syscall number, rdi = arg1, rsi = arg2, rdx = arg3, r10 = arg4, r8 = arg5, r9 = arg6
+    ; C calling convention: rdi = param1, rsi = param2, rdx = param3, rcx = param4, r8 = param5, r9 = param6
+    push rdx              ; save syscall arg3
+    push rsi              ; save syscall arg2
+    push rdi              ; save syscall arg1
+    mov rdi, rax          ; syscall number → param1 (syscall_num)
+    pop rsi               ; syscall arg1 → param2 (arg1)
+    pop rdx               ; syscall arg2 → param3 (arg2)
+    pop rcx               ; syscall arg3 → param4 (arg3)
 
     ; Call C handler: syscall_handler(rdi, rsi, rdx, rcx, r8, r9)
+    sub rsp, 8             ; align the kernel stack for the SysV call
     call syscall_handler
-    
-    ; Result in RAX
-    ; Restore user registers
+    add rsp, 8
+
+    ; Preserve the syscall result in the saved RAX slot while restoring registers.
+    mov [rsp + 112], rax
+
+    ; Restore user registers in reverse order
     pop r15
     pop r14
     pop r13
     pop r12
-    pop rbx
+    pop r11               ; RFLAGS
+    pop r10
+    pop r9
+    pop r8
     pop rbp
-    pop r11
-    pop rcx
-    
-    ; Restore user stack
-    mov rsp, [rel user_rsp]
-    
-    ; Return to user mode (sysret instruction)
-    o64 sysret
+    pop rdi               ; was syscall number
+    pop rsi               ; arg1
+    pop rdx               ; arg2
+    pop rcx               ; RIP (user return address)
+    pop rbx
+    pop rax               ; was syscall number
+
+    ; Build iretq frame on kernel stack
+    ; Stack layout (low to high address) for iretq to user mode:
+    ; [RSP+0] = RIP  (popped first)
+    ; [RSP+8] = CS   (user code segment 0x1B)
+    ; [RSP+16] = RFLAGS
+    ; [RSP+24] = RSP (user stack pointer, loaded as new RSP)
+    ; [RSP+32] = SS  (user data segment 0x23, popped last)
+    ; Push in reverse order: SS, RSP, RFLAGS, CS, RIP
+    ; syscall clears IF in RFLAGS (saved in r11), so re-enable interrupts
+    or r11, 0x200               ; Enable IF=1 so timer IRQs are recognized
+    push qword 0x23             ; SS (user data segment)
+    push qword [user_rsp]       ; RSP (user stack pointer)
+    push r11                    ; RFLAGS (with IF=1)
+    push qword 0x1B             ; CS (user code segment)
+    push rcx                    ; RIP (user return address)
+
+    ; RSP now points to RIP. Execute iretq to return to user mode.
+    iretq
 
 SECTION .data
 user_rsp: dq 0
-kernel_rsp: dq 0x9FB00  ; Use kernel stack from bootloader
+kernel_rsp: dq 0x9FB00      ; Kernel stack from bootloader
 
-; Mark stack as non-executable
 SECTION .note.GNU-stack noalloc noexec nowrite progbits
-
-SECTION .text

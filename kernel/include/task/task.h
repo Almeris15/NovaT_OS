@@ -16,30 +16,44 @@ typedef enum {
     TASK_EXITING = 3
 } task_state_t;
 
-/* Interrupt frame saved by IRQ stubs */
+/* Interrupt frame saved by IRQ stubs.
+ * Stack layout after irq_common pushes (rsp points to first saved reg):
+ *   [rsp+0]  = r15  (pushed last, lowest address)
+ *   [rsp+8]  = r14
+ *   ...
+ *   [rsp+112]= rax  (pushed first, highest address)
+ *   [rsp+120]= int_no
+ *   [rsp+128]= err_code
+ *   [rsp+136]= rip
+ *   [rsp+144]= cs
+ *   [rsp+152]= rflags
+ *   [rsp+160]= rsp
+ *   [rsp+168]= ss
+ * This struct mirrors that layout so frame->r15 reads [rsp+0], etc.
+ */
 typedef struct irq_frame {
-    uint64_t rax;
-    uint64_t rbx;
-    uint64_t rcx;
-    uint64_t rdx;
-    uint64_t rsi;
-    uint64_t rdi;
-    uint64_t rbp;
-    uint64_t r8;
-    uint64_t r9;
-    uint64_t r10;
-    uint64_t r11;
-    uint64_t r12;
-    uint64_t r13;
-    uint64_t r14;
-    uint64_t r15;
-    uint64_t int_no;
-    uint64_t err_code;
-    uint64_t rip;
-    uint64_t cs;
-    uint64_t rflags;
-    uint64_t rsp; /* Stack pointer for privilege-change iretq (if returning to ring 3) */
-    uint64_t ss;  /* Stack segment selector for privilege-change iretq */
+    uint64_t r15;     // 0
+    uint64_t r14;     // 8
+    uint64_t r13;     // 16
+    uint64_t r12;     // 24
+    uint64_t r11;     // 32
+    uint64_t r10;     // 40
+    uint64_t r9;      // 48
+    uint64_t r8;      // 56
+    uint64_t rbp;     // 64
+    uint64_t rdi;     // 72
+    uint64_t rsi;     // 80
+    uint64_t rdx;     // 88
+    uint64_t rcx;     // 96
+    uint64_t rbx;     // 104
+    uint64_t rax;     // 112
+    uint64_t int_no;  // 120
+    uint64_t err_code;// 128
+    uint64_t rip;     // 136
+    uint64_t cs;      // 144
+    uint64_t rflags;  // 152
+    uint64_t rsp;     // 160
+    uint64_t ss;      // 168
 } irq_frame_t;
 
 /* CPU register context for task switching */

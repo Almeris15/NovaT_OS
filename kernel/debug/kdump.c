@@ -2,7 +2,6 @@
 #include <debug.h>
 #include <drivers/serial.h>
 #include <task/task.h>
-#include <task/scheduler.h>
 #include <panic.h>
 #include <mm/vmm.h>
 #include <arch/x86_64/apic.h>
@@ -92,19 +91,16 @@ void kdump_capture(uint32_t flags) {
     info->crash_count = ++kdump_crash_count;
     
     /* Capture registers */
+    uint64_t rip_val, rsp_val;
     __asm__ __volatile__(
         "mov %%rax, %0\n\t"
-        "mov %%rbx, %1\n\t"
-        "mov %%rcx, %2\n\t"
-        "mov %%rdx, %3\n\t"
-        "mov %%rsi, %4\n\t"
-        "mov %%rdi, %5\n\t"
-        "mov %%rbp, %6\n\t"
-        "mov %%rsp, %7\n\t"
-        "mov %%rip, %8\n\t"
-        : "=r"(info->rip), "=r"(info->rsp),
-          : : "memory"
+        "mov %%rsp, %1\n\t"
+        : "=r"(rip_val), "=r"(rsp_val)
+        :
+        : "memory"
     );
+    info->rip = rip_val;
+    info->rsp = rsp_val;
     
     /* Capture timestamp */
     info->timestamp = read_tsc();
@@ -294,8 +290,9 @@ void kdump_handle_sysrq(char key) {
             serial_puts("--- Registers ---\n");
             {
                 uint64_t rax, rsp, rip;
-                __asm__ __volatile__("mov %%rax, %0\n\tmov %%rsp, %1\n\tmov %%rip, %2"
-                    : "=r"(rax), "=r"(rsp), "=r"(rip) : : "memory");
+                __asm__ __volatile__("mov %%rax, %0\n\tmov %%rsp, %1\n\t"
+                    : "=r"(rax), "=r"(rsp) : : "memory");
+                __asm__ __volatile__("1:\n\tlea 1b(%%rip), %0" : "=r"(rip) : : "memory");
                 serial_printf("RAX: 0x%lx\nRSP: 0x%lx\nRIP: 0x%lx\n", rax, rsp, rip);
             }
             break;
@@ -390,7 +387,7 @@ void kdump_profiler_sample(void) {
     if (!kdump_profile_enabled) return;
     
     uint64_t pc;
-    __asm__ __volatile__("lea 1b(%%rip), %0" : "=r"(pc) : : "memory");
+    __asm__ __volatile__("1:\n\tlea 1b(%%rip), %0" : "=r"(pc) : : "memory");
     
     kdump_profile_pc[kdump_profile_index % PROFILE_SAMPLES] = pc;
     kdump_profile_index++;
@@ -407,6 +404,8 @@ void kdump_profiler_dump(void) {
 
 /* Panic handler wrapper */
 void kdump_panic(const char* msg, const char* file, int line) {
+    (void)file;
+    (void)line;
     if (kdump_initialized) {
         crash_info_t* info = &kdump_crash_info;
         strncpy(info->reason, msg ? msg : "panic", sizeof(info->reason) - 1);

@@ -12,6 +12,7 @@ qemu_log="$log_dir/qemu-smoke.log"
 qemu_cmd="${QEMU:-qemu-system-x86_64}"
 timeout_seconds="${SMOKE_TIMEOUT_SECONDS:-60}"
 memory_size="${SMOKE_MEMORY:-128M}"
+require_usermode="${REQUIRE_USERMODE:-0}"
 qemu_pid=""
 
 if [[ ! "$timeout_seconds" =~ ^[1-9][0-9]*$ ]]; then
@@ -20,6 +21,10 @@ if [[ ! "$timeout_seconds" =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [[ ! "$memory_size" =~ ^[1-9][0-9]*[KMG]$ ]]; then
   echo "[smoke-test] Invalid SMOKE_MEMORY: $memory_size" >&2
+  exit 2
+fi
+if [[ "$require_usermode" != 0 && "$require_usermode" != 1 ]]; then
+  echo "[smoke-test] Invalid REQUIRE_USERMODE: $require_usermode" >&2
   exit 2
 fi
 if [[ ! -f "$img_path" ]]; then
@@ -61,34 +66,122 @@ trap 'exit 143' TERM
 qemu_pid=$!
 
 deadline=$((SECONDS + timeout_seconds))
-while (( SECONDS < deadline )); do
-  if grep -Fq '[shell] ready' "$serial_log"; then
-    echo "[smoke-test] PASS: shell-ready marker observed."
-    echo "[smoke-test] QEMU profile and serial log: $qemu_log, $serial_log"
-    exit 0
+
+# Required markers that must ALL appear for smoke-test to pass
+declare -a required_markers=(
+  '[shell] ready'
+  '[signal] Initializing signal subsystem'
+  '[cow] Copy-on-Write subsystem initialized'
+  '[INFO ] [KGDB] GDB stub initialized'
+  '[init] devfs_init done'
+  '[init] memfs_register_vfs'
+  '[init] btrfs_init done'
+  '[init] vfs_init done'
+  '[init] syscall_init done'
+)
+if [[ "$require_usermode" == 1 ]]; then
+  required_markers+=('Hello from user mode!')
+  required_markers+=('[syscall] Task')
+fi
+
+declare -a seen_markers=()
+
+check_marker() {
+  local marker="$1"
+  if grep -Fq "$marker" "$serial_log"; then
+    # Only record once
+    for s in "${seen_markers[@]}"; do
+      [[ "$s" == "$marker" ]] && return 0
+    done
+    seen_markers+=("$marker")
+    return 0
   fi
-  if grep -Eiq 'panic|triple fault|fatal exception' "$serial_log" "$qemu_log"; then
+  return 1
+}
+
+all_seen() {
+  for m in "${required_markers[@]}"; do
+    local found=0
+    for s in "${seen_markers[@]}"; do
+      [[ "$s" == "$m" ]] && found=1 && break
+    done
+    [[ $found -eq 1 ]] || return 1
+  done
+  return 0
+}
+
+pass_if_stable() {
+  sleep 0.2
+  if grep -Eiq 'panic|triple fault|fatal exception|\[EXCEPTION\]' "$serial_log" "$qemu_log"; then
     echo "[smoke-test] FAIL: panic or fatal exception detected." >&2
-    break
+    exit 1
   fi
   process_state="$(ps -o stat= -p "$qemu_pid" 2>/dev/null || true)"
   if [[ -z "$process_state" || "$process_state" == Z* ]]; then
+    echo "[smoke-test] FAIL: QEMU exited after required markers appeared." >&2
+    exit 1
+  fi
+
+  echo "[smoke-test] PASS: all subsystems initialized and shell-ready observed."
+  echo "  Markers observed:"
+  for s in "${seen_markers[@]}"; do
+    echo "    - $s"
+  done
+  echo "[smoke-test] QEMU profile and serial log: $qemu_log, $serial_log"
+  exit 0
+}
+
+while (( SECONDS < deadline )); do
+  # Check all markers each poll iteration
+  for m in "${required_markers[@]}"; do
+    check_marker "$m" || true
+  done
+
+  # Fatal failure checks
+  if grep -Eiq 'panic|triple fault|fatal exception|\[EXCEPTION\]' "$serial_log" "$qemu_log"; then
+    echo "[smoke-test] FAIL: panic or fatal exception detected." >&2
+    break
+  fi
+
+  if all_seen; then
+    pass_if_stable
+  fi
+
+  process_state="$(ps -o stat= -p "$qemu_pid" 2>/dev/null || true)"
+  if [[ -z "$process_state" || "$process_state" == Z* ]]; then
     wait "$qemu_pid" || true
-    echo "[smoke-test] FAIL: QEMU exited before the shell-ready marker." >&2
+    echo "[smoke-test] FAIL: QEMU exited before all markers observed." >&2
     break
   fi
   sleep 0.1
 done
 
-if grep -Fq '[shell] ready' "$serial_log"; then
-  echo "[smoke-test] PASS: shell-ready marker observed."
-  echo "[smoke-test] QEMU profile and serial log: $qemu_log, $serial_log"
-  exit 0
+# Final check after loop
+for m in "${required_markers[@]}"; do
+  check_marker "$m" || true
+done
+
+if all_seen; then
+  pass_if_stable
 fi
 
 if (( SECONDS >= deadline )); then
-  echo "[smoke-test] FAIL: timed out after ${timeout_seconds}s waiting for shell-ready marker." >&2
+  echo "[smoke-test] FAIL: timed out after ${timeout_seconds}s waiting for all markers." >&2
 fi
+
+echo "---- Markers observed ----" >&2
+for s in "${seen_markers[@]}"; do
+  echo "  OK: $s" >&2
+done
+echo "---- Markers missing ----" >&2
+for m in "${required_markers[@]}"; do
+  found=0
+  for s in "${seen_markers[@]}"; do
+    [[ "$s" == "$m" ]] && found=1 && break
+  done
+  [[ $found -eq 0 ]] && echo "  MISSING: $m" >&2
+done
+
 echo "---- serial log: $serial_log ----" >&2
 tail -n 100 "$serial_log" >&2 || true
 echo "---- QEMU log: $qemu_log ----" >&2

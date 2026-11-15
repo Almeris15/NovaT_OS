@@ -13,10 +13,45 @@
 btrfs_fs_t btrfs_fs;
 btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
 
+/* VFS operations for btrfs */
+static int btrfs_vfs_mount(const char* device) {
+    return btrfs_mount(device);
+}
+
+static int btrfs_vfs_open(const char* path) {
+    (void)path;
+    /* VFS layer already calls btrfs_open() directly for non-/mem, non-/dev paths.
+     * Return 0 to indicate the path is handled by btrfs at VFS level. */
+    return 0;
+}
+
+static int btrfs_vfs_close(int fd) {
+    (void)fd;
+    /* VFS layer calls btrfs_close_file() directly */
+    return 0;
+}
+
+static vfs_ops_t btrfs_ops = {
+    .mount = btrfs_vfs_mount,
+    .unmount = NULL,
+    .open = btrfs_vfs_open,
+    .close = btrfs_vfs_close,
+    .read = NULL,   /* VFS calls btrfs_read() directly via btrfs_fd */
+    .write = NULL,  /* VFS calls btrfs_write() directly via btrfs_fd */
+    .stat = NULL,   /* VFS calls btrfs_stat() directly */
+    .readdir = NULL,
+    .mkdir = NULL,
+    .rmdir = NULL,
+    .unlink = NULL,
+};
+
 void btrfs_init(void) {
     serial_puts("[btrfs] Initializing Btrfs filesystem support\n");
     memset(&btrfs_fs, 0, sizeof(btrfs_fs_t));
     memset(open_files, 0, sizeof(open_files));
+    
+    /* Register btrfs with VFS so it can be mounted as a filesystem type */
+    vfs_register("btrfs", &btrfs_ops);
 }
 
 btrfs_fs_t* btrfs_get_fs(void) {

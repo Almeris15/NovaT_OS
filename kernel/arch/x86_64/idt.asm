@@ -213,10 +213,13 @@ irq_common:
     out dx, al
     
     ; Call irq_breadcrumb - stack is 16-byte aligned
+    mov rsi, rsp            ; pass the saved interrupt frame
     call irq_breadcrumb
     
     ; Call IRQ handler with frame pointer in RDI
     ; Frame pointer = current RSP (points to saved registers)
+    mov rdi, [rsp + 120]    ; irq_breadcrumb may clobber caller-saved RDI
+    sub rdi, 32             ; convert interrupt vector to IRQ number
     lea rax, [rel irq_handlers]
     mov rax, [rax + rdi * 8]
     test rax, rax           ; check if handler is set

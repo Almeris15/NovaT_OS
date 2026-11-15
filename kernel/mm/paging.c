@@ -209,6 +209,10 @@ int paging_init_allocator(const boot_params_t* boot_params) {
     set_frame_range((uint64_t)(uintptr_t)__kernel_start,
                     (uint64_t)(uintptr_t)__kernel_end, 1);
     set_frame_range(0x00070000, 0x00076000, 1);
+    /* Mark bootloader identity-mapped low range as allocated to prevent
+     * paging_alloc_frame() from returning frames that overlap with
+     * bootloader huge-page mappings. */
+    set_frame_range(0x100000, 0x00800000, 1);
 
     if (paging_free_frames() == 0) {
         serial_puts("[boot] No allocatable frames in the supported physical range\n");

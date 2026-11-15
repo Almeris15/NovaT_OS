@@ -1,23 +1,19 @@
-/* Simple hello world program with argc/argv support */
-#include "libc/libc.h"
-
-int main(int argc, const char** argv) {
-    printf("Hello from user mode!\n");
-    printf("argc = %d\n", argc);
-    
-    for (int i = 0; i < argc; i++) {
-        printf("argv[%d] = %s\n", i, argv[i]);
-    }
-    
-    /* Test malloc */
-    char* buf = (char*)malloc(256);
-    if (buf) {
-        strlcpy(buf, "This string was allocated with malloc", 256);
-        printf("Allocated: %s\n", buf);
-        free(buf);
-    }
-    
-    printf("Goodbye!\n");
-    exit(0);
-    return 0;
+/* User-mode hello program - prints via sys_write, then yields to the scheduler. */
+__attribute__((used)) void _start(void) {
+    const char msg[] = "Hello from user mode!\n";
+    __asm__ __volatile__(
+        "mov $1, %%rax\n"      /* syscall number: sys_write */
+        "mov $1, %%rdi\n"      /* fd: stdout */
+        "mov %0, %%rsi\n"      /* buf */
+        "mov %1, %%rdx\n"      /* count, excluding the terminating NUL */
+        "syscall\n"
+        "mov $0, %%rax\n"      /* syscall number: sys_exit */
+        "xor %%rdi, %%rdi\n"   /* exit status */
+        "syscall\n"
+        :
+        : "r"(msg), "i"(sizeof(msg) - 1)
+        : "rax", "rdi", "rsi", "rdx", "memory"
+    );
+    /* Keep the task contained if sys_exit unexpectedly returns. */
+    for (;;) __asm__ __volatile__("1: jmp 1b");
 }

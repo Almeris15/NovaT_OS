@@ -47,6 +47,10 @@ $(error UEFI_TEST_STALE_KEY must be 0 or 1)
 endif
 UEFI_APP := $(BUILD_DIR)/EFI/BOOT/BOOTX64$(if $(filter 1,$(UEFI_TEST_STALE_KEY)),.stale,).EFI
 IMAGE_SIZE_SECTORS ?= 2880
+USERMODE_TEST ?= 0
+ifneq ($(filter 0 1,$(USERMODE_TEST)),$(USERMODE_TEST))
+$(error USERMODE_TEST must be 0 or 1)
+endif
 
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
@@ -63,6 +67,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(KERNEL_DIR)/include/arch/x86_64 \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
+CFLAGS += -DUSERMODE_TEST=$(USERMODE_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -94,10 +99,7 @@ ARCH_SRCS := $(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/t
 	$(ARCH_DIR)/syscall.c
 SHELL_SRCS := $(SHELL_DIR)/shell.c
 IPC_SRCS := $(IPC_DIR)/capability.c
-DEBUG_SRCS :=
-ifeq ($(DEBUG),1)
 DEBUG_SRCS := $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c
-endif
 
 ifeq ($(MINIMAL),1)
 # Minimal kernel sources: essential entry, basic drivers and core subsystems
@@ -345,7 +347,7 @@ run-serial: $(OS_IMG)
 smoke-test:
 	@$(MAKE) clean
 	@$(MAKE) all
-	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
 
 bootloader-test: $(OS_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' KERNEL_BIN='$(KERNEL_BIN)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/bootloader-test.sh
@@ -488,22 +490,10 @@ check-toolchain:
 user:
 	$(MAKE) -C user_prog all
 
-# Test target: build user programs, run smoke test, and assert behavior.
-# Reuses smoke-test.sh polling logic; checks for [shell] ready and (optionally)
-# the embedded hello user-program output marker. Exits non-zero if [shell] ready
-# is not observed within the timeout.
+# Test user-mode entry, syscall output/return, task exit, and shell scheduling.
 .PHONY: test
-test: $(OS_IMG) user
-	@echo "[TEST] Running smoke test with behavior assertions..."
-	@$(MAKE) smoke-test
-	@echo "[TEST] Checking for user-program output marker in serial log..."
-	@if grep -Fq 'Hello from user mode!' $(BUILD_DIR)/log/serial.log 2>/dev/null; then \
-		echo "[TEST] PASS: user-program output marker found."; \
-	else \
-		echo "[TEST] INFO: user-program output marker not found (user mode is experimental);"; \
-		echo "[TEST] INFO: manually run 'exec /hello' in the NovaT shell to test."; \
-	fi
-	@echo "[TEST] All assertions passed."
+test:
+	@$(MAKE) USERMODE_TEST=1 smoke-test
 
 # Run in QEMU headless (foreground) - suitable for Docker/CI
 # Serial output is written to $(BUILD_DIR)/log/serial.log

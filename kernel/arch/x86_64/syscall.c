@@ -22,16 +22,18 @@ static int is_user_ptr(const void* ptr, uint64_t len) {
     if (start >= KERNEL_BASE) return 0;
     uint64_t end = start + len - 1;
     if (end < start || end >= KERNEL_BASE) return 0;
-    /* Check that start and end pages are present */
+    /* Check every page so a mapped first and last page cannot hide a gap. */
     page_table_t* cur = vmm_get_current_page_table();
-    int ok = 0;
-    if (cur) {
-        uint64_t p1 = vmm_get_physical(cur, start);
-        uint64_t p2 = vmm_get_physical(cur, end);
-        ok = (p1 != 0) && (p2 != 0);
-        free(cur);
+    if (!cur) return 0;
+
+    uint64_t page = start & ~0xFFFULL;
+    uint64_t last_page = end & ~0xFFFULL;
+    for (;;) {
+        if (!vmm_is_user_accessible(cur, page)) return 0;
+        if (page == last_page) break;
+        page += 0x1000;
     }
-    return ok;
+    return 1;
 }
 
 /* MSR for syscall */
@@ -79,6 +81,7 @@ void syscall_init(void) {
 }
 
 uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+    serial_puts("[syscall_handler] called\n");
     (void)arg4;
     (void)arg5;
     
