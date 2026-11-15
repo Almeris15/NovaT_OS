@@ -142,6 +142,16 @@ void console_putchar_vga(char c) {
         console.cursor.y++;
     } else if (c == '\r') {
         console.cursor.x = 0;
+    } else if (c == '\b') {
+        if (console.cursor.x > 0) {
+            console.cursor.x--;
+        } else if (console.cursor.y > 0) {
+            console.cursor.y--;
+            console.cursor.x = VGA_COLS - 1;
+        } else {
+            return;
+        }
+        console.buffer[pos(console.cursor.x, console.cursor.y)] = vga_entry(' ', color);
     } else if (c == '\t') {
         /* Tab = 4 spaces */
         console.cursor.x += 4;

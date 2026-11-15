@@ -42,7 +42,7 @@ specific path, not the subsystem as a whole.
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
 | ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
-| Keyboard IRQ (IRQ1) | Yes | Handler installed | No | IRQ1 remains masked by the normal PIC mask (`0xFE`); keyboard input is not verified. |
+| Keyboard IRQ (IRQ1) | Yes | Yes | No | IRQ1 is unmasked at scheduler start; keyboard input is not yet verified by a release test. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
@@ -54,7 +54,7 @@ specific path, not the subsystem as a whole.
 | Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. |
 | Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
-| Keyboard input | The IRQ1 handler is installed but the PIC mask keeps IRQ1 disabled. |
+| Keyboard input | IRQ1 is enabled after handler setup, but end-to-end keyboard input is not covered by release tests. |
 | Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
 | User page-fault policy | Demand paging is intentionally broad: absent addresses in the lower user range can be mapped without a VMA policy. Invalid user faults terminate the task; kernel faults panic. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |

@@ -92,7 +92,7 @@ in QEMU. The broader interrupt/context-switch paths are not yet established.
 - Audit exception/IRQ stack layouts, register preservation, error-code handling, gate types, interrupt masking, and EOI behavior.
 - Print exception vectors, error codes, and fault addresses over serial; preserve diagnostics through double/triple-fault investigations where possible.
 - Keep IRQs masked during early initialization and unmask only after handlers and task stacks are ready; audit the current timer path before expanding its claims.
-- Test keyboard, timer, spurious interrupts, and fault paths with unrelated sources masked; IRQ1 is currently still masked in normal boot.
+- Test keyboard, timer, spurious interrupts, and fault paths with unrelated sources masked; IRQ1 is unmasked at scheduler start, but keyboard delivery remains unverified.
 - Prefer an APIC-based profile for modern UEFI hardware, but retain only the controller modes that are actually validated.
 
 **Acceptance:** Repeated timer delivery succeeds without double faults, lost input, or interrupt storms in the declared QEMU profiles. The same interrupt path is validated on the reference machine before it is enabled there.
@@ -115,7 +115,7 @@ and stress teardown are not verified.
 
 **State: Not started on physical hardware.** ATA is initialized and registered in
 normal boot, but disk I/O and DMA are not release-test coverage; keyboard IRQ1 is
-masked.
+unmasked at scheduler start, but keyboard input is not yet verified.
 
 - Select a minimum reference-device set: boot medium, serial or framebuffer console, and keyboard.
 - Implement device discovery and drivers for that set. For current PCs, evaluate xHCI USB keyboard support and AHCI/NVMe storage rather than assuming PS/2 or legacy IDE compatibility.

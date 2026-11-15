@@ -208,6 +208,7 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] installed IRQ 0 handler (timer + scheduler)\n");
     idt_install_irq(1, keyboard_handler);
     serial_puts("[init] installed IRQ 1 handler\n");
+    keyboard_init();
 
     /* Now initialize timer (PIT) */
     serial_puts("[init] about to timer_init\n");
@@ -329,10 +330,10 @@ void scheduler_bootstrap(void) {
     }
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    /* Unmask IRQ0 (timer) so the scheduler can preemptively switch tasks.
+    /* Unmask IRQ0 (timer) and IRQ1 (keyboard) after their handlers are ready.
      * Interrupts remain disabled in the CPU (IF=0) until scheduler_start
      * executes iretq with IF=1 in RFLAGS. */
-    pic_set_masks(0xFE, 0xFF);
+    pic_set_masks(0xFC, 0xFF);
 
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 #if USERMODE_TEST

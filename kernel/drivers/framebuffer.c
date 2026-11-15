@@ -313,6 +313,16 @@ void fb_console_putchar(uint8_t c) {
         console_y++;
     } else if (c == '\r') {
         console_x = 0;
+    } else if (c == '\b') {
+        if (console_x > 0) {
+            console_x--;
+        } else if (console_y > 0) {
+            console_y--;
+            console_x = console_cols - 1;
+        } else {
+            return;
+        }
+        framebuffer_putchar(' ', console_x * CHAR_WIDTH, console_y * CHAR_HEIGHT, console_fg, console_bg);
     } else if (c == '\t') {
         console_x += 4;
         if (console_x >= console_cols) {

@@ -91,6 +91,40 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 programs can be launched from disk. The user programs have a separate Makefile and
 are not installed into the boot image.
 
+### VirtualBox (experimental BIOS testing)
+
+VirtualBox is not yet a verified project test profile. The steps below are a
+manual experiment using the BIOS raw disk image; they do not establish general
+VirtualBox compatibility. Do not use the ISO target for booting.
+
+On Windows, from PowerShell in the repository root, build and run the known QEMU
+BIOS smoke test first. This also produces `build\os.img`:
+
+```powershell
+docker run --rm -v "${PWD}:/src" novatos-build make smoke-test
+
+VBoxManage convertfromraw "build\os.img" "build\NovaT_OS-vbox.vdi" --format VDI
+# or with full path eg. "C:\Program Files\Oracle\VirtualBox\VboxManage.exe"
+```
+
+If that VDI filename already exists or VirtualBox reports that it is not unique,
+choose a different output filename. In VirtualBox 7.x:
+
+1. Create a VM with type **Other/Unknown (64-bit)**, one CPU, and 128 MiB RAM.
+2. Choose **Do not add a virtual hard disk** in the creation wizard.
+3. In **Settings > System > Motherboard**, leave EFI disabled and put **Hard Disk**
+   first in the boot order.
+4. In **Settings > Storage**, attach the new VDI as an **existing hard disk** on
+   an IDE controller (primary master if available). Do not attach it as an optical
+   drive.
+5. Start the VM, click inside its window to capture the keyboard, and try `help`.
+   Backspace should erase the character before the cursor.
+
+For serial diagnostics, enable COM1 and select **Raw File**, using an absolute
+host path for the log file. The shell's `/mem` files are volatile; this test does
+not verify persistent disk writes. If the VM fails to boot or accept input, record
+the VirtualBox version, firmware setting, storage controller, and serial output.
+
 ## Kernel shell
 
 Use `help` for the current built-in command list, including task/job controls,
@@ -139,7 +173,7 @@ POSIX or Linux-compatible behavior.
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
 - Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified.
 - ATA is initialized and registered, but storage I/O and DMA are unverified.
-- IRQ1 is masked in normal boot, so keyboard input is not verified.
+- IRQ1 is unmasked at scheduler start, but keyboard input is not yet verified.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
   remain fatal.
