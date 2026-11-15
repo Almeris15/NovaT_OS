@@ -27,6 +27,16 @@ jobs:
           test -f build/os.img
           test -f build/kernel.elf
 
+      - name: Debug Workspace Files
+        if: always()
+        run: |
+          echo "Current directory:"
+          pwd
+          echo "Contents of root:"
+          ls -la
+          echo "Contents of build/ (if it exists):"
+          ls -la build/ || echo "build directory missing"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
