@@ -20,12 +20,12 @@ jobs:
         run: docker build -t novatos-build .
 
       - name: Build kernel image
-        run: docker run --rm -v $(pwd):/src novatos-build make -j$(nproc)
+        run: docker run --rm -u $(id -u):$(id -g) -v $(pwd):/src novatos-build make -j$(nproc)
 
       - name: Verify build artifacts
         run: |
-          docker run --rm -v $(pwd):/src novatos-build test -f build/os.img
-          docker run --rm -v $(pwd):/src novatos-build test -f build/kernel.elf
+          test -f build/os.img
+          test -f build/kernel.elf
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -47,7 +47,7 @@ jobs:
         run: docker build -t novatos-build .
 
       - name: Run bounded smoke test
-        run: docker run --rm -v $(pwd):/src novatos-build make smoke-test
+        run: docker run --rm -u $(id -u):$(id -g) -v $(pwd):/src novatos-build make smoke-test
 
   docker-toolchain:
     name: Verify Docker Toolchain
