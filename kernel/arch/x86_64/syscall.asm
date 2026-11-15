@@ -1,6 +1,8 @@
 BITS 64
 
 GLOBAL syscall_entry
+GLOBAL kernel_rsp
+GLOBAL user_rsp
 EXTERN syscall_handler
 
 syscall_entry:
@@ -38,10 +40,12 @@ syscall_entry:
     pop rdx               ; syscall arg2 → param3 (arg2)
     pop rcx               ; syscall arg3 → param4 (arg3)
 
-    ; Call C handler: syscall_handler(rdi, rsi, rdx, rcx, r8, r9)
-    sub rsp, 8             ; align the kernel stack for the SysV call
+    ; Pass the saved user registers as the seventh SysV argument.
+    mov r10, rsp
+    sub rsp, 24
+    mov [rsp], r10
     call syscall_handler
-    add rsp, 8
+    add rsp, 24
 
     ; Preserve the syscall result in the saved RAX slot while restoring registers.
     mov [rsp + 112], rax

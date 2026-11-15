@@ -1,101 +1,84 @@
 # NovaT_OS Status Matrix
 
-**Release gate:** `make smoke-test` — clean build + bounded headless QEMU run that must
-observe the serial `[shell] ready` marker within 60 seconds. The dedicated user-mode
-check is `make test`; it additionally requires hello output and task-exit markers.
+**Last verified:** 2026-11-15
 
-Status levels:
+**Release gates**
 
-- **implemented** — source code exists and compiles without errors
-- **initialized in boot** — initializer is called from `kmain_init()` during normal boot
-- **tested end-to-end** — verified by the relevant QEMU test (`make smoke-test` or `make test`)
+- `make smoke-test` clean-builds the BIOS image and requires the normal kernel-mode
+  shell to print `[shell] ready` within 60 seconds.
+- `make test` runs the embedded user-mode integration profile and asserts hello output,
+  fork/CoW isolation, demand paging, child-to-parent pipe transfer, ring-3 signal
+  handling and return, task exit, and shell readiness.
+- `make uefi-smoke-test` builds and boots the removable-media image with OVMF.
 
-| Subsystem / Feature | Implemented | Initialized in Boot | Tested End-to-End | Notes |
-| --------------------- | :-----------: | :-------------------: | :------------------------------: | ------- |
-| BIOS bootloader (SeaBIOS LBA) | Yes | Yes | Yes | Reaches shell-ready marker |
-| UEFI bootloader (OVMF removable media) | Yes | N/A | Yes | `make uefi-smoke-test` |
-| 64-bit kernel (long mode, paging) | Yes | Yes | Yes | Linked at 1 MiB |
-| GDT / IDT | Yes | Yes | Yes | IDT installed during boot |
-| Serial console (COM1) | Yes | Yes | Yes | `[shell] ready` marker via serial |
-| VGA text console | Yes | Yes | Yes | Front page displayed during boot |
-| Paging / frame allocator (VMM) | Yes | Yes | Yes | `paging_init_allocator()` + `vmm_init()` |
-| Kernel heap allocator | Yes | Yes | Yes | `heap_init()` called, 256 KB mapped |
-| Block cache layer | Yes | Yes | Yes | `block_cache_init()` called |
-| Block device layer | Yes | Yes | Yes | `block_init()` called |
-| ATA PIO / DMA driver | Yes | Yes | Yes | `ata_init()`, `ata_register_block_device("ata0")` |
-| Btrfs filesystem (Phase 1 CoW) | Yes | Yes | No | `btrfs_init()` called, but not mounted; read-only root |
-| Device filesystem (devfs) | Yes | Yes | No | `devfs_init()` called, /dev nodes registered |
-| Virtual filesystem (VFS) | Yes | Yes | Yes | `vfs_init()` called from `kmain_init()`; devfs + memfs mounted under VFS |
-| Syscall dispatch table | Yes | Yes | Yes | `syscall_init()` called from `kmain_init()`; EFER.SCE + MSRs configured |
-| User mode / ring 3 transitions | Yes | Yes | Yes (`make test`) | QEMU test verifies hello entry, `sys_write`, task exit, and shell scheduling. |
-| Task / scheduler | Yes | Yes | Yes | `scheduler_bootstrap()` called, creates tasks |
-| Timer IRQ (IRQ0 / PIT) | Yes | Yes | Yes | IRQ0 unmasked (`pic_set_masks(0xFE, 0xFF)`); timer ISR drives scheduler_tick |
-| Preemptive multitasking (timer-driven) | Yes | Yes | Yes | Timer IRQ0 unmasked during boot; scheduler_tick runs on each tick; verified by smoke-test with timer IRQs firing and context switches |
-| Signals | Yes | Yes | No | `signal_init()` called in `scheduler_bootstrap()`, `signal_deliver()` wired in `scheduler_tick()`. Framework complete, no end-to-end signal delivery test. |
-| Copy-on-write fork | Yes | Yes | No | `cow_init()` called in `scheduler_bootstrap()`, `sys_fork()` implemented, page fault handler routes to `cow_handle_fault()`. Not end-to-end tested. |
-| Demand paging | Yes | No | No | Page fault handler exists with stack/heap demand-paging logic. Not exercised in normal boot; no user-mode program triggers page faults. |
-| Pipes / IPC | Yes | No | No | `sys_pipe()` → `pipe_create()`, VFS routes pipe FDs. Framework complete, no end-to-end pipe test. |
-| ELF loader (user programs) | Yes | Yes | Yes (`make test`) | Embedded hello is loaded by `elf_load_from_memory()` and executed in ring 3. |
-| Keyboard IRQ (IRQ1) | Yes | Yes | No | Handler installed and unmasked |
-| GDB / kgdb debugging | Yes | No | No | `kernel/kgdb.c` exists, excluded from default build |
-| kdump crash dump | Yes | No | No | `kernel/kdump.c` exists, excluded from default build |
-| User programs packaged in image | No | No | No | Built separately via `user_prog/Makefile` |
+Status meanings: **Implemented** means code exists; **Initialized in boot** means the
+normal boot path calls its initializer or registration routine; **Tested end-to-end**
+means the named QEMU test exercises the behavior. “Partial” means the test covers a
+specific path, not the subsystem as a whole.
 
-## Verified by smoke-test (the sole release gate)
+| Subsystem / feature | Implemented | Initialized in boot | Tested end-to-end | Evidence / limitation |
+| ------------------- | :----------: | :-----------------: | :---------------: | --------------------- |
+| BIOS bootloader (SeaBIOS) | Yes | Yes | Yes | `make smoke-test` reaches `[shell] ready`. |
+| UEFI removable-media boot | Yes | N/A | Yes | `make uefi-smoke-test` with OVMF. |
+| 64-bit kernel, GDT and IDT | Yes | Yes | Yes | Normal boot and the user-mode profile run in QEMU. |
+| Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
+| VGA text console | Yes | Yes | Yes | Boot front page and shell output. |
+| Paging and physical-frame allocator | Yes | Yes | Yes | `make test` exercises user-page allocation and CoW faults. |
+| Kernel heap | Yes | Yes | Partial | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena. |
+| Block cache | Yes | Yes | No | Initialized at boot; no disk-backed filesystem read is asserted. |
+| Block-device layer | Yes | Yes | No | Initialized at boot; registered-device I/O is not covered by the release tests. |
+| ATA PIO / DMA | Yes | Yes | No | Driver is initialized and registered; DMA and hardware I/O remain unverified. |
+| Btrfs | Yes | Yes | No | Registered with VFS, but not mounted as root or exercised against a Btrfs image. |
+| DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
+| VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
+| Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
+| Syscall argument forwarding (4–6) | Partial | Yes | No | The assembly-to-C bridge does not correctly forward these arguments; `make test` uses only the first three. |
+| User mode / ring-3 transition | Yes | Yes | Yes (`make test`) | Embedded ELF enters ring 3 and returns to kernel scheduling. |
+| Task scheduler | Yes | Yes | Partial | Integration test exercises task creation, blocking/exit and scheduling; fairness is not established. |
+| PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start and drives `scheduler_tick()`. |
+| Timer-driven preemption | Yes | Yes | Partial | Timer-driven task switches occur in QEMU; general kernel-task context switching and fairness are not validated. |
+| Signals | Yes | Yes | Yes (`make test`) | Self-sent SIGUSR1 runs a handler at CPL3 and returns through `SYS_SIGRETURN`. |
+| Fork and copy-on-write | Yes | Yes | Yes (`make test`) | Child writes shared data; parent verifies its original value after the CoW fault. |
+| Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
+| Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
+| ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
+| Keyboard IRQ (IRQ1) | Yes | Handler installed | No | IRQ1 remains masked by the normal PIC mask (`0xFE`); keyboard input is not verified. |
+| KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
+| Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
+| Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
 
-The following are verified by `make smoke-test`:
+## What the tests do not establish
 
-1. Clean kernel build (all C + asm sources compile and link)
-2. Bootable BIOS disk image (`build/os.img`) created
-3. QEMU boots the image in headless mode (SeaBIOS, `pc`, TCG, `qemu64`, 128 MiB, IDE raw disk)
-4. Serial `[shell] ready` marker appears within 60 seconds
-5. No panic / triple fault / fatal exception detected
-
-## Not verified (honestly marked)
-
-The following subsystems have code present but are **not** verified by smoke-test:
-
-| Area | Limitation | Verified by smoke-test? |
-| ------ | ----------- | ------------------------- |
-| Copy-on-write fork | `cow_init()` called in `scheduler_bootstrap()`, `sys_fork()` implemented, page fault handler routes to `cow_handle_fault()`. Not end-to-end tested (no user-mode fork()). | No |
-| Demand paging | Page fault handler exists with stack/heap demand-paging logic. Not exercised in normal boot; no user-mode program triggers page faults. | No |
-| Btrfs mounted as root filesystem | `btrfs_init()` called, `btrfs_register_vfs()` registers it with VFS, but not mounted as root. Read-only root for Phase 1. | No |
-| Signals | `signal_init()` called in `scheduler_bootstrap()`, `signal_deliver()` wired in `scheduler_tick()`. Framework complete, no end-to-end signal delivery test. | No |
-| Pipes / IPC | `sys_pipe()` → `pipe_create()`, VFS routes pipe FDs. Framework complete, no end-to-end pipe test. | No |
-| Disk I/O DMA | DMA implemented but needs testing; PIO fallback only. | No |
-| User programs packaged in image | Built separately via `user_prog/Makefile`; not packaged into OS image. Static linking only, no dynamic loader. | No |
-| Stack | Auto-growth implemented up to 8MB via page fault handler; no guard page beyond stack top. | No |
-| Network | Not implemented. | No |
-| Power management | No ACPI sleep states implemented. | No |
-| Multi-extent optimization | Reads spanning many extents not yet optimized. | No |
-| Out-of-memory handling | No graceful OOM handling; no OOM killer. | No |
-| Windows build | Windows build script skips kernel compilation; cross-compiler unavailable on Windows host. | No |
-
-### Rule for this section
-
-When a limitation is resolved, **move the row to Section "Revision History"** (or an appropriate "Resolved" section) and **delete the row from this table**. Do not leave resolved items here.
+| Area | Current limitation |
+| ---- | ------------------ |
+| Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. |
+| Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
+| DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
+| Keyboard input | The IRQ1 handler is installed but the PIC mask keeps IRQ1 disabled. |
+| Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
+| User page-fault policy | Demand paging is intentionally broad: absent addresses in the lower user range can be mapped without a VMA policy. Invalid user faults terminate the task; kernel faults panic. |
+| Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
+| Pipe semantics | Reads are non-blocking; full writes fail. Endpoint lifetime/refcount behavior across process exit and fork is not comprehensively tested. |
+| User-program ABI | The embedded hello path is tested. Syscall arguments 4–6 are not forwarded correctly by the current entry bridge; most standalone binaries are also unverified as executable programs. |
+| Dynamic linking and disk `exec` | No verified dynamic loader or runtime loading of packaged programs. |
+| IPC beyond pipes | Capability/message IPC APIs are not covered by the integration test. |
+| OOM behavior | There is no verified graceful out-of-memory recovery or OOM killer. |
+| Network and power management | Not implemented/verified as end-to-end features. |
+| ISO boot path | `make iso` is not a validated boot path. |
+| Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
+| Windows kernel build | The Windows build script does not compile the kernel. |
 
 ## Build toolchain verification
 
-The Docker image `novatos-build` (built from `Dockerfile`) provides a verified, reproducible toolchain:
+The repository's `Dockerfile` uses Ubuntu 26.04 and installs host GCC/binutils, NASM,
+QEMU, and image utilities. The project defaults to host tools when no cross-compiler
+prefix is available, while allowing `CROSS_COMPILE` overrides. The configured
+`novatos-build` container has been used for kernel builds and QEMU smoke tests; exact
+package versions may change with the base image.
 
-- **Verified:** `docker build -t novatos-build .` succeeds on Ubuntu 26.04 base
-- **Toolchain in image:** GCC 15.2, binutils 2.46, NASM 3.01, QEMU 10.2.1
-- **Verified end-to-end:** `docker run --rm -v $(pwd):/src novatos-build make` builds `build/os.img`; `make run` / `make run-serial` / `make smoke-test` all work inside the container
-- **Usage:** `docker run --rm -v /c/Users/pierr/Documents/GitHub/NovaT_OS:/src novatos-build make` (Windows) or `docker run --rm -v $(pwd):/src novatos-build make` (Linux/macOS)
+## Revision History
 
-## Resolved
-
-| Area | Verification |
-| ------ | ------------ |
-| Embedded hello ring-3 execution | `make test` observes the full hello output, task exit, and `[shell] ready` in QEMU. |
-
-## Known limitations
-
-- BIOS and UEFI are verified in QEMU only; no physical hardware tested
-- User programs built separately, not packaged into boot image
-- `make iso` is not a validated boot path
-- No dynamic linking for user programs (static only)
-- DMA needs testing
-- Page faults in user mode sometimes panic instead of handling gracefully
-- Preemptive multitasking IS active: Timer IRQ0 unmasked during boot; scheduler_tick runs on each tick.
+| Date | Changes |
+| ---- | ------- |
+| 2026-11-15 | Reconciled boot initialization and test claims with current source and QEMU evidence; recorded CoW, demand paging, signal, and pipe integration coverage, the syscall argument 4–6 forwarding gap, and unverified filesystem/device limitations. |
+| 2026-11-09 | Recorded the project status baseline for boot, kernel subsystems, and the build environment. |

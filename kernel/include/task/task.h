@@ -119,6 +119,9 @@ typedef struct task {
     
     uint32_t pending_signals;  /* Bitmask of pending signals */
     void* signal_handlers[32]; /* Signal handler pointers (sighandler_t) */
+    void* signal_trampoline;   /* User-space signal-return trampoline */
+    uint8_t signal_active;     /* A user signal handler is currently running */
+    context_t signal_context;  /* Interrupted user context for signal return */
     
     struct task* next;         /* Linked list for ready queue */
     cap_table_t* cap_table;    /* Capability table */

@@ -214,6 +214,14 @@ static const char* exception_names[] __attribute__((unused)) = {
 
 /* Exception handler stub (called by asm stubs) */
 void exception_handler(int num, uint64_t err_code) {
+    /* Demand paging and CoW faults are expected recoverable exceptions. */
+    if (num == 14) {
+        uint64_t cr2;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        vmm_page_fault_handler(err_code, cr2);
+        return;
+    }
+
     /* Log to serial immediately */
     serial_puts("\r\n[EXCEPTION] num=");
     char buf[16];
@@ -313,14 +321,6 @@ void exception_handler(int num, uint64_t err_code) {
             serial_putc(c);
         }
         serial_puts("\r\n");
-    }
-    
-    /* Page fault (exception 14) */
-    if (num == 14) {
-        uint64_t cr2;
-        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
-        vmm_page_fault_handler(err_code, cr2);
-        return;
     }
     
     /* Don't try to print to VGA during exception - causes more exceptions! */

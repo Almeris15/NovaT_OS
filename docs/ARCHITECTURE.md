@@ -1,6 +1,6 @@
 # NovaT_OS Architecture Documentation
 
-**Last Updated:** September 4, 2026
+**Last Updated:** November 15, 2026
 
 ---
 
@@ -12,8 +12,8 @@
 | 1 | [Memory Layout](#1-memory-layout) | Virtual address space, page tables, kernel/user split |
 | 2 | [Boot Flow](#2-boot-flow) | BIOS → Bootloader → Kernel init sequence |
 | 3 | [Interrupt & Exception Flow](#3-interrupt--exception-flow) | IDT gates, IRQ routing, timer/keyboard handlers |
-| 4 | [Syscall Flow](#4-syscall-flow-syscallsysret) | SYSCALL/SYSRET convention, user→kernel transition |
-| 5 | [Scheduler & Task Switching](#5-scheduler--task-switching) | Preemptive multitasking, priority scheduling, context switch |
+| 4 | [Syscall Flow](#4-syscall-flow-syscalliretq) | SYSCALL entry, syscall ABI, IRETQ return |
+| 5 | [Scheduler & Task Switching](#5-scheduler--task-switching) | Timer scheduling and context switch |
 | 6 | [Memory Management](#6-memory-management) | Page frame allocator, heap, VMM, CoW fork |
 | 7 | [Filesystem Architecture](#7-filesystem-architecture) | VFS, BTRFS, MemFS, DevFS |
 | 8 | [Signal & IPC Architecture](#8-signal--ipc-architecture) | Signals, pipes, message queues, synchronization |
@@ -38,17 +38,16 @@ NovaT_OS/
 │   │   ├── apic.h            # Local APIC access (read-only)
 │   │   ├── cpuid.h           # CPUID access
 │   │   ├── tss.c/.h          # Task State Segment
-│   │   ├── syscall.c/.h/.asm # SYSCALL/SYSRET interface
+│   │   ├── syscall.c/.h/.asm # SYSCALL entry and IRETQ return path
 │   │   └── kernel_entry.asm  # 64-bit kernel entry point
 │   ├── boot/
 │   │   └── boot_contract.h   # Bootloader-kernel contract (memory map, symbols)
 │   ├── init/                 # Kernel entry and boot sequence
-│   │   ├── kernel.c          # kmain_init(), scheduler_bootstrap()
-│   │   └── panic.c           # Kernel panic handler
+│   │   └── kernel.c          # kmain_init(), scheduler_bootstrap()
 │   ├── mm/                   # Memory management
-│   │   ├── paging.c/.h       # Page frame allocator
-│   │   ├── heap.c/.h         # Kernel heap allocator
-│   │   ├── vmm.c/.h          # Virtual memory manager (paging, faults)
+│   │   ├── paging.c          # Page frame allocator
+│   │   ├── heap.c            # Kernel heap allocator
+│   │   ├── vmm.c             # Virtual memory manager (paging, faults)
 │   │   └── cow.c/.h          # Copy-on-write fork support
 │   ├── task/                 # Task management and scheduler
 │   │   ├── task.c            # Task creation, scheduler_tick(), context switch
@@ -57,83 +56,59 @@ NovaT_OS/
 │   │   ├── ipc.c/.h          # Message queues / IPC
 │   │   └── pipe.c/.h         # Pipe IPC
 │   ├── ipc/                  # Capability-based IPC
-│   │   ├── capability.c/.h   # Capability table, endpoint management (merged)
+│   │   ├── capability.c      # Capability operations
 │   │   ├── message.c/.h      # IPC message structures
 │   │   ├── endpoint.c/.h     # Endpoint objects (send/recv queues)
 │   │   └── portal.c/.h       # Portal IPC
 │   ├── fs/                   # Filesystems
-│   │   ├── vfs.c/.h          # Virtual filesystem layer
-│   │   ├── devfs.c/.h        # Device filesystem (/dev)
+│   │   ├── vfs.c             # Virtual filesystem layer
+│   │   ├── devfs.c           # Device filesystem (/dev)
 │   │   └── btrfs/            # Btrfs filesystem
 │   │       ├── btrfs.c/.h    # Btrfs superblock, inode lookup
 │   │       ├── btrfs_tree.c/.h # B-tree navigation
 │   │       └── btrfs_trans.c/.h # Transaction layer (WAL + extent allocation)
-│   ├── drivers/              # Device drivers
-│   │   ├── ata.c/.h          # ATA PIO/DMA block driver
-│   │   ├── block.c/.h        # Block device layer
-│   │   ├── block_cache.c/.h  # LRU block cache
-│   │   ├── console.c/.h      # VGA text console
-│   │   ├── framebuffer.c/.h  # Framebuffer driver
-│   │   ├── keyboard.c/.h     # PS/2 keyboard
-│   │   ├── serial.c/.h       # COM1 serial port
-│   │   ├── timer.c/.h        # PIT timer
-│   │   ├── acpi.c/.h         # ACPI table parsing
-│   │   ├── pci.c/.h          # PCI enumeration
-│   │   ├── nvme.c/.h         # NVMe controller
-│   │   └── ... (future: xhci, i915, hda)
+│   ├── drivers/              # Driver implementations (.c)
 │   ├── exec/                 # ELF loader and user mode
-│   │   ├── elf.c/.h          # ELF64 loader (file + memory buffer)
+│   │   ├── elf.c             # ELF64 loader
 │   │   └── usermode.c/.h     # User-mode transitions (iretq frame setup)
 │   ├── lib/                  # Kernel-side libraries
-│   │   ├── string.c/.h       # String utilities
-│   │   ├── libc.c/.h         # Minimal kernel-side libc shim
-│   │   ├── crypto.c/.h       # BLAKE2B-256
-│   │   └── debug.c/.h        # Debug logging
+│   │   ├── string.c          # String utilities
+│   │   ├── libc.c            # Minimal kernel-side libc shim
+│   │   ├── panic.c           # Kernel panic implementation
+│   │   ├── crypto.c          # BLAKE2B
+│   │   └── debug.c           # Debug logging
 │   ├── shell/                # Interactive shell
 │   │   ├── shell.c/.h        # Shell command loop
 │   │   └── minimal_shell.c   # Minimal shell (MINIMAL builds)
-│   ├── debug/                # Kernel debugging (excluded from default build)
-│   │   ├── kgdb.c/.h         # GDB remote serial protocol stub
-│   │   └── kdump.c/.h        # Kernel crash dump infrastructure
-│   ├── include/              # Public headers mirroring source layout
-│   │   ├── types.h           # Basic type definitions
-│   │   ├── errno.h           # Error codes
-│   │   ├── kernel.h          # Master kernel header
-│   │   ├── panic.h           # PANIC() macro
-│   │   ├── debug.h           # Debug logging API
-│   │   ├── string.h          # String declarations
-│   │   ├── arch/x86_64/      # Architecture headers (cpuid, msr, apic, etc.)
-│   │   ├── fs/vfs.h          # VFS interface
-│   │   ├── fs/devfs.h        # Device filesystem interface
-│   │   ├── mm/paging.h       # Page frame allocator
-│   │   ├── mm/vmm.h          # VMM interface
-│   │   ├── mm/heap.h         # Heap allocator
-│   │   ├── mm/frame.h        # Frame management
-│   │   ├── task/task.h       # Task control block (task_t)
-│   │   ├── task/scheduler.h  # Scheduler API
-│   │   ├── task/signal.h     # Signal API
-│   │   ├── task/ipc.h        # IPC API
-│   │   ├── capability/capability.h # Capability table and IPC messages
-│   │   ├── capability/endpoint.h   # Endpoint object
-│   │   ├── capability/message.h    # IPC message
-│   │   ├── exec/elf.h        # ELF loader API
-│   │   ├── drivers/serial.h  # Serial driver
-│   │   ├── drivers/timer.h   # Timer driver
-│   │   └── ... (mirrors source subdirectories)
+│   ├── debug/                # Kernel debugging (included in the default build)
+│   │   ├── kgdb.c            # GDB remote serial protocol stub
+│   │   └── kdump.c           # Kernel crash dump infrastructure
+│   ├── include/              # Public headers
+│   │   ├── arch/x86_64/
+│   │   ├── capability/
+│   │   ├── drivers/
+│   │   ├── exec/
+│   │   ├── fs/
+│   │   ├── mm/
+│   │   └── task/
 │   └── linker.ld             # Kernel linker script (linked at 1MiB)
 ├── user_prog/                # User programs (built separately)
 │   ├── libc/                 # User-space libc (distinct from kernel/lib/libc.c)
-│   │   ├── libc.c            # Full user-space libc with syscall wrappers
+│   │   ├── libc.c            # Experimental user-space libc and syscall wrappers
 │   │   └── libc.h            # User-space libc header
 │   ├── hello.c               # Example user program (embedded into kernel image)
 │   ├── fibonacci.c           # Example user program
 │   ├── test.c                # Example user program
 │   └── ... (more user programs)
 ├── bootloader/
-│   └── boot.asm              # BIOS bootloader (MBR + stage 2)
+│   ├── boot.asm              # BIOS bootloader (MBR + stage 2)
+│   ├── uefi_loader.c         # UEFI image/loader support
+│   └── uefi/
+│       ├── bootx64.c         # UEFI application
+│       └── Makefile          # UEFI application build
 ├── Makefile                  # Root kernel build
 ├── toolchain.mk              # Toolchain auto-detection and flags
-├── Dockerfile                # Build environment (ubuntu:24.04)
+├── Dockerfile                # Build environment (ubuntu:26.04)
 └── AGENTS.md                 # Agent instructions
 ```
 
@@ -141,21 +116,25 @@ NovaT_OS/
 
 | Area | Location | Notes |
 | ------ | ---------- | ------- |
-| Capability/IPC | `kernel/ipc/` | Merged from `kernel/task/capability.*`; single implementation |
-| Debug stubs | `kernel/debug/` | `kgdb.c`, `kdump.c`; excluded from default build (`DEBUG=1`) |
+| Capability/IPC | `kernel/ipc/` and `kernel/task/` | Capability objects and message IPC are separate from task pipes |
+| Debug support | `kernel/debug/` | KGDB and kdump are compiled by default; KGDB initializes at scheduler bootstrap, kdump does not |
 | Boot contract | `kernel/boot/boot_contract.h` | Shared bootloader↔kernel contract |
 | Kernel libc | `kernel/lib/libc.c` | Minimal shim; user programs use `user_prog/libc/libc.c` |
 | User programs | `user_prog/` | Built separately; not packaged into OS image |
 
 ### Include Path Convention
 
-Headers live in `kernel/include/` mirroring the source subdirectories:
+Public headers are primarily in `kernel/include/`; some private headers remain
+beside their implementation files:
 
 - Source: `kernel/mm/vmm.c` → Header: `kernel/include/mm/vmm.h`
-- Source: `kernel/fs/btrfs/btrfs_trans.c` → Header: `kernel/include/fs/btrfs/btrfs_trans.h` (if exists)
+- Source: `kernel/fs/btrfs/btrfs_trans.c` → Header: `kernel/fs/btrfs/btrfs_trans.h`
 - Source: `kernel/ipc/capability.c` → Header: `kernel/include/capability/capability.h`
 
-The Makefile adds `-I` flags for each `kernel/include/<subsystem>/` directory plus each source subsystem directory (`-I$(MM_DIR)`, `-I$(TASK_DIR)`, etc.) to support both `<mm/vmm.h>` style and `"capability.h"` style includes.
+The Makefile adds `-I` flags for the public header directories and source
+subdirectories to support both `<mm/vmm.h>` and subsystem-local includes.
+The root build compiles `kernel/ipc/capability.c`, but does not include the separate
+`endpoint.c`, `message.c`, or `portal.c` implementations in its default source list.
 
 ---
 
@@ -168,35 +147,36 @@ The Makefile adds `-I` flags for each `kernel/include/<subsystem>/` directory pl
 │ 0xFFFF800000000000 ── KERNEL_BASE (higher-half direct map)  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
-│                    Unmapped / Guard Region                  │
+│                    Unmapped / Reserved Region               │
 │                                                             │
 ├─────────────────────────────────────────────────────────────┤
 │ 0x0000800000000000 ── USER_SPACE_LIMIT                      │
 │                    User Space (Per-Task)                    │
 │  ┌─────────────────────────────────────────────────────┐    │
-│  │ User Stack (grows down)                             │    │
+│  │ User Stack (embedded test grows down on faults)     │    │
 │  │  ─────────────────────────────────────────────────  │    │
-│  │ Guard Page (unmapped)                               │    │
+│  │ Intended stack guard (not fully verified)           │    │
 │  │  ─────────────────────────────────────────────────  │    │
-│  │ Heap (grows up, demand-paged)                       │    │
+│  │ Other user addresses (no VMA policy)               │    │
 │  │  ─────────────────────────────────────────────────  │    │
 │  │ BSS / Data / Text (ELF segments)                    │    │
 │  └─────────────────────────────────────────────────────┘    │
-│ 0x0000000000400000 ── User program load address             │
+│ 0x0000000000400000 ── Embedded hello load address           │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 ### Key Addresses
 
-| Symbol | Value | Description |
+| Address / setting | Value | Description |
 | -------- | ------- | ------------- |
 | `KERNEL_BASE` | `0xFFFF800000000000` | Higher-half kernel mapping base |
-| `USER_STACK_TOP` | `0x00007FFFFFFFFFFF` | Top of user stack |
-| `USER_STACK_SIZE` | `2MB` (max 8MB) | Initial stack reservation with guard page |
+| Embedded hello stack top | `0x0000007FFFFFF000` | Initial stack pointer used by `scheduler_bootstrap()` |
+| User stack growth limit | `8 MiB` | Limit enforced by the page-fault handler for the configured stack |
+| Lower-half user limit | `0x0000800000000000` | Boundary checked by the VMM page-fault handler |
 | `USER_PROGRAM_BASE` | `0x400000` | ELF load address |
-| `PHYS_MEMORY_START` | `0x100000` | Physical memory after kernel |
-| `PHYS_MEMORY_END` | `0x10000000` | 256MB limit (bitmap allocator) |
-| `HEAP_VADDR` | `0xFFFF800001000000` | Kernel heap virtual address |
+| `PHYS_MEMORY_START` | `0x100000` | Allocator lower bound; reserved ranges are excluded from usable frames |
+| `PHYS_MEMORY_END` | `0x100000000` | Allocator upper bound (4 GiB); usable frames depend on the boot memory map |
+| `HEAP_VADDR` | `0xFFFF800001000000` | Kernel heap base; allocator arena is 4 MiB, but boot currently maps 256 KiB |
 
 ### Page Table Structure (4-Level Paging)
 
@@ -210,11 +190,20 @@ PML4 (512 entries) → PDPT (512 entries) → PD (512 entries) → PT (512 entri
    (0-255)            (0-255)            (0-255)           (0-255)
 ```
 
+Task page tables copy the bootloader's lower-half identity mappings into private
+page-table pages and share the supervisor-only upper-half kernel mappings. Lower-half
+addresses are not automatically user-accessible: user ELF pages must carry
+`PTE_USER` at each level, and the embedded hello loader splits the relevant 2 MiB
+huge page before mapping its 4 KiB user pages.
+
 IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to prevent triple faults on corrupted stacks.
 
 ---
 
 ## 2. Boot Flow
+
+The BIOS and UEFI loaders are separate entry paths. The sequence below describes
+the shared kernel initialization after control reaches `kmain_init()`.
 
 ```bash
 ┌─────────────┐
@@ -224,7 +213,7 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
        │
        ▼
 ┌──────────────────┐
-│  Bootloader      │  (bootloader/boot.asm)
+│  BIOS bootloader │  (bootloader/boot.asm)
 │  - Stage 1 (MBR) │  - Real mode, loads stage 2
 │  - Stage 2       │  - Protected mode, LBA reads
 │    - A20 enable  │  - Long mode, paging setup
@@ -234,36 +223,28 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
          │
          ▼
 ┌────────────────────────┐
-│  Kernel Entry          │  (kernel/kernel_entry.asm)
-│  - Install GDT/IDT     │
-│  - Jump to kmain()     │
+│  Kernel Entry          │  (kernel/arch/x86_64/kernel_entry.asm)
+│  - Establish kernel entry state
+│  - Call kmain_init()   │
 └───────────┬────────────┘
             │
             ▼
 ┌──────────────────────────────────────────┐
-│  kmain_init()                             │  (kernel/kernel.c)
+│  kmain_init()                             │  (kernel/init/kernel.c)
 │                                          │
 │  1.  serial_init(), console_init()       │  - COM1, VGA
-│  2.  PIC mask all IRQs                   │  - Safety during init
-│  3.  paging_init_allocator()             │  - Page frame allocator
-│  4.  vmm_init()                          │  - Virtual memory manager
-│  5.  Map kernel heap pages               │  - 4MB at 0xFFFF800001000000
-│  6.  heap_init()                         │  - Kernel heap allocator
-│  7.  block_cache_init()                  │  - 64-entry LRU cache
-│  8.  block_init()                        │  - Block device layer
-│  9.  ata_init()                          │  - ATA PIO/DMA driver
-│ 10.  ata_register_block_device("ata0")   │
-│ 11.  btrfs_init()                        │  - Btrfs filesystem support (registered with VFS, not mounted)
-│ 12.  vfs_init()                          │  - Virtual filesystem layer
-│  13.  syscall_init()                     │  - SYSCALL interface (EFER.SCE, MSRs)
-│  14.  devfs_init()                       │  - /dev device nodes
-│  15.  devfs_register_vfs()               │  - Register devfs with VFS
-│  16.  memfs_register_vfs()               │  - Register memfs with VFS
-│  17.  Install IRQ handlers               │  - Timer (IRQ0) + Keyboard (IRQ1)
-│  18.  timer_init()                       │  - Program PIT @ 100Hz (IRQ remains masked)
-│  19.  display_front_page()               │  - VGA splash screen
-│  20.  scheduler_bootstrap()               │  - Create tasks and prepare stacks
-│  21.  pic_set_masks(0xFE, 0xFF)          │  - Unmask IRQ0 before scheduler_start()
+│  2.  Mask PIC; initialize paging/VMM     │  - Frame allocator and kernel mappings
+│  3.  Install IDT, GDT and remap PIC      │  - IRQs remain masked
+│  4.  Map heap pages; heap_init()         │  - 256 KiB mapped at 0xFFFF800001000000
+│  5.  vfs_init(), syscall_init()          │  - VFS tables and syscall MSRs
+│  6.  Initialize block cache/block/ATA    │  - Register ata0
+│  7.  btrfs_init()                        │  - Register Btrfs; no root mount
+│  8.  devfs_init(), register DevFS/MemFS  │  - Mount at /dev and /mem
+│  9.  Install IRQ0/IRQ1 handlers          │  - IRQ1 remains masked
+│ 10.  timer_init()                        │  - Program PIT at about 100 Hz
+│ 11.  display_front_page()                │  - VGA splash screen
+│ 12.  scheduler_bootstrap()               │  - Initialize signal, CoW and tasks
+│ 13.  Unmask IRQ0; start scheduler        │  - hello for USERMODE_TEST, shell otherwise
 └──────────────────────────────────────────┘
 ```
 
@@ -272,13 +253,14 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
 | Task | Priority | Mode | Purpose |
 | ------ | ---------- | ------ | --------- |
 | `idle` | 1 | Kernel | HLT loop, idle task |
-| `blink` | 20 | Kernel* | Console blinker (user-mode execution not yet verified) |
-| `writer` | 15 | Kernel* | Pong writer (user-mode execution not yet verified) |
-| `counter` | 10 | User | Counter display |
-| `debug` | 5 | Kernel | Serial debug heartbeat |
-| `shell` | 30 | User | Interactive shell |
+| `blink` | 20 | Kernel | Console blinker task |
+| `writer` | 15 | Kernel | Pong writer task |
+| `counter` | 10 | Kernel | Counter display task |
+| `shell` | 30 | Kernel | Interactive shell; started in the normal profile |
+| `hello` | 5 normally / 40 in test | User (ring 3) | Embedded ELF; `make test` starts it first |
 
-**Note:** Tasks marked `Kernel*` remain kernel-mode tasks. `make test` verifies only the embedded hello program's ring-3 path.
+`task_sleep_ms()` currently ignores the requested duration and blocks without a timer
+wake deadline, so the example tasks are not evidence of working periodic sleep.
 
 ---
 
@@ -295,24 +277,18 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
           │                                   │
           ▼                                   ▼
     ISR Stub                               IRQ Stub
-    (isr_stub_N)                        (isr_stub_32..47)
           │                                   │
           ▼                                   ▼
     isr_common                            irq_common
           │                                   │
           ▼                                   ▼
-    exception_handler()         irq_breadcrumb() + handler()
+    exception_handler()              irq_breadcrumb() + handler()
           │                                   │
-          ▼                                   ▼
-    PANIC or                     ┌────────────┴────────────┐
-    vmm_page_fault_handler       │                         │
-    (num==14 → cr2)        timer_handler()         keyboard_handler()
-                         (scheduler_tick())           (key_input)
-                                 │                         ▼
-                                 ▼                  signal_deliver()
-                            task switch +            (if blocked)
-                           signal_deliver()
-                          
+          ▼                                   ├── IRQ0: timer_handler()
+    Page fault handler or panic             │        └── scheduler_tick()
+                                             └── IRQ1: keyboard_handler()
+                                                      (handler installed;
+                                                       IRQ1 masked at boot)
 ```
 
 ### IDT Gate Types
@@ -326,14 +302,14 @@ IST1 (Interrupt Stack Table) is used for the Double Fault handler (vector 8) to 
 
 **IST1 (Interrupt Stack Table):** Double Fault (vector 8) uses IST1 to switch to a dedicated stack defined in the TSS, preventing triple faults when the current stack is corrupted.
 
-### irq_common Stack Layout (16-byte aligned)
+### Interrupt Frame
 
 ```bash
-On entry (hardware IRQ):
-  [RSP]           ← CPU pushed: SS, RSP, RFLAGS, CS, RIP (40 bytes)
-  [RSP+40]        ← Stub pushed: error_code (0), vector (8 bytes)
-  [RSP+48]        ← irq_common pushes: rax..r15 (120 bytes)
-  Total: 176 bytes (176 % 16 = 0) ✓ 16-byte aligned for C call
+On a privilege change (ring 3 → ring 0), the CPU pushes SS, RSP, RFLAGS, CS, RIP.
+On an interrupt that stays at the same privilege level, it pushes only RFLAGS, CS,
+RIP. The stub adds the vector and error-code slots; the common handler saves the
+general-purpose registers. Consequently, the saved frame's RSP/SS fields are only
+hardware-provided for privilege-changing interrupts.
 ```
 
 ### Timer IRQ Handler Flow
@@ -344,27 +320,18 @@ PIT IRQ0 (100Hz)
     ▼
 irq_common → timer_handler()
     │
-    ├── Send EOI to PIC (0x20, 0x20)
-    ├── ticks++ / seconds++
-    ├── devfs_collect_timer_entropy()
+    ├── Send EOI to PIC
+    ├── Increment timer ticks and collect timer entropy
     └── scheduler_tick(frame)
-            │
-            ├── Save current task context from irq_frame
-            ├── cleanup_exiting_tasks()
-            ├── wake_sleeping_tasks()
-            ├── Age ready tasks (every 50 ticks)
-            ├── task_pick_next() → highest priority READY
-            ├── If preempt:
-            │     ├── Switch page table if user mode
-            │     ├── Update TSS.RSP0
-            │     ├── Build new irq_frame on next task's stack
-            │     └── signal_deliver() on task switch
-            └── Return new RSP (or 0 for no switch)
+            ├── Save current task registers
+            ├── Select highest-priority READY task
+            ├── Keep current task if it outranks the selected task
+            └── Otherwise prepare a frame for the next task and return its RSP
 ```
 
 ---
 
-## 4. Syscall Flow (SYSCALL/SYSRET)
+## 4. Syscall Flow (SYSCALL/IRETQ)
 
 ```bash
 User Mode                          Kernel Mode
@@ -378,20 +345,22 @@ User Mode                          Kernel Mode
 │  mov r8,  arg5  │                │                          │
 │  mov r9,  arg6  │                │                          │
 │  syscall  ──────┼───────────────▶│ syscall_entry           │
-│                 │                │ (kernel/syscall.asm)     │
+│                 │                │ (kernel/arch/x86_64/     │
+│                 │                │  syscall.asm)            │
 │                 │                │ 1. Swap to kernel stack  │
 │                 │                │ 2. Save user regs        │
 │                 │                │ 3. Call syscall_handler()│
 │                 │                │                 │        │
 │                 │                │ syscall_handler()        │
-│                 │                │ (kernel/syscall.c)       │
+│                 │                │ (kernel/arch/x86_64/     │
+│                 │                │  syscall.c)              │
 │                 │                │ switch(syscall_num)      │
 │                 │                │   case SYS_WRITE: ...    │
 │                 │                │   case SYS_FORK: ...     │
 │                 │                │                          │
 │                 │◀───────────────┤ 4. signal_deliver()     │
-│  sysret         │                │ 5. Restore user regs     │
-│                 │                │ 6. sysret to user        │
+│  iretq          │                │ 5. Restore user regs     │
+│                 │                │ 6. iretq to user         │
 └─────────────────┘                └──────────────────────────┘
 ```
 
@@ -399,8 +368,8 @@ User Mode                          Kernel Mode
 
 | Register | Purpose |
 | ---------- | --------- |
-| `rax` | Syscall number |
-| `rdi` | arg1 / return value |
+| `rax` | Syscall number on entry; return value on return |
+| `rdi` | arg1 |
 | `rsi` | arg2 |
 | `rdx` | arg3 |
 | `r10` | arg4 (syscall clobbers rcx) |
@@ -445,50 +414,79 @@ User Mode                          Kernel Mode
 | SYS_IPC_RECV | 31 | IPC receive |
 | SYS_IPC_CALL | 32 | IPC call |
 | SYS_IPC_NOTIFY | 33 | IPC notify |
+| SYS_BRK | 34 | Set/query program break |
+| SYS_ARCH_PRCTL | 35 | Configure architecture-specific thread state |
+| SYS_OPENAT | 36 | Open relative to a directory fd |
+| SYS_LSEEK | 37 | Seek in an open file |
+| SYS_FSTAT | 38 | Get file status by fd |
+| SYS_EXIT_GROUP | 39 | Exit process group |
+| SYS_SET_TID_ADDRESS | 40 | Set thread ID address |
+| SYS_CLOCK_GETTIME | 41 | Read clock |
+| SYS_NANOSLEEP | 42 | Sleep |
+| SYS_RT_SIGACTION | 43 | Set signal action |
+| SYS_RT_SIGPROCMASK | 44 | Set signal mask |
+| SYS_IOCTL | 45 | Device control |
+| SYS_ACCESS | 46 | Check path access |
+| SYS_DUP | 47 | Duplicate fd |
+| SYS_DUP2 | 48 | Duplicate fd to a selected number |
+| SYS_FUTEX | 49 | Futex operation |
+| SYS_UNAME | 50 | System identity |
+| SYS_READV | 51 | Scatter/gather read |
+| SYS_WRITEV | 52 | Scatter/gather write |
+| SYS_GETUID | 53 | Get user ID |
+| SYS_GETGID | 54 | Get group ID |
+| SYS_GETEUID | 55 | Get effective user ID |
+| SYS_GETEGID | 56 | Get effective group ID |
+| SYS_MADVISE | 57 | Memory advice |
+| SYS_SIGALTSTACK | 58 | Configure alternate signal stack |
+| SYS_GETTID | 59 | Get thread ID |
+| SYS_CLONE | 60 | Create thread/process |
+| SYS_SIGRETURN | 61 | Restore interrupted user context after a signal handler |
 
-**Note:** `getenv`/`setenv` are shell builtins (not syscalls). Environment variables are handled via IPC.
+The syscall header also defines numbers 34–60 for a musl compatibility adapter.
+Definitions do not imply complete Linux-compatible semantics; individual adapter
+syscalls remain partial. The syscall numbers are ABI definitions, not proof that
+every operation is fully implemented; the tested calls are listed in
+[STATUS_MATRIX.md](./STATUS_MATRIX.md). `getenv()` and `setenv()` are implemented in
+the user libc's local environment array, not as kernel syscalls or IPC.
+
+The intended user-call convention supplies up to six arguments in `RDI`, `RSI`,
+`RDX`, `R10`, `R8`, and `R9`. The current `syscall_entry` assembly bridge does not
+correctly forward arguments 4–6 to the C dispatcher; only calls using the first
+three arguments are established by `make test`. In particular, do not rely on
+multi-argument operations such as `SYS_MMAP` until this bridge is corrected.
 
 - `IA32_LSTAR` = `syscall_entry`
-- `IA32_STAR` = kernel_CS:user_CS (0x08:0x1B)
+- `IA32_STAR` is configured with kernel selector `0x08` and user selector base `0x18`;
+  the syscall return path uses `iretq`, not `sysret`.
 - `IA32_FMASK` = 0x200 (clear IF on entry)
-- `IA32_EFER.SCE` = 1 (enable SYSCALL/SYSRET)
+- `IA32_EFER.SCE` = 1 (enable the SYSCALL instruction)
 
 ### User Mode Transition
 
-- `task_set_usermode()` creates a per-task page table, sets up user stack, and configures `context.rsp`
-- `scheduler_start()` builds an iretq frame (SS, RSP, RFLAGS, CS, RIP) and switches to user mode
-- `tss_init()` sets up TSS with RSP0 for kernel stack on ring3→ring0 transitions
+- `task_set_usermode()` creates a per-task page table and selects ring 3; it does not
+  by itself establish the embedded program's stack.
+- `scheduler_bootstrap()` loads the embedded hello ELF and maps its initial stack page.
+- `scheduler_start()` builds an `iretq` frame (SS, RSP, RFLAGS, CS, RIP) for ring 3.
+- `tss_init()` initializes the TSS; `tss_set_rsp0()` installs the active task's
+  kernel stack for ring3→ring0 transitions.
 
 ---
 
 ## 5. Scheduler & Task Switching
 
 ```bash
-┌─────────────────────────────────────────────────────────────────┐
-│                    scheduler_tick() (100Hz)                     │
-└──────────────────────┬──────────────────────────────────────────┘
-                       │
-         ┌─────────────┼─────────────┐
-         ▼             ▼             ▼
-   Save Context    Wake Sleeping  Priority Aging
-   (from irq_      Tasks (every   (every 50 ticks
-    frame)          tick)          ~0.5s)
-         │             │             │
-         └─────────────┼─────────────┘
-                       ▼
-               task_pick_next()
-               (Highest priority,
-                round-robin fairness)
-                       │
-         ┌─────────────┼─────────────┐
-         ▼             ▼             ▼
-   Same Task?     Switch Tasks   signal_deliver()
-   (return 0)     (build irq_    (check pending
-                   frame)         signals)
-                       │
-                       ▼
-               Return new RSP
-               (or 0 for no switch)
+Timer IRQ (~100 Hz)
+        │
+        ▼
+Save current context ──▶ task_next_ready()
+                               │
+                    highest-priority READY task
+                               │
+             ┌─────────────────┴─────────────────┐
+             ▼                                   ▼
+ Keep current if it outranks             Switch to selected task
+ selected READY task                     (prepare interrupt frame)
 ```
 
 ### Task States
@@ -499,51 +497,49 @@ User Mode                          Kernel Mode
                   └──────┬───────┘
                          │ scheduler picks
                          ▼
-                  ┌──────────────┐     time slice /
-                  │   RUNNING    │──────────────────┐
-                  └──────┬───────┘   preempt /      │
-                         │      block               │
-              ┌──────────┼──────────┐               │
-              ▼          ▼          ▼               │
-        ┌─────────┐ ┌──────────┐ ┌──────────┐       │
-        │ BLOCKED │ │ EXITING  │            │       │
-        └────┬────┘ └────┬─────┘            │       │
-             │           │                  │       │
-             │ wakeup    │ timeout          │       │
-             └───────────┴──────────────────┘       │
-                   │                                │
-                   └──── task_unblock() ────────────┘
-                        (reaper cleans EXITING)
+                  ┌──────────────┐
+                  │   RUNNING    │
+                  └──────┬───────┘
+                         │ block / exit
+              ┌──────────┴──────────┐
+              ▼                     ▼
+        ┌─────────┐           ┌──────────┐
+        │ BLOCKED │           │ EXITING  │
+        └────┬────┘           └────┬─────┘
+             │                     │
+             │ task_unblock()      │ parent collects via wait
+             └──────▶ READY        └── task is then removed
 ```
 
-**Note:** Sleeping tasks are represented via `TASK_BLOCKED` with a `wake_tick` deadline.
+`task_sleep_ms(ms)` currently discards `ms`, marks the task blocked and yields. There
+is no timer wake-deadline processing in `scheduler_tick()`, so this sleep path does
+not wake automatically.
 
-### Context Switch (Preemptive)
+### Context Switch (Timer-Driven)
 
 1. Timer IRQ → `scheduler_tick(frame)`
 2. Save all GPRs from `irq_frame_t*` to `current_task->context`
-3. `task_pick_next()` → highest priority READY task
+3. `task_next_ready()` → highest-priority READY task (ties follow task-list order)
 4. If different task:
    - Switch page table if user mode (`vmm_switch_page_table`)
    - Update TSS.RSP0 for new task's kernel stack
-   - Build new `irq_frame_t` on new task's stack (with correct CS/SS for privilege change)
-   - signal_deliver() checks pending signals
+   - Build an interrupt frame on the selected task's stack
    - Return new RSP → `irq_common` restores regs + `iretq`
 
 ### Scheduling Policy
 
 - **Priority-based** (0-255, higher = more important)
-- **Round-robin fairness** within same priority level
-- **Priority aging**: Ready tasks gain +1 priority every 50 ticks (~0.5s), capped at 255
-- **Time slice**: 50ms per task; slice expiry triggers preemptive switch to equal-priority task
-- **Preemption** occurs when:
-  - A higher-priority READY task exists
-  - Time slice expired and same-priority task available
-  - Current task is BLOCKED/EXITING
+- Each timer tick scans the task list for the highest-priority READY task.
+- A lower-priority READY task does not preempt a RUNNING task. Equal-priority
+  selection depends on task-list order; there is no priority aging or guaranteed
+  round-robin fairness.
+- `time_slice` is stored in the task structure but is not used by this selection path.
+- Timer-driven switching is exercised in the QEMU integration profile; general
+  kernel-task preemption and fairness are not established.
 
 ### Process Groups & Sessions
 
-Each task has process group/session metadata for job control:
+The task structure contains process group/session metadata:
 
 - `pgid` — Process Group ID
 - `sid` — Session ID
@@ -552,7 +548,10 @@ Each task has process group/session metadata for job control:
 
 ### Capability Table
 
-Each task has a `cap_table_t` (up to 128 capability slots) for capability-based IPC security:
+`task_t` contains a `cap_table_t*` field, and capability APIs define up to 128 slots.
+The standard `task_create()` path does not allocate a per-task capability table, and
+capability-based IPC is not covered by the integration test. A capability pointer
+in the structure should not be read as proof of initialized per-task capability state.
 
 - Each capability has `obj_id`, `rights` (bitmask), `gen` (anti-forgery counter)
 - Object types: endpoint, memory, interrupt, port, device, thread, process
@@ -563,90 +562,83 @@ Each task has a `cap_table_t` (up to 128 capability slots) for capability-based 
 
 ### Physical Memory (Page Frame Allocator)
 
-```bash
-Bitmap Allocator (kernel/paging.c)
-├── 256MB physical memory → 65536 frames (4KB each)
-├── Bitmap: 8192 bytes (1 bit per frame)
-├── alloc_frame() → first-fit scan
-└── free_frame()  → clear bit
-```
+The bitmap allocator uses 4 KiB frames and has a configured physical-address ceiling
+of 4 GiB (`PHYS_MEMORY_END`). Its bitmap covers approximately 1,048,320 frames
+(about 128 KiB); the boot memory map determines which frames are actually usable.
 
 ### Kernel Heap
 
 ```bash
-First-Fit Allocator (kernel/heap.c)
-├── 4MB at 0xFFFF800001000000
+First-Fit Allocator (kernel/mm/heap.c)
+├── 4 MiB allocator arena at 0xFFFF800001000000
 ├── Header: size, magic, free flag
 ├── Coalescing on free()
-└── Used for: task structs, page tables, kmalloc()
+└── Boot currently maps only the first 256 KiB of this arena
 ```
 
 ### Virtual Memory Manager (VMM)
 
 ```bash
-Per-Task Page Tables (kernel/vmm.c)
-├── vmm_create_page_table()  → new PML4 + copy kernel mappings (upper half)
+Per-Task Page Tables (kernel/mm/vmm.c)
+├── vmm_create_page_table()  → private lower-half tables + shared upper-half kernel mappings
 ├── vmm_map_page()              → 4-level walk, allocate intermediate tables
-├── vmm_page_fault_handler() → Demand paging + stack growth + SIGSEGV/SIGBUS
+├── vmm_page_fault_handler() → Demand paging, CoW handling and user-fault termination
 ├── vmm_clone_page_table()   → fork() CoW (copy user half, share kernel half)
-├── vmm_setup_user_stack()        → Set up user stack with guard page
 └── vmm_switch_page_table()  → load CR3
 ```
 
-### Page Fault → Signal Delivery
+### Page Fault Handling
 
-User-mode page faults no longer panic. Instead:
+For a non-present fault below the lower-half user limit, the handler allocates and
+zeroes a writable, non-executable page. The embedded test exercises this path by
+touching previously unmapped addresses in its user stack region. This is not a full
+VMA policy: other absent addresses in the lower user range are also demand-mapped.
 
 ```bash
 vmm_page_fault_handler(err_code, cr2)
     │
-    ├── Address in guard page (stack overflow):
-    │     → signal_deliver_sigsegv() → SIGSEGV
-    │
-    ├── Address between guard and stack top:
-    │     → Allocate page, map at address
-    │     → Move guard page down 1 page
-    │     → Update task->user_stack_base
-    │     → Max 8MB total stack size
-    │
-    ├── Invalid access (no mapping):
-    │     → signal_deliver_sigsegv() → SIGSEGV
+    ├── Non-present lower-half address:
+    │     → Allocate, zero and map a user page (writable, NX)
+    │     → Apply stack-bound checks when the configured stack range matches
+    ├── Present, write-protected user page marked PTE_COW:
+    │     → cow_handle_fault() copies or makes the page writable
+    ├── Other lower-half user fault:
+    │     → mark current task EXITING with SIGSEGV status
     │
     └── Other faults:
-          → SIGBUS
+          → kernel page fault is fatal
 ```
 
 ### Block Cache Layer
 
 ```bash
-Block Cache (kernel/block_cache.c)
+Block Cache (kernel/drivers/block_cache.c)
 ├── 64-entry LRU cache
 ├── Writeback support (sync, invalidate)
-├── Per-entry: sector count, dirty flag, LRU list
-└── Used by Btrfs read/write paths and block device layer
+├── One 512-byte sector per entry, with dirty flag and access counter
+└── Btrfs can use the cache after a device is mounted; normal boot does not mount root
 ```
 
 ### BLAKE2B Crypto
 
 ```bash
-Crypto (kernel/crypto.c)
+Crypto (kernel/lib/crypto.c)
 ├── BLAKE2B-256 implementation
 ├── Superblock checksum verification
-├── Node checksum verification (B-tree integrity)
-└── Feeds /dev/random entropy pool
+└── Node checksum verification (B-tree integrity)
 ```
 
-### Stack Growth (Auto)
+### Demand Paging in the User Stack Region
 
 ```bash
-User stack fault at address X:
-  if X in guard page (user_stack_base):
-      → SIGSEGV (stack overflow)
-  else if X between guard and stack top:
-      → Allocate page, map at X
-      → Move guard page down 1 page
-      → Update task->user_stack_base
-      → Max 8MB total stack size
+User stack-region fault at address X:
+  if X is a non-present lower-half address:
+      → Demand-map a writable, NX page
+  if configured stack bounds apply:
+      → Enforce the handler's guard and 8 MiB growth checks
+
+The QEMU test verifies demand allocation in the stack region, not all guard-page or
+out-of-range stack cases.
 ```
 
 ---
@@ -664,21 +656,20 @@ User stack fault at address X:
         ▼                 ▼                 ▼
    ┌─────────┐      ┌───────────┐     ┌──────────┐
    │ MemFS   │      │   Btrfs   │     │  DevFS   │
-   │ (RAM)   │      │ (Read-Only│     │ /dev/    │
-   │ /mem/   │      │ +Phase1 W)│     │ null,    │
-   └─────────┘      └───────────┘     │ zero,    │
-                                      │ random,  │
-                                      │ urandom, │
-                                      │ tty0-3,  │
-                                      │ fb       │
-                                      └──────────┘
+   │ /mem    │      │ registered│     │ /dev     │
+   │ mounted │      │ not root- │     │ mounted  │
+   └─────────┘      │ mounted  │     └──────────┘
+                    └───────────┘
 ```
 
 ### Virtual Filesystem (VFS)
 
-- **Mount Points** — Multiple filesystem support
-- **Operations** — open, close, read, write, stat, readdir, unlink, mkdir, rmdir
-- **MemFS Overlay** — Writable in-memory filesystem under `/mem`
+- `vfs_init()` initializes the VFS tables.
+- DevFS is mounted at `/dev`; MemFS is mounted at `/mem`.
+- `btrfs_init()` registers the Btrfs filesystem type but normal boot does not mount
+  it as the root filesystem.
+- Pipe syscalls use VFS descriptor routing; ordinary disk-backed file operations
+  are not covered by the current QEMU integration test.
 
 ### Btrfs Read Path
 
@@ -725,6 +716,10 @@ Track in memory (dirty node tracking for CoW leaf modifications)
 btrfs_sync()  — placeholder for future disk persistence
 ```
 
+The Btrfs parser and VFS adapter are present, but a normal boot does not mount or
+read a Btrfs volume. The Phase 1 in-memory write tracking is not durable disk write
+support.
+
 ### Btrfs Features
 
 - **Superblock** — Parsing and validation with BLAKE2B checksum
@@ -738,7 +733,7 @@ btrfs_sync()  — placeholder for future disk persistence
 
 ## 8. Signal & IPC Architecture
 
-### Signals (20+ signal types)
+### Signals
 
 ```bash
 signal_send(pid, sig)
@@ -750,19 +745,20 @@ task->pending_signals |= (1 << sig)
 If task BLOCKED → make READY
     │
     ▼
-signal_deliver()  (called from scheduler_tick() and syscall return)
+signal_deliver()  (at syscall return)
     │
     ▼
 For each pending signal:
   - Default handler → exit (SIGTERM, SIGSEGV, etc.)
   - SIG_IGN → skip
-  - User handler → call it (on user stack via signal trampoline)
+  - User handler → return to ring 3 at the handler, using the user-stack trampoline
+  - Handler return → SYS_SIGRETURN restores the interrupted register and stack state
 ```
 
-Signal delivery occurs at two points:
-
-1. `scheduler_tick()` — after task switch, before returning to user mode
-2. `syscall return` — before `sysret` to user mode
+Pending signals with handlers are currently delivered at syscall-return boundaries.
+The integration test covers self-sent SIGUSR1 at CPL3; asynchronous signal delivery
+from timer/IRQ or fault contexts is not established. Page-fault SIGSEGV handling
+marks the task EXITING rather than invoking a user signal handler.
 
 ### Pipes
 
@@ -770,15 +766,12 @@ Signal delivery occurs at two points:
 pipe() → pipe_create()
     │
     ▼
-Returns (read_fd, write_fd)
+Returns (read_fd, write_fd) in a dedicated descriptor range
     │
     ▼
-pipe_read()  ──▶ ring buffer (4KB) ──▶ pipe_write()
-    │                                    │
-    │         readers/writers count      │
-    │         (EOF when writers=0)       │
-    ▼                                    ▼
-Blocking on empty/full via task_block_current()
+pipe_write() ──▶ bounded ring buffer (4KB) ──▶ pipe_read()
+                   Full write returns error;
+                   empty read returns 0 (non-blocking)
 ```
 
 ### IPC (Message Queues)
@@ -787,18 +780,16 @@ Blocking on empty/full via task_block_current()
 ipc_send_msg() / ipc_recv_msg() / ipc_call() / ipc_notify()
     │
     ▼
-Capability-based IPC (kernel/ipc.c)
-├── Endpoint objects with send/recv queues
-├── Blocking and non-blocking modes
-├── Synchronous call (CALL) / reply
-├── Capability transfer in messages
-└── Up to 120 bytes inline data + 2 transferred capabilities per message
+Task IPC and capability/endpoint code (`kernel/task/ipc.c`, `kernel/ipc/`)
+
+These APIs are separate from pipes and are not covered by `make test`; do not infer
+end-to-end message or capability transfer from the pipe test.
 ```
 
 ### Synchronization Primitives
 
 ```bash
-Spinlocks (kernel/sync.c)
+Spinlocks (`kernel/task/sync.c`)
 ├── spinlock_init/lock/unlock/try_lock
 └── Simple non-reentrant mutual exclusion
 
@@ -828,16 +819,13 @@ Semaphores
                      │
           ┌──────────┴──────────┐
           ▼                     ▼
-    ata.c (ATA PIO/DMA)    block_cache.c (64-entry LRU)
-    ├─ ata_read_sectors()   ├─ LRU cache with writeback
-    ├─ ata_write_sectors()  ├─ sync, invalidate, stats
-    ├─ ata_dma_init()       └───────────────────────────
-    ├─ ata_register_block_dev()
-    ├─ PCI discovery (IDE controller class 0x01/0x01)
-    ├─ BMIDE base from BAR4, PRD table allocation
-    ├─ LBA28 and LBA48 DMA read/write with PIO fallback
-    └─ LBA48 support for disks > 128GB
+    ata.c (PIO/DMA paths)   block_cache.c (64 sectors)
+    ├─ ATA block device     ├─ 512-byte cache entries
+    └─ registered as ata0   └─ LRU/writeback code
 ```
+
+The drivers and cache are initialized at boot, but the release tests do not assert
+disk I/O, DMA operation, or Btrfs reads.
 
 ### Character Devices
 
@@ -850,12 +838,12 @@ Semaphores
                          │
             ┌────────────┴───────────┐
             ▼                        ▼
-    ┌───────────────────┐  ┌───────────────────┐
-    │ Character Devices │  │ Entropy Sources   │
-    │ /dev/null         │  │ Timer jitter      │
-    │ /dev/zero         │  │ Keyboard scancodes│
-    │ /dev/random       │  │ Mouse events      │
-    │ /dev/urandom      │  └───────────────────┘
+    ┌───────────────────┐  ┌────────────────────┐
+    │ Character Devices │  │ Entropy hooks      │
+    │ /dev/null         │  │ Timer              │
+    │ /dev/zero         │  │ Keyboard callback  │
+    │ /dev/random       │  │ Mouse callback     │
+    │ /dev/urandom      │  └────────────────────┘
     │ /dev/tty0-3       │
     │ /dev/fb           │
     └───────────────────┘
@@ -863,16 +851,19 @@ Semaphores
 
 ### /dev/random & /dev/urandom
 
-- **Entropy pool**: 256 bytes with BLAKE2B mixing
-- **Entropy estimation** (bits tracked)
-- `/dev/random` — Blocking when entropy < 8 bits
-- `/dev/urandom` — Non-blocking PRNG (LFSR seeded from entropy pool)
-- **Entropy collection**: `devfs_collect_timer_entropy()`, `devfs_collect_keyboard_entropy()`, `devfs_collect_mouse_entropy()`
+- DevFS has a 256-byte XOR pool, a simple entropy counter, and an LFSR-based
+  pseudo-random generator. Timer, keyboard, and mouse collection hooks exist.
+- The random-device implementation is experimental and must not be treated as a
+  cryptographically secure random-number generator.
+- `/dev/random` returns zero bytes when its simple entropy estimate is below the
+  threshold; it does not block the task waiting for entropy.
+- Keyboard IRQ1 is masked in normal boot, and random-device behavior is not covered
+  by the release tests.
 
 ### /dev/tty0-3 (Virtual Terminals)
 
-- Four VTs with switching via `devfs_tty_switch(n)` / `devfs_tty_get_active()`
-- Only active TTY receives keyboard input / console output
+- Four VT data structures and switching helpers are implemented.
+- Keyboard input is not verified; IRQ1 is masked in normal boot.
 
 ### Framebuffer
 
@@ -888,59 +879,19 @@ Semaphores
 ### PCI Enumeration
 
 ```bash
-pci.c — PCI bus enumeration
-├── Discover devices by class/subclass
-├── IDE controller (class 0x01, subclass 0x01)
-├── NVMe controller (class 0x01, subclass 0x08)
-├── USB xHCI controller (class 0x0C, subclass 0x30)
-├── Display controller (class 0x03, subclass 0x00)
-├── Multimedia Audio (class 0x04, subclass 0x03)
-├── Read BARs for memory-mapped I/O
-├── Enable bus mastering
-└── ACPI _PRT for interrupt routing
+`kernel/drivers/pci.c` contains PCI enumeration and configuration-space helpers.
+PCI discovery and device operation are not covered by the release tests.
 ```
 
-### Modern Hardware Drivers (Architecture)
-
-```bash
-ACPI (Prerequisite)
-├── RSDP discovery (EBDA scan)
-├── XSDT/RSDT/SSDT parsing
-├── FADT (power management)
-├── MADT (APIC configuration)
-├── PCIe enumeration via _BBN
-└── Interrupt routing via _PRT
-    │
-    ├── NVMe (Block Device)
-    │   ├── pci_find_device(0x01, 0x08)
-    │   ├── BAR mapping via vmm_map_page()
-    │   ├── Admin + I/O queues (MSI-X)
-    │   ├── nvme_read/write/trim()
-    │   └── block_register("nvme0", &nvme_ops, 512)
-    │
-    ├── XHCI (USB 3.x)
-    │   ├── pci_find_device(0x0C, 0x30)
-    │   ├── Capability registers
-    │   ├── TRB rings (Command/Event/Transfer)
-    │   ├── HID + Mass Storage
-    │   └── Char device registration
-    │
-    ├── i915 (GPU — Future)
-    │   ├── pci_find_device(0x03, 0x00)
-    │   ├── Mode setting + linear framebuffer
-    │   └── KMS (Connector/Encoder/CRTC)
-    │
-    └── HDA (Audio — Future)
-        ├── pci_find_device(0x04, 0x03)
-        ├── Controller + codec initialization
-        └── Stream management (playback/capture)
-```
+ACPI and NVMe source files are present, but their hardware paths are not part of the
+normal boot sequence or end-to-end verified. No xHCI, i915, or HDA driver is present
+in the current source tree.
 
 ---
 
 ## 10. Key Data Structures
 
-### Task States s
+### Task State
 
 ```c
 typedef enum {
@@ -951,55 +902,65 @@ typedef enum {
 } task_state_t;
 ```
 
-### Task Control Block (`kernel/task.h`)
+### Task Control Block (`kernel/task/task.h`)
 
 ```c
 typedef struct task {
     uint32_t pid;              /* Process ID */
     char name[32];             /* Task name */
     task_state_t state;        /* READY, RUNNING, BLOCKED, EXITING */
-    uint8_t priority;           /* 0-255 (higher = more important) */
-    uint32_t time_slice;        /* ms */
-    uint32_t time_used;         /* ticks */
+    uint8_t priority;
+    uint32_t time_slice;        /* Present in the structure; not used by scheduler_tick() */
+    uint32_t time_used;
     uint8_t ring;               /* 0=kernel, 3=user */
-    uint64_t wake_tick;         /* Wake deadline for blocked tasks */
-    void* wait_obj;             /* Blocking object */
-    struct task* wait_next;     /* Next in wait queue */
-    struct task* parent;        /* Parent task */
-    struct task* first_child;   /* First child */
-    struct task* sibling_next;  /* Next sibling */
-    struct task* next;          /* Ready queue linked list */
-    int exit_code;              /* Exit status */
-    uint64_t user_stack_top;    /* User stack top */
-    uint64_t user_stack_base;   /* User stack base (guard page) */
-    uint32_t pgid;              /* Process Group ID */
-    uint32_t sid;               /* Session ID */
-    int tty_fd;                 /* Controlling terminal fd */
+    uint64_t wake_tick;         /* Present, but timer wake processing is not implemented */
+    void* wait_obj;
+    struct task* wait_next;
+    struct task* parent;
+    struct task* first_child;
+    struct task* sibling_next;
+    int exit_code;
+    uint64_t user_stack_top;
+    uint64_t user_stack_base;
+    uint32_t pgid, sid;
+    int tty_fd;
     struct task* process_group_next;
     struct task* session_next;
-    cap_table_t* cap_table;     /* Capability table */
-    context_t context;          /* CPU register state */
+    context_t context;
     uint8_t* stack;             /* Kernel stack */
-    uint32_t stack_size;        /* Stack size (8KB) */
-    void* page_table;           /* VMM page_table_t* */
-    uint32_t pending_signals;  /* Bitmask */
-    void* signal_handlers[32]; /* Signal handlers */
+    uint32_t stack_size;
+    void* page_table;
+    uint64_t brk_base, brk_current;
+    uint64_t fs_base;
+    int* tid_address;
+    uint32_t uid, gid;
+    uint32_t pending_signals;
+    void* signal_handlers[32];
+    void* signal_trampoline;
+    uint8_t signal_active;
+    context_t signal_context;
+    struct task* next;
+    cap_table_t* cap_table;     /* Pointer; task_create() does not allocate it */
 } task_t;
 ```
 
-### Interrupt Frame (`kernel/task.h`)
+### Interrupt Frame (`kernel/task/task.h`)
 
 ```c
 typedef struct irq_frame {
-    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
-    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
     uint64_t int_no, err_code;
     uint64_t rip, cs, rflags;
-    uint64_t rsp, ss;         /* For privilege-change iretq */
+    uint64_t rsp, ss;           /* Hardware provides these on privilege change */
 } irq_frame_t;
 ```
 
-### CPU Context (`kernel/task.h`)
+For a same-privilege IRQ, the CPU does not push `rsp` and `ss`; their corresponding
+struct fields are not valid hardware-saved values on that path. Kernel-task timer
+context switching is not independently validated.
+
+### CPU Context (`kernel/task/task.h`)
 
 ```c
 typedef struct {
@@ -1009,7 +970,7 @@ typedef struct {
 } context_t;
 ```
 
-### Capability Table (`kernel/capability.h`)
+### Capability Table (`kernel/include/capability/capability.h`)
 
 ```c
 typedef struct {
@@ -1032,7 +993,7 @@ typedef struct {
 } cap_table_t;
 ```
 
-### Page Table (`kernel/vmm.h`)
+### Page Table (`kernel/include/mm/vmm.h`)
 
 ```c
 typedef struct {
@@ -1040,7 +1001,7 @@ typedef struct {
 } page_table_t;
 ```
 
-### Synchronization Primitives (`kernel/sync.h`)
+### Synchronization Primitives (`kernel/task/sync.h`)
 
 ```c
 typedef struct { volatile uint8_t locked; } spinlock_t;
@@ -1070,7 +1031,7 @@ typedef struct {
 | ---------- | --------- | -------- |
 | `DEBUG=1` | 0 | `-Og -g` instead of `-O2` |
 | `MINIMAL=1` | 0 | Minimal kernel (no FS, no user mode) |
-| `VMM_DEBUG=1` | 0 | Enable VMM debug prints |
+| `VMM_DEBUG=1` | 0 | Declared in `toolchain.mk`, but the root Makefile replaces `CFLAGS` afterward, so this define is not currently passed to kernel compilation |
 | `USERMODE_TEST=1` | 0 | Boot embedded hello in ring 3 (used by `make test`) |
 | `EXTRA_MINIMAL_SOURCES` | "" | Extra C files for minimal build |
 
@@ -1078,12 +1039,16 @@ typedef struct {
 
 ```bash
 make              # Build kernel + os.img
-make user_progs   # Build user programs (user_prog/ directory)
-make test         # Clean build + ring-3 hello/syscall/exit + shell assertions
+make user         # Build standalone user programs in user_prog/
+make user_progs   # Build the embedded hello object used by the kernel image
+make test         # Ring-3 hello, fork/CoW, demand paging, pipe, signal, and shell assertions
 make run          # QEMU framebuffer
 make run-serial   # QEMU + serial log
 make debug        # QEMU paused for GDB (port 1234)
 make smoke-test   # Clean build + bounded QEMU run reaching [shell] ready within 60s
+make bootloader-test # BIOS bootloader edge-case tests
+make uefi-image    # Build UEFI removable-media image
+make uefi-smoke-test # Boot UEFI image under OVMF
 ```
 
 ### Embedded Hello ELF Flow
@@ -1096,16 +1061,20 @@ The `hello` user program is compiled separately and embedded into the kernel ima
 | 2. | `ld -r -b binary` — Embeds ELF binary into `build/hello_embed.o` |
 | 3. | `ld -r` — Links embedded object into `build/kernel.elf` |
 | 4. | `make test` sets `USERMODE_TEST=1` and starts hello in ring 3 via `iretq` |
-| 5. | `sys_write(1, msg, sizeof(msg) - 1)` prints `Hello from user mode!` via serial |
-| 6. | `sys_exit(0)` yields to the shell task |
+| 5. | The embedded program forks; the child writes shared data, triggering a CoW fault, and the parent verifies its value is unchanged |
+| 6. | It touches and verifies demand-paged stack pages |
+| 7. | A forked child writes a pipe payload; the parent reads and verifies it |
+| 8. | It sends SIGUSR1 to itself, verifies the handler runs at CPL3, and returns through the signal trampoline |
 
-**Note:** `make smoke-test` uses the normal kernel-mode shell path. `make test` separately verifies ring-3 entry, the complete `sys_write` output, task exit, and shell readiness in QEMU.
+**Note:** `make smoke-test` uses the normal kernel-mode shell path. `make test` sets
+`USERMODE_TEST=1` and asserts ring-3 entry, fork/CoW isolation, demand paging, pipe
+transfer, signal delivery, task exit, and shell readiness in QEMU.
 
 ### Cross-Compiler
 
-- Path: `/home/user/gcc-15.2.0-nolibc/x86_64-linux`
-- Used for: kernel + user programs
-- Target: `x86_64-linux` (no libc)
+- The root Makefile uses host GCC/binutils by default; `CROSS_COMPILE` can select an
+  alternate toolchain prefix.
+- NASM is required from `PATH`; QEMU is optional for building and required for smoke tests.
 
 ### Key Source Files
 
@@ -1119,51 +1088,46 @@ kernel/
 ├── arch/x86_64/syscall.c/.h/.asm System call interface
 ├── boot/boot_contract.h          Bootloader-kernel contract
 ├── init/kernel.c                 Main kernel init (kmain_init)
-├── init/panic.c                  Kernel panic handler
-├── mm/paging.c/.h                Page frame allocator
-├── mm/heap.c/.h                  Kernel heap allocator
-├── mm/vmm.c/.h                   Virtual memory manager
+├── mm/paging.c                   Page frame allocator
+├── mm/heap.c                     Kernel heap allocator
+├── mm/vmm.c                      Virtual memory manager
 ├── mm/cow.c/.h                   Copy-on-write
 ├── task/task.c/.h                Task management + scheduler
 ├── task/signal.c/.h              Signal framework
 ├── task/sync.c/.h                Synchronization primitives
 ├── task/ipc.c/.h                 Message queues / IPC
 ├── task/pipe.c/.h                Pipe IPC
-├── ipc/capability.c/.h           Capability table (merged from task/)
+├── ipc/capability.c              Capability operations
 ├── ipc/message.c/.h              IPC message structures
 ├── ipc/endpoint.c/.h             Endpoint objects
 ├── ipc/portal.c/.h               Portal IPC
-├── fs/vfs.c/.h                   Virtual filesystem
-├── fs/devfs.c/.h                 Device filesystem
+├── fs/vfs.c                      Virtual filesystem (header in include/fs/)
+├── fs/devfs.c                    Device filesystem (header in include/fs/)
 ├── fs/btrfs/btrfs.c/.h           Btrfs filesystem
 ├── fs/btrfs/btrfs_tree.c/.h      B-tree navigation
 ├── fs/btrfs/btrfs_trans.c/.h     Btrfs transactions
-├── drivers/pci.c/.h              PCI enumeration
-├── drivers/acpi.c/.h             ACPI table parser
-├── drivers/nvme.c/.h             NVMe PCIe controller (block device)
-├── drivers/xhci.c/.h             USB 3.x xHCI controller (future)
-├── drivers/ata.c/.h              ATA PIO/DMA driver
-├── drivers/block.c/.h            Block device layer
-├── drivers/block_cache.c/.h      64-entry LRU block cache
-├── drivers/console.c/.h          VGA text mode
-├── drivers/framebuffer.c/.h      Framebuffer driver
-├── drivers/keyboard.c/.h         PS/2 keyboard driver
-├── drivers/serial.c/.h           COM1 serial port
-├── drivers/timer.c/.h            PIT timer driver
-├── drivers/i915.c/.h             Intel GPU modesetting (future)
-├── drivers/hda.c/.h              Intel HD Audio (future)
-├── exec/elf.c/.h                 ELF loader
+├── drivers/pci.c                 PCI enumeration (header in include/drivers/)
+├── drivers/acpi.c                ACPI table parser
+├── drivers/nvme.c                NVMe source; not initialized in normal boot
+├── drivers/ata.c                 ATA PIO/DMA driver
+├── drivers/block.c               Block device layer
+├── drivers/block_cache.c         64-entry LRU block cache
+├── drivers/console.c             VGA text mode
+├── drivers/framebuffer.c         Framebuffer support
+├── drivers/keyboard.c            PS/2 keyboard handler
+├── drivers/serial.c              COM1 serial port
+├── drivers/timer.c               PIT timer driver
+├── exec/elf.c                    ELF loader (header in include/exec/)
 ├── exec/usermode.c/.h            User mode transitions
-├── lib/crypto.c/.h               BLAKE2B implementation
-├── lib/debug.c/.h                Debug logging
-├── lib/panic.c/.h                Error handling
-├── lib/string.c/.h               String utilities
-├── lib/libc.c/.h                 Minimal kernel-side libc shim
+├── lib/crypto.c                  BLAKE2B implementation
+├── lib/debug.c                   Debug logging
+├── lib/string.c                  String utilities
+├── lib/libc.c                    Minimal kernel-side libc shim
 ├── shell/shell.c/.h              Interactive shell
 ├── shell/minimal_shell.c         Minimal shell
-├── debug/kgdb.c/.h                 GDB stub (DEBUG=1 only)
-├── debug/kdump.c/.h                Crash dump (DEBUG=1 only)
-├── include/                        Public headers mirroring source layout
+├── debug/kgdb.c                  GDB stub (compiled by default; initialized at scheduler bootstrap)
+├── debug/kdump.c                 Crash dump code (compiled; initialization deferred)
+├── include/                        Public kernel headers
 └── linker.ld                     Kernel linker script (linked at 1MiB)
 
 user_prog/
@@ -1201,9 +1165,9 @@ gdb build/kernel.elf
 ### Debug Features
 
 - **COM1 breadcrumbs** — Single-byte outputs at critical boot stages
-- **Register dumps** — RSP, RBP, CR3, RIP on exception and scheduler start
-- **Kernel backtrace** — Frame-pointer chain walk on scheduler start
-- **Debug level** — `debug_set_level(LOG_DEBUG)` controlled via `__debug_sti_continue` flag from GDB
+- **Debug level API** — `debug_set_level()` is provided by the kernel logging subsystem.
+- **KGDB** — Initialized during scheduler bootstrap; remote GDB interaction is not
+  covered by the QEMU release tests.
 
 ### QEMU Debug Flags
 
@@ -1219,7 +1183,8 @@ Pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `sched
 
 ## 13. Known Limitations
 
-See **docs/STATUS_MATRIX.md** — section "Limitations" — for the authoritative list of limitations. That document is the single source of truth for known limitations; updates to status must be made there and this section will not be duplicated.
+See [STATUS_MATRIX.md](./STATUS_MATRIX.md#what-the-tests-do-not-establish) for the
+current verified/unverified boundary and known limitations.
 
 ---
 
@@ -1227,6 +1192,8 @@ See **docs/STATUS_MATRIX.md** — section "Limitations" — for the authoritativ
 
 | Date | Changes |
 | ---------- | ------- |
-| 2026-11-09 | Added Source Tree Map section (section 0) documenting cleaned kernel layout: kgdb/kdump moved to kernel/debug/, capability merged into kernel/ipc/, boot_contract.h in kernel/boot/, include/ mirror documented |
-| 2026-09-04 | **Major update**: Timer IRQ fixed and scheduler enabled; added IST1 for double fault; updated all architecture diagrams to reflect working preemptive multitasking; added capability tables, process groups/sessions, block cache, BLAKE2B crypto, /dev/random+urandom, /dev/tty0-3, Phase 1 Btrfs writes, page fault→signal delivery, synchronization primitives |
+| 2026-11-15 | Audited architecture claims against the current source; corrected the boot sequence, syscall return path/ABI and argument-forwarding limitation, scheduler policy, task privilege levels, memory limits, page-fault behavior, driver status, and source paths. |
+| 2026-11-15 | Documented the `make test` evidence for fork/CoW, demand paging, ring-3 signal delivery/return, and pipe transfer; separated those results from unverified Btrfs and hardware paths. |
+| 2026-11-09 | Added the source-tree map and documented the boot contract, public-header layout, and kernel/debug sources. |
+| 2026-09-04 | Expanded the initial architecture reference with interrupt, scheduler, memory, filesystem, IPC, driver, and debugging sections; several early scheduler and hardware claims were corrected in the 2026-11-15 audit. |
 | 2026-09-02 | Initial architecture documentation |

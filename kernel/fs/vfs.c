@@ -250,13 +250,9 @@ int vfs_close(int fd) {
         return 0;
     }
     
-    /* Check pipe FDs only after VFS lookup misses */
-    extern int is_pipe_fd(int fd);
-    extern pipe_t pipes[64];
-    if (is_pipe_fd(fd)) {
-        int pipe_id = fd >> 1;
-        int is_write = fd & 1;
-        pipe_close_end(&pipes[pipe_id], is_write);
+    int pipe_id = pipe_fd_id(fd);
+    if (pipe_id >= 0) {
+        pipe_close_end(&pipes[pipe_id], pipe_fd_is_write(fd));
         return 0;
     }
     
@@ -289,11 +285,9 @@ int vfs_read(int fd, void* buffer, uint32_t size) {
         }
     }
     
-    /* Check pipe FDs only after VFS lookup misses */
-    extern int is_pipe_fd(int fd);
-    extern pipe_t pipes[64];
-    if (is_pipe_fd(fd)) {
-        int pipe_id = fd >> 1;
+    int pipe_id = pipe_fd_id(fd);
+    if (pipe_id >= 0) {
+        if (pipe_fd_is_write(fd)) return -1;
         return pipe_read(&pipes[pipe_id], buffer, size);
     }
     
@@ -331,11 +325,9 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
         }
     }
 
-    /* Check pipe FDs only after VFS lookup misses */
-    extern int is_pipe_fd(int fd);
-    extern pipe_t pipes[64];
-    if (is_pipe_fd(fd)) {
-        int pipe_id = fd >> 1;
+    int pipe_id = pipe_fd_id(fd);
+    if (pipe_id >= 0) {
+        if (!pipe_fd_is_write(fd)) return -1;
         int result = pipe_write(&pipes[pipe_id], buffer, size);
         if (result < 0) {
             task_t* cur = task_current();

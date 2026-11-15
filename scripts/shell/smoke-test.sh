@@ -79,9 +79,36 @@ declare -a required_markers=(
   '[init] vfs_init done'
   '[init] syscall_init done'
 )
+declare -a failure_markers=()
 if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('Hello from user mode!')
+  required_markers+=('[CHILD] CoW write completed')
+  required_markers+=('[FORK] Child exit status verified')
+  required_markers+=('[FORK] CoW test PASSED: parent data unchanged')
+  required_markers+=('[vmm] CoW fault handled')
+  required_markers+=('[PAGING] Demand paging test PASSED')
+  required_markers+=('[PAGING] Persistence test PASSED')
+  required_markers+=('[PIPE] Child wrote payload')
+  required_markers+=('[PIPE] Parent received child payload')
+  required_markers+=('[SIGNAL] Handler ran at CPL3')
+  required_markers+=('[SIGNAL] Self-delivery PASSED')
+  required_markers+=('[TEST] All user-mode tests PASSED')
+  required_markers+=('[vmm] Demand-paged:')
   required_markers+=('[syscall] Task')
+  failure_markers+=('[FORK] fork() failed')
+  failure_markers+=('[FORK] Child exit status FAILED')
+  failure_markers+=('[FORK] CoW test FAILED')
+  failure_markers+=('[PAGING] Demand paging test FAILED')
+  failure_markers+=('[PAGING] Persistence test FAILED')
+  failure_markers+=('[PIPE] Pipe creation FAILED')
+  failure_markers+=('[PIPE] fork() FAILED')
+  failure_markers+=('[PIPE] Child exit FAILED')
+  failure_markers+=('[PIPE] Read length FAILED')
+  failure_markers+=('[PIPE] Payload mismatch FAILED')
+  failure_markers+=('[PIPE] Close FAILED')
+  failure_markers+=('[SIGNAL] Handler ran at wrong privilege level')
+  failure_markers+=('[SIGNAL] Registration or send FAILED')
+  failure_markers+=('[SIGNAL] Self-delivery FAILED')
 fi
 
 declare -a seen_markers=()
@@ -122,7 +149,7 @@ pass_if_stable() {
     exit 1
   fi
 
-  echo "[smoke-test] PASS: all subsystems initialized and shell-ready observed."
+  echo "[smoke-test] PASS: all required subsystem and user-mode test markers observed."
   echo "  Markers observed:"
   for s in "${seen_markers[@]}"; do
     echo "    - $s"
@@ -142,6 +169,12 @@ while (( SECONDS < deadline )); do
     echo "[smoke-test] FAIL: panic or fatal exception detected." >&2
     break
   fi
+  for marker in "${failure_markers[@]}"; do
+    if grep -Fq "$marker" "$serial_log"; then
+      echo "[smoke-test] FAIL: user-mode test failure marker observed: $marker" >&2
+      exit 1
+    fi
+  done
 
   if all_seen; then
     pass_if_stable

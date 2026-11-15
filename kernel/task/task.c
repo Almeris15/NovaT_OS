@@ -29,12 +29,15 @@ static void serial_puthex64(uint64_t v) {
 task_t* task_head = NULL;
 static task_t* task_tail = NULL;
 static task_t* current_task = NULL;
+static uint32_t next_pid = 1;
 
 /* Task creation */
 task_t* task_create(const char* name) {
     task_t* task = (task_t*)malloc(sizeof(task_t));
     if (!task) return NULL;
     memset(task, 0, sizeof(task_t));
+    task->pid = next_pid++;
+    if (next_pid == 0) next_pid = 1;
     strncpy(task->name, name, sizeof(task->name) - 1);
     task->name[sizeof(task->name) - 1] = '\0';
     task->state = TASK_READY;
@@ -273,8 +276,6 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     current_task->context.rsp = frame->rsp;
     current_task->time_used++;
 
-    if (current_task->state == TASK_EXITING) current_task->state = TASK_BLOCKED;
-
     task_t* next = task_next_ready();
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'N', %%al; out %%al, %%dx" ::: "dx", "al");
     if (!next) {
@@ -306,7 +307,13 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     /* Build irq_frame_t for next task. Layout matches pop order:
      * pop r15 reads [rsp+0]=r15 ... pop rax reads [rsp+112]=rax,
      * add rsp,16 skips int_no/err_code, iretq reads [rsp+136]=rip ... */
-    irq_frame_t* next_frame = (irq_frame_t*)(next_task->context.rsp - sizeof(irq_frame_t));
+    irq_frame_t* next_frame;
+    if (next_task->ring == 3) {
+        next_frame = (irq_frame_t*)((uint64_t)next_task->stack +
+                                    next_task->stack_size - sizeof(irq_frame_t));
+    } else {
+        next_frame = (irq_frame_t*)(next_task->context.rsp - sizeof(irq_frame_t));
+    }
     next_frame->r15 = next_task->context.r15;
     next_frame->r14 = next_task->context.r14;
     next_frame->r13 = next_task->context.r13;
@@ -333,9 +340,6 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
         : 0x10ULL;
 
     current_task = next_task;
-
-    /* Deliver pending signals to the new current task before returning to user */
-    signal_deliver();
 
     return (uint64_t)next_frame;
 }

@@ -43,6 +43,7 @@ typedef uint32_t pid_t;
 #define SYS_IPC_RECV   31
 #define SYS_IPC_CALL   32
 #define SYS_IPC_NOTIFY 33
+#define SYS_SIGRETURN  61
 
 typedef int64_t off_t;
 #define PROT_NONE   0x0
@@ -79,7 +80,7 @@ static inline uint64_t _syscall1(uint64_t num, uint64_t arg1) {
     __asm__ __volatile__(
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(arg1)
+        : "a"(num), "D"(arg1)
         : "rcx", "r11", "memory"
     );
     return ret;
@@ -90,7 +91,7 @@ static inline uint64_t _syscall2(uint64_t num, uint64_t arg1, uint64_t arg2) {
     __asm__ __volatile__(
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(arg1), "d"(arg2)
+        : "a"(num), "D"(arg1), "S"(arg2)
         : "rcx", "r11", "memory"
     );
     return ret;
@@ -99,11 +100,10 @@ static inline uint64_t _syscall2(uint64_t num, uint64_t arg1, uint64_t arg2) {
 static inline uint64_t _syscall3(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
     uint64_t ret;
     __asm__ __volatile__(
-        "mov %4, %%r10\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(arg1), "d"(arg2), "r"(arg3)
-        : "rcx", "r11", "memory", "r10"
+        : "a"(num), "D"(arg1), "S"(arg2), "d"(arg3)
+        : "rcx", "r11", "memory"
     );
     return ret;
 }
@@ -111,12 +111,11 @@ static inline uint64_t _syscall3(uint64_t num, uint64_t arg1, uint64_t arg2, uin
 static inline uint64_t _syscall4(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4) {
     uint64_t ret;
     __asm__ __volatile__(
-        "mov %4, %%r10\n\t"
-        "mov %5, %%r8\n\t"
+        "mov %5, %%r10\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(arg1), "d"(arg2), "r"(arg3), "r"(arg4)
-        : "rcx", "r11", "memory", "r10", "r8"
+        : "a"(num), "D"(arg1), "S"(arg2), "d"(arg3), "r"(arg4)
+        : "rcx", "r11", "memory", "r10"
     );
     return ret;
 }
@@ -124,13 +123,12 @@ static inline uint64_t _syscall4(uint64_t num, uint64_t arg1, uint64_t arg2, uin
 static inline uint64_t _syscall5(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
     uint64_t ret;
     __asm__ __volatile__(
-        "mov %4, %%r10\n\t"
-        "mov %5, %%r8\n\t"
-        "mov %6, %%r9\n\t"
+        "mov %5, %%r10\n\t"
+        "mov %6, %%r8\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(arg1), "d"(arg2), "r"(arg3), "r"(arg4), "r"(arg5)
-        : "rcx", "r11", "memory", "r10", "r8", "r9"
+        : "a"(num), "D"(arg1), "S"(arg2), "d"(arg3), "r"(arg4), "r"(arg5)
+        : "rcx", "r11", "memory", "r10", "r8"
     );
     return ret;
 }
@@ -140,9 +138,10 @@ static inline uint64_t syscall_impl(uint64_t num, uint64_t a1, uint64_t a2, uint
     uint64_t ret;
     __asm__ __volatile__(
         "mov %5, %%r10\n\t"
+        "mov %6, %%r8\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(a1), "d"(a2), "c"(a3), "r"(a4)
+        : "a"(num), "D"(a1), "S"(a2), "d"(a3), "r"(a4), "r"(a5)
         : "rcx", "r11", "memory", "r10", "r8", "r9"
     );
     return ret;
@@ -157,7 +156,7 @@ static inline uint64_t _syscall6(uint64_t num, uint64_t a1, uint64_t a2, uint64_
         "mov %7, %%r9\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(a1), "d"(a2), "r"(a3), "r"(a4), "r"(a5), "r"(a6)
+        : "a"(num), "D"(a1), "S"(a2), "d"(a3), "r"(a4), "r"(a5), "r"(a6)
         : "rcx", "r11", "memory", "r10", "r8", "r9"
     );
     return ret;

@@ -15,6 +15,9 @@
 #include <capability/capability.h>
 #include <drivers/timer.h>
 
+__attribute__((aligned(4096))) static uint8_t syscall_stack[4096];
+extern uint64_t kernel_rsp;
+extern uint64_t user_rsp;
 static int is_user_ptr(const void* ptr, uint64_t len) {
     uint64_t start = (uint64_t)ptr;
     if (len == 0) return 1;
@@ -77,10 +80,15 @@ void syscall_init(void) {
     /* SFMASK: flags to clear on syscall (IF = interrupt flag) */
     wrmsr(MSR_SFMASK, 0x200);
     
+    /* Set up kernel stack for syscall entry */
+    kernel_rsp = (uint64_t)syscall_stack + 4096;
+
     serial_puts("[syscall] Initialized syscall interface\n");
 }
 
-uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 syscall_saved_context_t* saved_context) {
     serial_puts("[syscall_handler] called\n");
     (void)arg4;
     (void)arg5;
@@ -127,7 +135,7 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
             return sys_exec_with_args((const char*)arg1, (int)arg2, (const char**)arg3);
 
         case SYS_FORK:
-            return sys_fork();
+            return sys_fork(saved_context, user_rsp);
         case SYS_WAIT:
             if (!is_user_ptr((const void*)arg1, sizeof(int))) return -1;
             return sys_wait((int*)arg1);
@@ -136,7 +144,7 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
             return sys_kill((uint32_t)arg1, (int)arg2);
         
         case SYS_SIGNAL:
-            return sys_signal((int)arg1, (void*)arg2);
+            return sys_signal((int)arg1, (void*)arg2, (void*)arg3);
         
         case SYS_PIPE:
             if (!is_user_ptr((const void*)arg1, sizeof(int)*2)) return -1;
@@ -259,12 +267,27 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
              * back to fork/single-threaded path. */
             return -38;
 
+        case SYS_SIGRETURN:
+            return signal_restore_context(saved_context, &user_rsp);
+
         default:
             serial_printf("[syscall] Unknown syscall: %d\n", (int)syscall_num);
             return -1;
     }
-    /* Deliver pending signals before returning to user mode */
-    signal_deliver();
+}
+
+uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
+                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         syscall_saved_context_t* saved_context) {
+    uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5,
+                                       saved_context);
+    if (saved_context) {
+        saved_context->rax = result;
+        if (syscall_num != SYS_EXIT && syscall_num != SYS_YIELD) {
+            signal_deliver(saved_context, &user_rsp, result);
+        }
+    }
+    return result;
 }
 
 void sys_exit(int code) {
@@ -364,27 +387,40 @@ int sys_exec_with_args(const char* path, int argc, const char** argv) {
     return 0;
 }
 
-int sys_fork(void) {
+int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp_value) {
     task_t* parent = task_current();
-    if (!parent) return -1;
+    if (!parent || !saved_context || parent->ring != 3 || !parent->page_table) return -1;
     task_t* child = task_create("child");
     if (!child) return -1;
-    /* Clone address space if user mode */
-    if (parent->ring == 3 && parent->page_table) {
-        /* For CoW fork: initially share parent's pages, mark as CoW */
-        child->page_table = vmm_clone_page_table((page_table_t*)parent->page_table);
-        
-        /* Mark pages in cloned table as CoW to enable on-demand copying */
-        extern void cow_mark_shared_pages(page_table_t* pt);
-        cow_mark_shared_pages((page_table_t*)child->page_table);
-        
-        child->ring = 3;
-    } else {
-        child->page_table = NULL; child->ring = 0;
+    child->page_table = vmm_clone_page_table((page_table_t*)parent->page_table);
+    if (!child->page_table) {
+        task_delete(child->pid);
+        return -1;
     }
-    /* Copy context so child resumes after syscall; set rax=0 in child */
-    child->context = parent->context;
+    cow_mark_shared_pages((page_table_t*)child->page_table);
+    child->ring = 3;
+    child->priority = parent->priority;
+    child->user_stack_top = parent->user_stack_top;
+    child->user_stack_base = parent->user_stack_base;
+
+    child->context.r15 = saved_context->r15;
+    child->context.r14 = saved_context->r14;
+    child->context.r13 = saved_context->r13;
+    child->context.r12 = saved_context->r12;
+    child->context.r11 = saved_context->r11;
+    child->context.r10 = saved_context->r10;
+    child->context.r9 = saved_context->r9;
+    child->context.r8 = saved_context->r8;
+    child->context.rbp = saved_context->rbp;
+    child->context.rdi = saved_context->rdi;
+    child->context.rsi = saved_context->rsi;
+    child->context.rdx = saved_context->rdx;
+    child->context.rcx = saved_context->rcx;
+    child->context.rbx = saved_context->rbx;
     child->context.rax = 0;
+    child->context.rip = saved_context->rcx;
+    child->context.rflags = saved_context->r11 | 0x200;
+    child->context.rsp = user_rsp_value;
     /* Inherit musl runtime state (brk/TLS/ids) */
     child->brk_base = parent->brk_base;
     child->brk_current = parent->brk_current;
@@ -433,10 +469,10 @@ int sys_kill(uint32_t pid, int signum) {
     return signal_send(pid, signum);
 }
 
-int sys_signal(int signum, void* handler) {
+int sys_signal(int signum, void* handler, void* trampoline) {
     if (signum < 1 || signum >= 32) return -1;
     /* handler can be NULL (use default), SIG_IGN (1), or function pointer */
-    return signal_register(signum, (void (*)(int))handler);
+    return signal_register(signum, (void (*)(int))handler, trampoline);
 }
 
 int sys_pipe(int* fds) {
@@ -990,7 +1026,9 @@ int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsets
     if (act && is_user_ptr(act, 8)) {
         void* handler = NULL;
         memcpy(&handler, act, 8);
-        return sys_signal(signum, handler);
+        task_t* current = task_current();
+        return sys_signal(signum, handler,
+                          current ? current->signal_trampoline : NULL);
     }
     return 0;
 }

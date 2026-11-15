@@ -216,6 +216,10 @@ Registers signal handler. `handler` can be:
 - `NULL` / `SIG_DFL` (0): default action
 - `SIG_IGN` (1): ignore signal
 
+Custom handlers run in ring 3 and return through the user-space signal trampoline,
+which restores the interrupted register and stack state. Pending handlers are
+currently delivered at syscall return boundaries.
+
 #### `kill(pid_t pid, int signum)`
 
 ```c
@@ -274,7 +278,7 @@ void handler(int signum) {
 int pipe(int fds[2]);  // fds[0]=read end, fds[1]=write end
 ```
 
-Creates bidirectional pipe with 4KB ring buffer.
+Creates a unidirectional pipe with a 4KB ring buffer.
 
 #### Usage Pattern
 
@@ -283,19 +287,21 @@ int fds[2];
 pipe(fds);
 if (fork() == 0) {
     // Child: write
-    close(fds[0]);
     write(fds[1], "hello", 5);
-    close(fds[1]);
     exit(0);
 } else {
-    // Parent: read
-    close(fds[1]);
+    // Parent: wait for the child, then read the buffered data
+    int status;
+    wait(&status);
     char buf[100];
     read(fds[0], buf, sizeof(buf));
     close(fds[0]);
-    wait(NULL);
+    close(fds[1]);
 }
 ```
+
+The current pipe implementation returns immediately when the buffer is empty
+and does not yet maintain per-process endpoint references across `fork()`.
 
 ---
 
@@ -380,7 +386,7 @@ int snprintf(char* buf, size_t size, const char* fmt, ...);
 ### Program Headers
 
 | Type | Purpose |
-|------|---------|
+| ---- | ------- |
 | `PT_LOAD` | Loadable segment (code/data) |
 | `PT_GNU_STACK` | Stack permissions (RW, no execute) |
 

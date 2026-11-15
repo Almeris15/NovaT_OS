@@ -120,7 +120,7 @@ HELLO_EMBED_O := $(BUILD_DIR)/hello_embed.o
 .PHONY: user_progs
 user_progs: $(HELLO_EMBED_O)
 
-$(HELLO_ELF): | $(BUILD_DIR)
+$(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
 	@echo "[USER] Building user program: hello"
 	@$(MAKE) -C $(USER_PROG_DIR) hello
 	@cp $(USER_PROG_DIR)/build/hello $@
@@ -490,7 +490,7 @@ check-toolchain:
 user:
 	$(MAKE) -C user_prog all
 
-# Test user-mode entry, syscall output/return, task exit, and shell scheduling.
+# Test user-mode fork/CoW, demand paging, pipes, signals, and shell scheduling.
 .PHONY: test
 test:
 	@$(MAKE) USERMODE_TEST=1 smoke-test

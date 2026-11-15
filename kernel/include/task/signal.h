@@ -2,6 +2,7 @@
 #define _SIGNAL_H
 
 #include <stdint.h>
+#include <arch/x86_64/syscall.h>
 
 /* Signal numbers */
 #define SIGHUP    1   /* Hangup detected on controlling terminal or death of controlling process */
@@ -53,13 +54,14 @@ typedef struct {
 void signal_init(void);
 
 /* Register a signal handler */
-int signal_register(int signum, sighandler_t handler);
+int signal_register(int signum, sighandler_t handler, void* trampoline);
 
 /* Send a signal to a task */
 int signal_send(uint32_t target_pid, int signum);
 
 /* Check and deliver pending signals to current task */
-void signal_deliver(void);
+void signal_deliver(syscall_saved_context_t* context, uint64_t* user_rsp, uint64_t syscall_result);
+uint64_t signal_restore_context(syscall_saved_context_t* context, uint64_t* user_rsp);
 
 /* Deliver SIGSEGV to current task (for stack overflow, invalid access) */
 void signal_deliver_sigsegv(void);

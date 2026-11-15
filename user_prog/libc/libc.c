@@ -41,9 +41,10 @@ uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a
     uint64_t ret;
     __asm__ __volatile__(
         "mov %5, %%r10\n\t"
+        "mov %6, %%r8\n\t"
         "syscall"
         : "=a"(ret)
-        : "a"(num), "S"(a1), "d"(a2), "r"(a3), "r"(a4)
+        : "a"(num), "D"(a1), "S"(a2), "d"(a3), "r"(a4), "r"(a5)
         : "rcx", "r11", "memory", "r10", "r8", "r9"
     );
     return ret;
@@ -115,8 +116,16 @@ int kill(pid_t pid, int signum) {
     return (int)_syscall2(SYS_KILL, (uint64_t)pid, (uint64_t)signum);
 }
 
+static __attribute__((naked, noreturn)) void signal_return_trampoline(void) {
+    __asm__ __volatile__(
+        "mov $61, %rax\n\t"
+        "syscall\n\t"
+        "ud2\n\t");
+}
+
 int signal(int signum, void* handler) {
-    return (int)_syscall2(SYS_SIGNAL, (uint64_t)signum, (uint64_t)handler);
+    return (int)_syscall3(SYS_SIGNAL, (uint64_t)signum, (uint64_t)handler,
+                          (uint64_t)signal_return_trampoline);
 }
 
 int pipe(int fds[2]) {

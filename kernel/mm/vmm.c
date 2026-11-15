@@ -1,6 +1,7 @@
 #include <mm/vmm.h>
 #include <mm/paging.h>
 #include <mm/heap.h>
+#include <mm/cow.h>
 #include <panic.h>
 #include <drivers/serial.h>
 #include <task/task.h>
@@ -99,21 +100,75 @@ page_table_t* vmm_create_page_table(void) {
     pt->pml4 = (uint64_t*)(pml4_frame + KERNEL_BASE);
     memset((void*)pt->pml4, 0, 4096);
     
-    /* Copy all kernel mappings from kernel page table (both lower and upper
-     * half). User mode needs access to low memory (e.g., the kernel stack used
-     * by syscall_entry at 0x9FB00) because CR3 switches to the user page table.
-     * PML4 entries 0-255 map the lower half (user space); they must have PTE_USER
-     * set or user-mode accesses will fault at the PML4 level regardless of PTE
-     * permissions. Entries 256-511 map the upper half (kernel space) and stay
-     * supervisor-only. */
+    /* Copy the kernel's low identity mappings into private page-table pages.
+     * The kernel executes from low addresses, so these supervisor mappings
+     * must remain present after switching to a user CR3. Private table pages
+     * let user mappings be added without modifying the kernel's page tables. */
     if (kernel_page_table) {
-        for (int i = 0; i < 512; i++) {
-            uint64_t entry = kernel_page_table->pml4[i];
-            /* Lower half (user space): add PTE_USER so ring 3 can traverse */
-            if (i < 256) {
-                entry |= PTE_USER;
+        for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+            uint64_t pml4e = kernel_page_table->pml4[pml4_idx];
+            if (!(pml4e & PTE_PRESENT)) continue;
+
+            uint64_t new_pdpt_frame = paging_alloc_frame();
+            if (!new_pdpt_frame) {
+                vmm_destroy_page_table(pt);
+                return NULL;
             }
-            safe_write_pte(&pt->pml4[i], entry, "create:copy_kernel_pml4");
+            memset((void*)(new_pdpt_frame + KERNEL_BASE), 0, 4096);
+            uint64_t* src_pdpt = (uint64_t*)((pml4e & ~0xFFFULL) + KERNEL_BASE);
+            uint64_t* dst_pdpt = (uint64_t*)(new_pdpt_frame + KERNEL_BASE);
+            safe_write_pte(&pt->pml4[pml4_idx],
+                           new_pdpt_frame | (pml4e & ~0x000FFFFFFFFFF000ULL),
+                           "create:copy_low_pml4");
+
+            for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+                uint64_t pdpte = src_pdpt[pdpt_idx];
+                if (!(pdpte & PTE_PRESENT)) continue;
+                if (pdpte & PTE_PS) {
+                    dst_pdpt[pdpt_idx] = pdpte;
+                    continue;
+                }
+
+                uint64_t new_pd_frame = paging_alloc_frame();
+                if (!new_pd_frame) {
+                    vmm_destroy_page_table(pt);
+                    return NULL;
+                }
+                memset((void*)(new_pd_frame + KERNEL_BASE), 0, 4096);
+                uint64_t* src_pd = (uint64_t*)((pdpte & ~0xFFFULL) + KERNEL_BASE);
+                uint64_t* dst_pd = (uint64_t*)(new_pd_frame + KERNEL_BASE);
+                safe_write_pte(&dst_pdpt[pdpt_idx],
+                               new_pd_frame | (pdpte & ~0x000FFFFFFFFFF000ULL),
+                               "create:copy_low_pdpt");
+
+                for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                    uint64_t pde = src_pd[pd_idx];
+                    if (!(pde & PTE_PRESENT)) continue;
+                    if (pde & PTE_PS) {
+                        dst_pd[pd_idx] = pde;
+                        continue;
+                    }
+
+                    uint64_t new_pt_frame = paging_alloc_frame();
+                    if (!new_pt_frame) {
+                        vmm_destroy_page_table(pt);
+                        return NULL;
+                    }
+                    uint64_t* src_pt = (uint64_t*)((pde & ~0xFFFULL) + KERNEL_BASE);
+                    uint64_t* dst_pt = (uint64_t*)(new_pt_frame + KERNEL_BASE);
+                    memcpy(dst_pt, src_pt, 4096);
+                    safe_write_pte(&dst_pd[pd_idx],
+                                   new_pt_frame | (pde & ~0x000FFFFFFFFFF000ULL),
+                                   "create:copy_low_pd");
+                }
+            }
+        }
+    }
+
+    /* Upper-half kernel mappings are shared and supervisor-only. */
+    if (kernel_page_table) {
+        for (int i = 256; i < 512; i++) {
+            safe_write_pte(&pt->pml4[i], kernel_page_table->pml4[i], "create:copy_kernel_pml4");
         }
     }
     
@@ -131,11 +186,13 @@ void vmm_destroy_page_table(page_table_t* pt) {
         uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
         for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
             if (!(pdpt[pdpt_idx] & PTE_PRESENT)) continue;
+            if (pdpt[pdpt_idx] & PTE_PS) continue;
 
             uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
             uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
             for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
                 if (!(pd[pd_idx] & PTE_PRESENT)) continue;
+                if (pd[pd_idx] & PTE_PS) continue;
 
                 uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
                 /* pt_table is mapped at kernel virtual alias; we don't need
@@ -301,7 +358,7 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
     
     if (!(pt_table[pt_idx] & PTE_PRESENT)) return 0;
     
-    return (pt_table[pt_idx] & ~0xFFF) | (vaddr & 0xFFF);
+    return (pt_table[pt_idx] & 0x000FFFFFFFFFF000ULL) | (vaddr & 0xFFF);
 }
 
 int vmm_is_user_accessible(page_table_t* pt, uint64_t vaddr) {
@@ -526,12 +583,10 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
                 PANIC("Out of physical memory");
             }
             
-            /* Determine flags based on access; default NX for demand-paged (stack/heap) */
-            uint64_t flags = PTE_PRESENT | PTE_USER | PAGE_NX;
-            if (error_code & 0x2) {  /* Write access */
-                flags |= PTE_WRITE;
-            }
-            flags |= PTE_USER;
+            /* Demand-paged user data (including stack pages) must remain
+             * writable after a read-first access; executable mappings are
+             * loaded explicitly by the ELF loader. */
+            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
             
             /* Map the page */
             if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {
@@ -568,6 +623,36 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
         }
     }
     
+    /* Check for Copy-on-Write fault: present page, write access, PTE_COW set */
+    if ((error_code & 0x1) && (error_code & 0x2) &&
+        faulting_addr < 0x0000800000000000ULL) {  /* User space */
+        uint64_t cw_pml4_idx = (faulting_addr >> 39) & 0x1FF;
+        uint64_t cw_pdpt_idx = (faulting_addr >> 30) & 0x1FF;
+        uint64_t cw_pd_idx   = (faulting_addr >> 21) & 0x1FF;
+        uint64_t cw_pt_idx   = (faulting_addr >> 12) & 0x1FF;
+
+        uint64_t cw_pml4e = pt_wrapper.pml4[cw_pml4_idx];
+        if (cw_pml4e & PTE_PRESENT) {
+            uint64_t* cw_pdpt = (uint64_t*)((cw_pml4e & ~0xFFF) + KERNEL_BASE);
+            uint64_t cw_pdpte = cw_pdpt[cw_pdpt_idx];
+            if ((cw_pdpte & PTE_PRESENT) && !(cw_pdpte & PTE_PS)) {
+                uint64_t* cw_pd = (uint64_t*)((cw_pdpte & ~0xFFF) + KERNEL_BASE);
+                uint64_t cw_pde = cw_pd[cw_pd_idx];
+                if ((cw_pde & PTE_PRESENT) && !(cw_pde & PTE_PS)) {
+                    uint64_t* cw_pt = (uint64_t*)((cw_pde & ~0xFFF) + KERNEL_BASE);
+                    uint64_t cw_pte = cw_pt[cw_pt_idx];
+                    if ((cw_pte & PTE_PRESENT) && (cw_pte & PTE_COW)) {
+                        /* CoW fault - copy the page */
+                        if (cow_handle_fault(faulting_addr) == 0) {
+                            serial_printf("[vmm] CoW fault handled at 0x%x\n", faulting_addr);
+                            return; /* Success - return to user code */
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /* Invalid page fault - send SIGSEGV/SIGBUS to userspace instead of panic */
     if (faulting_addr < 0x0000800000000000ULL) {  /* User space fault */
         serial_printf("[vmm] User page fault at 0x%x (error code: 0x%x) - sending SIGSEGV\n", 
@@ -628,9 +713,134 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
     page_table_t* dst = vmm_create_page_table();
     if (!dst) return NULL;
     
-    /* Copy user-space mappings (lower half) */
-    for (int i = 0; i < 256; i++) {
-        safe_write_pte(&dst->pml4[i], src->pml4[i], "clone:copy_pml4_user");
+    /* Deep-clone user-space mappings (lower half, PML4 entries 0-255).
+     * For CoW fork: parent and child share physical pages but each gets
+     * their own page-table pages. PTEs are write-protected + PTE_COW set
+     * so the first write triggers a CoW fault and copies the page. */
+    for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+        uint64_t pml4e = src->pml4[pml4_idx];
+        if (!(pml4e & PTE_PRESENT)) continue;
+
+        /* Copy PML4 entry with PTE_USER preserved, but clear write on PTEs below */
+        uint64_t pdpt_phys = pml4e & ~0xFFF;
+        uint64_t* src_pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+
+        /* Allocate new PDPT page for child */
+        uint64_t new_pdpt_frame = paging_alloc_frame();
+        if (!new_pdpt_frame) {
+            serial_puts("[vmm_clone] OOM allocating PDPT\n");
+            vmm_destroy_page_table(dst);
+            return NULL;
+        }
+        memset((void*)(new_pdpt_frame + KERNEL_BASE), 0, 4096);
+        uint64_t* dst_pdpt = (uint64_t*)(new_pdpt_frame + KERNEL_BASE);
+
+        /* Update dst PML4 entry: present, user, points to new PDPT */
+        safe_write_pte(&dst->pml4[pml4_idx],
+                       new_pdpt_frame | PTE_PRESENT | PTE_WRITE | PTE_USER,
+                       "clone:pml4");
+
+        for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+            uint64_t pdpte = src_pdpt[pdpt_idx];
+            if (!(pdpte & PTE_PRESENT)) continue;
+            if (pdpte & PTE_PS) {
+                dst_pdpt[pdpt_idx] = pdpte;
+                continue;
+            }
+
+            uint64_t pd_phys = pdpte & ~0xFFF;
+            uint64_t* src_pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+
+            /* Allocate new PD page for child */
+            uint64_t new_pd_frame = paging_alloc_frame();
+            if (!new_pd_frame) {
+                serial_puts("[vmm_clone] OOM allocating PD\n");
+                vmm_destroy_page_table(dst);
+                return NULL;
+            }
+            memset((void*)(new_pd_frame + KERNEL_BASE), 0, 4096);
+            uint64_t* dst_pd = (uint64_t*)(new_pd_frame + KERNEL_BASE);
+
+            /* Update dst PDPT entry */
+            safe_write_pte(&dst_pdpt[pdpt_idx],
+                           new_pd_frame | PTE_PRESENT | PTE_WRITE | PTE_USER,
+                           "clone:pdpt");
+
+            for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                uint64_t pde = src_pd[pd_idx];
+                if (!(pde & PTE_PRESENT)) continue;
+
+                if (pde & PTE_PS) {
+                    dst_pd[pd_idx] = pde;
+                    continue;
+                }
+
+                uint64_t pt_phys = pde & ~0xFFF;
+                uint64_t* src_pt = (uint64_t*)(pt_phys + KERNEL_BASE);
+
+                /* Allocate new PT page for child */
+                uint64_t new_pt_frame = paging_alloc_frame();
+                if (!new_pt_frame) {
+                    serial_puts("[vmm_clone] OOM allocating PT\n");
+                    vmm_destroy_page_table(dst);
+                    return NULL;
+                }
+                memset((void*)(new_pt_frame + KERNEL_BASE), 0, 4096);
+                uint64_t* dst_pt = (uint64_t*)(new_pt_frame + KERNEL_BASE);
+
+                /* Update dst PD entry */
+                safe_write_pte(&dst_pd[pd_idx],
+                               new_pt_frame | PTE_PRESENT | PTE_WRITE | PTE_USER,
+                               "clone:pd");
+
+                for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                    uint64_t pte = src_pt[pt_idx];
+                    if (!(pte & PTE_PRESENT)) continue;
+
+                    uint64_t child_pte = pte;
+                    if ((pte & PTE_USER) && ((pte & PTE_WRITE) || (pte & PTE_COW))) {
+                        child_pte = (pte & ~PTE_WRITE) | PTE_COW;
+                    }
+                    safe_write_pte(&dst_pt[pt_idx], child_pte, "clone:pte");
+                }
+            }
+        }
+    }
+
+    /* Copy kernel-space PML4 entries (256-511) as-is so kernel addresses
+     * remain accessible when running tasks with this cloned page table. */
+    for (int pml4_idx = 256; pml4_idx < 512; pml4_idx++) {
+        safe_write_pte(&dst->pml4[pml4_idx], src->pml4[pml4_idx], "clone:pml4_kernel");
+    }
+
+    /* Protect the parent's writable user pages only after the clone is
+     * complete, so allocation failure cannot leave untracked CoW entries. */
+    for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+        uint64_t pml4e = src->pml4[pml4_idx];
+        if (!(pml4e & PTE_PRESENT)) continue;
+        uint64_t* pdpt = (uint64_t*)((pml4e & ~0xFFF) + KERNEL_BASE);
+        for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+            uint64_t pdpte = pdpt[pdpt_idx];
+            if (!(pdpte & PTE_PRESENT) || (pdpte & PTE_PS)) continue;
+            uint64_t* pd = (uint64_t*)((pdpte & ~0xFFF) + KERNEL_BASE);
+            for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                uint64_t pde = pd[pd_idx];
+                if (!(pde & PTE_PRESENT) || (pde & PTE_PS)) continue;
+                uint64_t* pt_table = (uint64_t*)((pde & ~0xFFF) + KERNEL_BASE);
+                for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                    uint64_t pte = pt_table[pt_idx];
+                    if ((pte & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER) ||
+                        (!(pte & PTE_WRITE) && !(pte & PTE_COW))) continue;
+                    uint64_t cow_pte = (pte & ~PTE_WRITE) | PTE_COW;
+                    safe_write_pte(&pt_table[pt_idx], cow_pte, "clone:parent_pte_cow");
+                    uint64_t vaddr = ((uint64_t)pml4_idx << 39) |
+                                     ((uint64_t)pdpt_idx << 30) |
+                                     ((uint64_t)pd_idx << 21) |
+                                     ((uint64_t)pt_idx << 12);
+                    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+                }
+            }
+        }
     }
     
     return dst;

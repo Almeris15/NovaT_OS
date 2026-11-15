@@ -3,13 +3,12 @@
 #include <drivers/serial.h>
 #include <string.h>
 
-#define MAX_PIPES 64
-pipe_t pipes[MAX_PIPES];  /* Non-static so vfs.c can access it */
+pipe_t pipes[PIPE_MAX_PIPES];
 static int pipes_used = 0;
 
 int pipe_create(int* write_fd) {
     if (!write_fd) return -1;
-    if (pipes_used >= MAX_PIPES) return -1;
+    if (pipes_used >= PIPE_MAX_PIPES) return -1;
     
     pipe_t* p = &pipes[pipes_used];
     memset(p, 0, sizeof(*p));
@@ -21,11 +20,21 @@ int pipe_create(int* write_fd) {
     /* Encode pipe ID + end type in file descriptor */
     /* Read end: (pipe_id << 1) | 0 */
     /* Write end: (pipe_id << 1) | 1 */
-    int read_fd = (pipe_id << 1) | 0;
-    *write_fd = (pipe_id << 1) | 1;
+    int read_fd = PIPE_FD_BASE + (pipe_id << 1);
+    *write_fd = read_fd | 1;
     
     serial_printf("[pipe] Created pipe %d: read_fd=%d, write_fd=%d\n", pipe_id, read_fd, *write_fd);
     return read_fd;
+}
+
+int pipe_fd_id(int fd) {
+    if (fd < PIPE_FD_BASE) return -1;
+    int pipe_id = (fd - PIPE_FD_BASE) >> 1;
+    return pipe_id < pipes_used ? pipe_id : -1;
+}
+
+int pipe_fd_is_write(int fd) {
+    return pipe_fd_id(fd) >= 0 && ((fd - PIPE_FD_BASE) & 1);
 }
 
 int pipe_read(pipe_t* pipe, void* buffer, uint32_t size) {
@@ -45,7 +54,7 @@ int pipe_read(pipe_t* pipe, void* buffer, uint32_t size) {
 
 int pipe_write(pipe_t* pipe, const void* buffer, uint32_t size) {
     if (!pipe || !buffer || size == 0) return 0;
-    if (pipe->writers == 0) return -1; /* EPIPE: no writers */
+    if (pipe->writers == 0 || pipe->readers == 0) return -1; /* EPIPE */
     
     const uint8_t* buf = (const uint8_t*)buffer;
     uint32_t bytes_written = 0;
@@ -67,16 +76,11 @@ int pipe_write(pipe_t* pipe, const void* buffer, uint32_t size) {
 void pipe_close_end(pipe_t* pipe, int is_write_end) {
     if (!pipe) return;
     if (is_write_end) {
-        pipe->writers--;
+        if (pipe->writers > 0) pipe->writers--;
     } else {
-        pipe->readers--;
+        if (pipe->readers > 0) pipe->readers--;
     }
     if (pipe->readers == 0 && pipe->writers == 0) {
         pipe->closed = 1;
     }
-}
-
-/* Helper: check if fd is a pipe */
-int is_pipe_fd(int fd) {
-    return (fd & 0x80000000) == 0 && (fd >> 1) < pipes_used;
 }

@@ -290,7 +290,7 @@ void scheduler_bootstrap(void) {
         size_t hello_size = (size_t)(_hello_embed_end - _hello_embed_start);
         if (elf_load_from_memory(_hello_embed_start, hello_size, hello, &hello_entry) == 0) {
 #if USERMODE_TEST
-            hello->priority = 30;
+            hello->priority = 40;  /* Higher than shell (30) so hello runs to completion first */
 #else
             hello->priority = 5;
 #endif

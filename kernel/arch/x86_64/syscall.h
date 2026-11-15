@@ -3,6 +3,24 @@
 
 #include <stdint.h>
 
+typedef struct {
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t r11;
+    uint64_t r10;
+    uint64_t r9;
+    uint64_t r8;
+    uint64_t rbp;
+    uint64_t rdi;
+    uint64_t rsi;
+    uint64_t rdx;
+    uint64_t rcx;
+    uint64_t rbx;
+    uint64_t rax;
+} syscall_saved_context_t;
+
 /* System call numbers */
 #define SYS_EXIT   0
 #define SYS_WRITE  1
@@ -70,6 +88,7 @@
 #define SYS_SIGALTSTACK 58
 #define SYS_GETTID 59
 #define SYS_CLONE 60
+#define SYS_SIGRETURN 61
 
 /* arch_prctl codes (Linux-compatible for musl TLS) */
 #define ARCH_SET_FS 0x1002
@@ -91,7 +110,8 @@
 void syscall_init(void);
 
 /* Syscall handler (called from assembly) */
-uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5);
+uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         syscall_saved_context_t* saved_context);
 
 /* mmap/munmap flags (POSIX-like) */
 #define PROT_NONE   0x0
@@ -117,10 +137,10 @@ int sys_stat(const char* path, void* user_stat /* vfs_stat_t */);
 int sys_unlink(const char* path);
 int sys_exec(const char* path);
 int sys_exec_with_args(const char* path, int argc, const char** argv);
-int sys_fork(void);
+int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp);
 int sys_wait(int* status_out);
 int sys_kill(uint32_t pid, int signum);
-int sys_signal(int signum, void* handler);
+int sys_signal(int signum, void* handler, void* trampoline);
 int sys_pipe(int* fds);
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset);
 int sys_munmap(void* addr, uint64_t len);

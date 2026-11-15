@@ -22,7 +22,11 @@ static int cow_find_page(uint64_t paddr) {
 }
 
 int cow_mark_page(uint64_t paddr) {
-    if (cow_find_page(paddr) >= 0) return 0; /* Already marked */
+    int existing = cow_find_page(paddr);
+    if (existing >= 0) {
+        cow_pages[existing].refcount++;
+        return 0;
+    }
     
     if (cow_count >= COW_MAX_PAGES) {
         serial_puts("[cow] CoW page table full\n");
@@ -42,7 +46,7 @@ int cow_handle_fault(uint64_t vaddr) {
     page_table_t* pt = vmm_get_current_page_table();
     if (!pt) return -1;
     
-    uint64_t paddr = vmm_get_physical(pt, vaddr);
+    uint64_t paddr = vmm_get_physical(pt, vaddr) & ~0xFFFULL;
     if (paddr == 0) return -1;
     
     int idx = cow_find_page(paddr);
@@ -63,10 +67,11 @@ int cow_handle_fault(uint64_t vaddr) {
         new_page[i] = old_page[i];
     }
     
-    /* Unmap old page and map new page with WRITE permission */
-    vmm_unmap_page(pt, vaddr);
-    int flags = PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_ACCESSED | PTE_DIRTY;
-    vmm_map_page(pt, vaddr, new_paddr, flags);
+    uint64_t flags = PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_ACCESSED | PTE_DIRTY | PAGE_NX;
+    if (vmm_map_page(pt, vaddr, new_paddr, flags) != 0) {
+        paging_free_frame(new_paddr);
+        return -1;
+    }
     
     /* Decrement refcount on old page */
     cow_decref(paddr);
@@ -105,7 +110,33 @@ void cow_decref(uint64_t paddr) {
 
 void cow_mark_shared_pages(page_table_t* pt) {
     if (!pt) return;
-    /* This would iterate through page tables and mark physical pages as CoW */
-    /* For now, we'll implement this as a stub that relies on the page fault handler */
-    serial_puts("[cow] Marked page table for CoW sharing\n");
+
+    /* Walk the child's page table and register all shared physical pages
+     * in the CoW table so cow_handle_fault() can find them on write faults. */
+    for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+        uint64_t pml4e = pt->pml4[pml4_idx];
+        if (!(pml4e & PTE_PRESENT)) continue;
+
+        uint64_t* pdpt = (uint64_t*)((pml4e & ~0xFFF) + KERNEL_BASE);
+        for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+            uint64_t pdpte = pdpt[pdpt_idx];
+            if (!(pdpte & PTE_PRESENT) || (pdpte & PTE_PS)) continue;
+
+            uint64_t* pd = (uint64_t*)((pdpte & ~0xFFF) + KERNEL_BASE);
+            for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                uint64_t pde = pd[pd_idx];
+                if (!(pde & PTE_PRESENT) || (pde & PTE_PS)) continue;
+
+                uint64_t* pt_table = (uint64_t*)((pde & ~0xFFF) + KERNEL_BASE);
+                for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                    uint64_t pte = pt_table[pt_idx];
+                    if ((pte & (PTE_PRESENT | PTE_COW)) == (PTE_PRESENT | PTE_COW)) {
+                        uint64_t paddr = pte & 0x000FFFFFFFFFF000ULL;
+                        cow_mark_page(paddr);
+                    }
+                }
+            }
+        }
+    }
+    serial_puts("[cow] Marked shared pages for CoW tracking\n");
 }
