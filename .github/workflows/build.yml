@@ -20,7 +20,7 @@ jobs:
         run: docker build -t novatos-build .
 
       - name: Build kernel image
-        run: docker run --rm -u $(id -u):$(id -g) -v $(pwd):/src novatos-build make -j$(nproc)
+        run: docker run --rm -u $(id -u):$(id -g) -w /src -v $(pwd):/src novatos-build make all
 
       - name: Verify build artifacts
         run: |
