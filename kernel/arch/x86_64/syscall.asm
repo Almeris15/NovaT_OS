@@ -46,15 +46,17 @@ syscall_entry:
     pop rcx               ; syscall arg3 → param4 (arg3)
     pop r8                ; syscall arg4 → param5 (arg4)
     pop r9                ; syscall arg5 → param6 (arg5)
-    ; rsp now points to arg6 on stack
-
-    pop rax               ; rax = arg6 (param 7, on stack)
-    mov r10, rsp          ; r10 = saved_context pointer (param 8, on stack)
-    sub rsp, 16           ; room for arg6 + saved_context
+    ; The stack now holds arg6 followed by the saved register frame.
+    mov rax, [rsp]         ; syscall arg6 (param 7)
+    lea r10, [rsp+8]       ; saved_context pointer (param 8)
+    mov r12, rsp           ; preserve the argument/frame pointer
+    and rsp, -16
+    sub rsp, 16            ; room for arg6 + saved_context
     mov [rsp], rax        ; stack param 7 = arg6
     mov [rsp+8], r10      ; stack param 8 = saved_context
     call syscall_handler
-    add rsp, 16
+    mov rsp, r12
+    add rsp, 8             ; skip arg6 and restore the saved-register frame
 
     ; Preserve the syscall result in the saved RAX slot while restoring registers.
     mov [rsp + 112], rax

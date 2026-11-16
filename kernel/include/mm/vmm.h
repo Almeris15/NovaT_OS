@@ -12,7 +12,9 @@
 #define PTE_ACCESSED   (1 << 5)
 #define PTE_DIRTY      (1 << 6)
 #define PTE_PS         (1ULL << 7)   /* Page Size: PD entry is a 2MB huge page */
-#define PTE_PS         (1ULL << 7)   /* Page Size: PD entry is a 2MB huge page */
+#define PTE_COW        (1ULL << 9)   /* Software-managed copy-on-write page */
+#define PTE_OWNED      (1ULL << 10)  /* Leaf frame is owned by this address space */
+#define PTE_SHARED     (1ULL << 11)  /* Read-only leaf frame has shared references */
 
 #define USER_STACK_TOP    0x00007FFFFFFFFFFF
 #define USER_STACK_SIZE   (2 * 1024 * 1024)  /* 2MB */

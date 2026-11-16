@@ -155,16 +155,22 @@ void kmain_init(const boot_params_t* boot_params) {
     {
         serial_puts("[init] mapping heap pages\n");
         page_table_t* cur = vmm_get_current_page_table();
-        if (cur) {
-            const uint64_t heap_start = 0xFFFF800001000000ULL;
-            const uint64_t heap_size = 256 * 1024ULL;
-            for (uint64_t off = 0; off < heap_size; off += 4096) {
-                uint64_t paddr = paging_alloc_frame();
-                if (!paddr) break;
-                int r = vmm_map_page(cur, heap_start + off, paddr, PTE_PRESENT | PTE_WRITE);
-                if (r != 0) {
-                    break;
+        if (!cur) {
+            PANIC("Unable to get kernel page table for heap mapping");
+        }
+
+        const uint64_t heap_start = 0xFFFF800001000000ULL;
+        const uint64_t heap_size = 4 * 1024 * 1024ULL;
+        for (uint64_t off = 0; off < heap_size; off += 4096) {
+            uint64_t paddr = paging_alloc_frame();
+            if (!paddr) {
+                PANIC("Out of memory while mapping kernel heap");
+            }
+            if (vmm_map_page(cur, heap_start + off, paddr, PTE_PRESENT | PTE_WRITE) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[init] Failed to release frame after kernel heap map failure\n");
                 }
+                PANIC("Unable to map kernel heap page");
             }
         }
     }
@@ -304,16 +310,11 @@ void scheduler_bootstrap(void) {
 
     /* Embedded user program: hello (runs in user mode / ring 3). */
     task_t* hello = task_create("hello");
-    task_set_usermode(hello);
-    {
-        /* Split bootloader 2MB huge page at user entry point (0x400000) so
-         * user mode can access it with PTE_USER after iretq. The bootloader
-         * identity-maps low addresses as huge pages without PTE_USER. */
-        vmm_split_huge_page(vmm_get_current_page_table(), 0x400000);
-        if (hello->page_table) {
-            vmm_split_huge_page(hello->page_table, 0x400000);
-        }
-
+    if (!hello || task_set_usermode(hello) != 0) {
+        serial_puts("[kernel] Unable to create hello user address space\n");
+        if (hello) task_delete(hello->pid);
+        hello = NULL;
+    } else {
         uint64_t hello_entry = 0;
         size_t hello_size = (size_t)(_hello_embed_end - _hello_embed_start);
         if (elf_load_from_memory(_hello_embed_start, hello_size, hello, &hello_entry) == 0) {
@@ -323,36 +324,36 @@ void scheduler_bootstrap(void) {
             hello->priority = 5;
 #endif
             serial_puts("[kernel] hello user program loaded (ring 3)\n");
-            /* Ensure all code pages are mapped with USER in task page table */
-            {
-                page_table_t* kpt2 = vmm_get_current_page_table();
-                for (uint64_t va = 0x400000ULL; va < 0x402000ULL; va += 4096) {
-                    uint64_t paddr = vmm_get_physical(kpt2, va);
-                    if (!paddr) paddr = vmm_get_physical(hello->page_table, va);
-                    if (paddr) {
-                        uint64_t pf = paddr & ~0xFFFULL;
-                        /* Try with different permission combinations - ensure executable */
-                        vmm_map_page(hello->page_table, va, pf, PTE_PRESENT | PTE_USER);
-                        vmm_map_page(kpt2, va, pf, PTE_PRESENT | PTE_USER | PTE_WRITE);
-                    }
-                }
-            }
             /* Set up user stack */
             hello->context.rsp = 0x7FFFFFF000ULL;
             hello->user_stack_top = 0x7FFFFFF000ULL;
             hello->user_stack_base = 0x7FFFFFE000ULL;
-            /* Map user stack pages */
-            page_table_t* kpt = vmm_get_current_page_table();
+            int stack_ready = 1;
             for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
                 uint64_t paddr = paging_alloc_frame();
-                if (paddr) {
-                    vmm_map_page(hello->page_table, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX);
-                    vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE);
-                    memset((void*)va, 0, 4096);
+                if (!paddr) {
+                    stack_ready = 0;
+                    break;
                 }
+                if (vmm_map_page((page_table_t*)hello->page_table, va, paddr,
+                                 PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX) != 0) {
+                    if (paging_free_frame(paddr) != 0) {
+                        serial_puts("[kernel] Failed to release unmapped hello stack frame\n");
+                    }
+                    stack_ready = 0;
+                    break;
+                }
+                memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+            }
+            if (!stack_ready) {
+                serial_puts("[kernel] Failed to allocate hello user stack\n");
+                task_delete(hello->pid);
+                hello = NULL;
             }
         } else {
             serial_puts("[kernel] hello: failed to load from memory\n");
+            task_delete(hello->pid);
+            hello = NULL;
         }
     }
 
@@ -365,7 +366,7 @@ void scheduler_bootstrap(void) {
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 #if USERMODE_TEST
     serial_puts("[test] starting embedded hello in ring 3\n");
-    scheduler_start(hello);
+    scheduler_start(hello ? hello : sh);
 #else
     scheduler_start(sh);
 #endif

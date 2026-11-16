@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** November 15, 2026
+**Last updated:** November 16, 2026
 
 ## End goal
 
@@ -99,9 +99,15 @@ in QEMU. The broader interrupt/context-switch paths are not yet established.
 
 ### 5. Harden memory management for firmware-reported machines
 
-**State: Partial.** `make test` verifies fork/CoW isolation and demand allocation in
-the embedded user stack region. VMA enforcement, all guard-page cases, OOM recovery,
-and stress teardown are not verified.
+**State: Partial.** The allocator uses the checked firmware map, reserves
+non-usable regions, boot artifacts, and APIC MMIO windows, and rejects invalid,
+reserved, or duplicate frame frees. User address spaces isolate owned pages,
+restrict demand allocation to declared stack bounds, and release owned/shared pages
+and page-table frames during teardown. Docker `make smoke-test` and `make test`
+pass; the user-mode test exercises stack growth, guard-page rejection, and 16
+repeated fork/wait teardown cycles, plus anonymous mmap zero-fill/release.
+Malformed-map injection, OOM recovery, and long-duration address-space stress
+remain unverified.
 
 - Build the frame allocator from the validated memory map rather than fixed low-memory assumptions.
 - Reserve all boot artifacts and MMIO regions, and check every allocator/map operation for failure.
@@ -144,7 +150,7 @@ programs are built separately and are not packaged into the OS image or verified
 shell-launched binaries.
 
 - Define and document the syscall ABI, error conventions, register preservation, and user-pointer rules.
-- Correct the `syscall_entry` assembly-to-C forwarding of syscall arguments 4–6; the current bridge only establishes the first three arguments, and calls such as `SYS_MMAP` are not reliable.
+- Keep validating the syscall ABI as new calls are added; `make test` now exercises all six arguments through anonymous `SYS_MMAP`, but file-backed mapping and most other multi-argument calls remain unverified.
 - Harden ELF validation and ensure invalid images fail the task instead of panicking the kernel.
 - Connect the separate `user_prog/` build to an explicit image-install/test workflow.
 - Retain the serial-visible integration assertions for ring-3 ELF entry, syscalls,
@@ -194,3 +200,4 @@ These features may be valuable later, but do not replace the required boot, firm
 | Date | Changes |
 | ---- | ------- |
 | 2026-11-15 | Reconciled the starting point and milestone progress with current BIOS/UEFI QEMU tests, timer/scheduler behavior, user-mode integration coverage, the syscall argument-forwarding gap, and the unmounted Btrfs state. |
+| 2026-11-16 | Recorded firmware-backed allocator reservations, stack-bounded demand paging, address-space teardown, and Docker BIOS/user-mode test results for Milestone 5. |

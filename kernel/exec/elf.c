@@ -6,6 +6,25 @@
 #include <mm/vmm.h>
 #include <mm/paging.h>
 
+static int copy_to_address_space(page_table_t* page_table, uint64_t dest,
+                                 const void* src, size_t size) {
+    const uint8_t* source = (const uint8_t*)src;
+    while (size > 0) {
+        uint64_t physical = vmm_get_physical(page_table, dest);
+        if (!physical) return -1;
+
+        size_t page_offset = (size_t)(dest & 0xFFFULL);
+        size_t chunk_size = 4096 - page_offset;
+        if (chunk_size > size) chunk_size = size;
+        uint64_t physical_page = physical & ~0xFFFULL;
+        memcpy((void*)(physical_page + KERNEL_BASE + page_offset), source, chunk_size);
+        dest += chunk_size;
+        source += chunk_size;
+        size -= chunk_size;
+    }
+    return 0;
+}
+
 /* Minimal ELF loader: parse header, load PT_LOAD segments, set entry point */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     if (!task || !entry_out) {
@@ -139,9 +158,12 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
             uint64_t paddr = paging_alloc_frame();
             if (!paddr) { serial_puts("[elf] OOM mapping segment\n"); return -1; }
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[elf] Failed to release unmapped segment frame\n");
+                }
                 serial_puts("[elf] vmm_map_page failed\n"); return -1;
             }
-            memset((void*)va, 0, 4096);
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
 
         /* Load file data */
@@ -153,7 +175,12 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
             if (!seg) { serial_puts("[elf] OOM for segment buffer\n"); return -1; }
             int n = btrfs_read(fd, seg, (uint32_t)phdr.p_filesz);
             if (n < (int)phdr.p_filesz) { free(seg); serial_puts("[elf] Segment read short\n"); return -1; }
-            memcpy((void*)seg_vaddr, seg, (size_t)phdr.p_filesz);
+            if (copy_to_address_space((page_table_t*)task->page_table,
+                                      seg_vaddr, seg, (size_t)phdr.p_filesz) != 0) {
+                free(seg);
+                serial_puts("[elf] Failed to copy segment into address space\n");
+                return -1;
+            }
             free(seg);
         }
         /* BSS is already zero due to memset above */
@@ -287,33 +314,27 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
 
         uint64_t seg_vaddr = phdr->p_vaddr + load_bias;
 
-        /* Map pages for segment in both user and kernel page tables at the
-         * same virtual address. This allows writing segment data from kernel
-         * context while the pages are also mapped for user-mode execution. */
+        /* Map segment pages only in the task address space. Kernel writes use
+         * the physical direct map so user pages are not exposed in the kernel
+         * page table. */
         uint64_t flags = PTE_PRESENT | PTE_USER | ((phdr->p_flags & 2) ? PTE_WRITE : 0);
         if ((phdr->p_flags & 1) == 0) { /* PF_X not set */
             flags |= PAGE_NX;
         }
         uint64_t vstart = seg_vaddr & ~0xFFFULL;
         uint64_t vend = (seg_vaddr + phdr->p_memsz + 0xFFFULL) & ~0xFFFULL;
-        page_table_t* kpt = vmm_get_current_page_table();
         for (uint64_t va = vstart; va < vend; va += 4096ULL) {
             uint64_t paddr = paging_alloc_frame();
             if (!paddr || paddr < 0x100000ULL || paddr >= 0x100000000ULL) {
                 return -1;
             }
-            /* Map in user page table (for execution in user mode) */
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[elf] Failed to release unmapped segment frame\n");
+                }
                 return -1;
             }
-            /* Map same frame in kernel page table at same VA (for writing).
-             * Include PTE_USER so user mode can access the page (we run user
-             * mode with the kernel's page table for Phase 1 simplicity). */
-            if (vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE) != 0) {
-                return -1;
-            }
-            /* Zero the page via kernel mapping */
-            memset((void*)va, 0, 4096);
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
 
         /* Load file data from memory buffer via kernel mapping */
@@ -322,7 +343,12 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
             if (file_off + phdr->p_filesz > size) {
                 return -1;
             }
-            memcpy((void*)seg_vaddr, buf + file_off, (size_t)phdr->p_filesz);
+            if (copy_to_address_space((page_table_t*)task->page_table,
+                                      seg_vaddr, buf + file_off,
+                                      (size_t)phdr->p_filesz) != 0) {
+                serial_puts("[elf] Failed to copy segment into address space\n");
+                return -1;
+            }
         }
 
         uint64_t seg_end = seg_vaddr + phdr->p_memsz;
@@ -587,10 +613,13 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
                 return -1;
             }
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[elf] Failed to release unmapped argv stack frame\n");
+                }
                 serial_puts("[elf] vmm_map_page failed for argv stack\n");
                 return -1;
             }
-            memset((void*)va, 0, 4096);
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
     }
 
@@ -622,19 +651,24 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
             uint64_t paddr = paging_alloc_frame();
             if (!paddr) { serial_puts("[elf] OOM mapping auxv stack\n"); return -1; }
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[elf] Failed to release unmapped auxv stack frame\n");
+                }
                 serial_puts("[elf] vmm_map_page failed for auxv stack\n"); return -1;
             }
-            memset((void*)va, 0, 4096);
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
         stack_page_start = new_start;
     }
 
     /* Copy argv strings and pointers to stack */
     uint64_t string_ptr = argv_ptr + stack_frame;  /* strings start after frame */
-    uint64_t* stack_base_ptr = (uint64_t*)argv_ptr;
-    uint64_t* argv_array = (uint64_t*)(argv_ptr + 8);
-
-    stack_base_ptr[0] = (uint64_t)argc;
+    uint64_t argc_value = (uint64_t)argc;
+    if (copy_to_address_space((page_table_t*)task->page_table, argv_ptr,
+                              &argc_value, sizeof(argc_value)) != 0) {
+        serial_puts("[elf] Failed to write argc to user stack\n");
+        return -1;
+    }
     for (int i = 0; i < argc; i++) {
         if (argv[i]) {
             size_t len = strlen(argv[i]) + 1;
@@ -644,39 +678,66 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
                 serial_puts("[elf] argv string too large\n");
                 return -1;
             }
-            if (safe_memcpy((void*)string_ptr, dest_size, argv[i], len) != 0) {
-                serial_puts("[elf] safe_memcpy failed for argv\n");
+            if (copy_to_address_space((page_table_t*)task->page_table,
+                                      string_ptr, argv[i], len) != 0) {
+                serial_puts("[elf] Failed to copy argv string\n");
                 return -1;
             }
-            argv_array[i] = string_ptr;
+            uint64_t arg_value = string_ptr;
+            if (copy_to_address_space((page_table_t*)task->page_table,
+                                      argv_ptr + 8 + (uint64_t)i * 8,
+                                      &arg_value, sizeof(arg_value)) != 0) {
+                serial_puts("[elf] Failed to write argv pointer\n");
+                return -1;
+            }
             string_ptr += len;
         } else {
-            argv_array[i] = 0;
+            uint64_t null_value = 0;
+            if (copy_to_address_space((page_table_t*)task->page_table,
+                                      argv_ptr + 8 + (uint64_t)i * 8,
+                                      &null_value, sizeof(null_value)) != 0) {
+                serial_puts("[elf] Failed to write argv null pointer\n");
+                return -1;
+            }
         }
     }
-    argv_array[argc] = 0;  /* NULL-terminate argv array */
+    uint64_t null_value = 0;
+    if (copy_to_address_space((page_table_t*)task->page_table,
+                              argv_ptr + 8 + (uint64_t)argc * 8,
+                              &null_value, sizeof(null_value)) != 0) {
+        serial_puts("[elf] Failed to terminate argv array\n");
+        return -1;
+    }
 
     /* envp: empty (single NULL) */
-    uint64_t* envp = (uint64_t*)(argv_ptr + 8 + argv_size);
-    envp[0] = 0;
+    uint64_t envp_addr = argv_ptr + 8 + argv_size;
+    if (copy_to_address_space((page_table_t*)task->page_table, envp_addr,
+                              &null_value, sizeof(null_value)) != 0) {
+        serial_puts("[elf] Failed to write envp terminator\n");
+        return -1;
+    }
 
     /* auxv: minimal Linux-compatible set for musl */
-    elf_auxv_t* av = (elf_auxv_t*)((uint64_t)envp + envp_size);
     uint64_t phdr = task->context.r10;
     uint64_t phnum = task->context.r11;
     uint64_t phent = task->context.r12;
     int ai = 0;
-    av[ai].a_type = AT_PHDR;  av[ai].a_val = phdr;   ai++;
-    av[ai].a_type = AT_PHENT; av[ai].a_val = phent;  ai++;
-    av[ai].a_type = AT_PHNUM; av[ai].a_val = phnum;  ai++;
-    av[ai].a_type = AT_ENTRY; av[ai].a_val = *entry_out; ai++;
-    av[ai].a_type = AT_UID;   av[ai].a_val = task->uid; ai++;
-    av[ai].a_type = AT_EUID;  av[ai].a_val = task->uid; ai++;
-    av[ai].a_type = AT_GID;   av[ai].a_val = task->gid; ai++;
-    av[ai].a_type = AT_EGID;  av[ai].a_val = task->gid; ai++;
-    av[ai].a_type = AT_SECURE; av[ai].a_val = 0; ai++;
-    av[ai].a_type = AT_NULL;  av[ai].a_val = 0; ai++;
-    (void)ai;
+    elf_auxv_t auxv[10];
+    auxv[ai].a_type = AT_PHDR;  auxv[ai++].a_val = phdr;
+    auxv[ai].a_type = AT_PHENT; auxv[ai++].a_val = phent;
+    auxv[ai].a_type = AT_PHNUM; auxv[ai++].a_val = phnum;
+    auxv[ai].a_type = AT_ENTRY; auxv[ai++].a_val = *entry_out;
+    auxv[ai].a_type = AT_UID;   auxv[ai++].a_val = task->uid;
+    auxv[ai].a_type = AT_EUID;  auxv[ai++].a_val = task->uid;
+    auxv[ai].a_type = AT_GID;   auxv[ai++].a_val = task->gid;
+    auxv[ai].a_type = AT_EGID;  auxv[ai++].a_val = task->gid;
+    auxv[ai].a_type = AT_SECURE; auxv[ai++].a_val = 0;
+    auxv[ai].a_type = AT_NULL;  auxv[ai++].a_val = 0;
+    if (copy_to_address_space((page_table_t*)task->page_table,
+                              envp_addr + envp_size, auxv, sizeof(auxv)) != 0) {
+        serial_puts("[elf] Failed to write auxv\n");
+        return -1;
+    }
 
     /* Clear temp carriers */
     task->context.r10 = 0;
@@ -689,7 +750,8 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     task_set_args(task, argc, argv_ptr + 8);
     task->context.rsp = argv_ptr;
     task->context.rbp = argv_ptr;
-    if (task->user_stack_top < stack_base) task->user_stack_top = stack_base;
+    task->user_stack_top = stack_base;
+    task->user_stack_base = stack_page_start;
 
     serial_printf("[elf] argc/argv/auxv marshaled: argc=%d, rsp=0x%lx, entry=0x%lx\n",
                   argc, argv_ptr, *entry_out);

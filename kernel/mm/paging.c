@@ -13,6 +13,7 @@
 
 /* Bitmap for tracking allocated pages */
 static uint8_t frame_bitmap[(MAX_FRAMES + 7) / 8];
+static uint8_t reserved_bitmap[(MAX_FRAMES + 7) / 8];
 
 extern uint8_t __kernel_start[];
 extern uint8_t __kernel_file_end[];
@@ -32,6 +33,36 @@ static void set_frame_range(uint64_t start, uint64_t end, int allocated) {
         if (allocated) frame_bitmap[frame / 8] |= mask;
         else frame_bitmap[frame / 8] &= (uint8_t)~mask;
     }
+}
+
+static void set_reserved_range(uint64_t start, uint64_t end, int reserved) {
+    if (start < PHYS_MEMORY_START) start = PHYS_MEMORY_START;
+    if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+    if (start >= end) return;
+
+    start = (start + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    end &= ~((uint64_t)PAGE_SIZE - 1);
+    for (uint64_t address = start; address < end; address += PAGE_SIZE) {
+        uint32_t frame = (uint32_t)((address - PHYS_MEMORY_START) / PAGE_SIZE);
+        uint8_t mask = (uint8_t)(1U << (frame & 7));
+        if (reserved) reserved_bitmap[frame / 8] |= mask;
+        else reserved_bitmap[frame / 8] &= (uint8_t)~mask;
+    }
+}
+
+static void reserve_frame_range(uint64_t start, uint64_t end) {
+    if (start < PHYS_MEMORY_START) start = PHYS_MEMORY_START;
+    if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+    if (start >= end) return;
+
+    start &= ~((uint64_t)PAGE_SIZE - 1);
+    if (end > UINT64_MAX - (PAGE_SIZE - 1)) {
+        end = PHYS_MEMORY_END;
+    } else {
+        end = (end + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    }
+    set_frame_range(start, end, 1);
+    set_reserved_range(start, end, 1);
 }
 
 static int validate_boot_params(const boot_params_t* boot_params,
@@ -146,17 +177,24 @@ uint64_t paging_alloc_frame(void) {
 }
 
 /* Free a physical page frame */
-void paging_free_frame(uint64_t addr) {
+int paging_free_frame(uint64_t addr) {
     if (addr < PHYS_MEMORY_START || addr >= PHYS_MEMORY_END ||
         (addr & (PAGE_SIZE - 1)) != 0) {
-        return;
+        return -1;
     }
 
     uint64_t i = (addr - PHYS_MEMORY_START) / PAGE_SIZE;
     uint64_t byte_idx = i / 8;
     uint64_t bit_idx = i % 8;
+    uint8_t mask = (uint8_t)(1U << bit_idx);
 
-    frame_bitmap[byte_idx] &= ~(1 << bit_idx);
+    if ((reserved_bitmap[byte_idx] & mask) ||
+        !(frame_bitmap[byte_idx] & mask)) {
+        return -1;
+    }
+
+    frame_bitmap[byte_idx] &= (uint8_t)~mask;
+    return 0;
 }
 
 /* Map a virtual address to physical address in a page table */
@@ -191,28 +229,40 @@ int paging_init_allocator(const boot_params_t* boot_params) {
     }
 
     memset(frame_bitmap, 0xFF, sizeof(frame_bitmap));
+    memset(reserved_bitmap, 0xFF, sizeof(reserved_bitmap));
     for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
         const boot_memory_region_t* region = &regions[i];
         if ((region->attributes & 1U) &&
             region->type == BOOT_MEMORY_USABLE) {
             set_frame_range(region->base, region->base + region->length, 0);
+            set_reserved_range(region->base, region->base + region->length, 0);
         }
     }
     for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
         const boot_memory_region_t* region = &regions[i];
         if ((region->attributes & 1U) &&
             region->type != BOOT_MEMORY_USABLE) {
-            set_frame_range(region->base, region->base + region->length, 1);
+            reserve_frame_range(region->base, region->base + region->length);
         }
     }
 
-    set_frame_range((uint64_t)(uintptr_t)__kernel_start,
-                    (uint64_t)(uintptr_t)__kernel_end, 1);
-    set_frame_range(0x00070000, 0x00076000, 1);
+    reserve_frame_range((uint64_t)(uintptr_t)__kernel_start,
+                        (uint64_t)(uintptr_t)__kernel_end);
+    reserve_frame_range((uint64_t)(uintptr_t)boot_params,
+                        (uint64_t)(uintptr_t)boot_params + sizeof(*boot_params));
+    reserve_frame_range(boot_params->memory_map,
+                        boot_params->memory_map +
+                            (uint64_t)boot_params->memory_map_count *
+                                sizeof(boot_memory_region_t));
+    reserve_frame_range(0x00070000, 0x00076000);
     /* Mark bootloader identity-mapped low range as allocated to prevent
      * paging_alloc_frame() from returning frames that overlap with
      * bootloader huge-page mappings. */
-    set_frame_range(0x100000, 0x00800000, 1);
+    reserve_frame_range(0x100000, 0x00800000);
+    /* Keep firmware MMIO windows out of the RAM allocator even if a
+     * firmware map incorrectly describes them as usable. */
+    reserve_frame_range(0xFEC00000, 0xFEC01000);
+    reserve_frame_range(0xFEE00000, 0xFEE01000);
 
     if (paging_free_frames() == 0) {
         serial_puts("[boot] No allocatable frames in the supported physical range\n");
@@ -247,7 +297,7 @@ uint64_t paging_allocate_frame(void) {
 }
 
 /* Free a specific physical frame for CoW */
-void paging_free_frame_at(uint64_t paddr) {
-    if (paddr == 0) return;
-    paging_free_frame(paddr);
+int paging_free_frame_at(uint64_t paddr) {
+    if (paddr == 0) return -1;
+    return paging_free_frame(paddr);
 }

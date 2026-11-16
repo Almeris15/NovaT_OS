@@ -202,6 +202,11 @@ int ata_dma_init(void) {
     uint8_t status = inb(bmide_base + BMIDE_STATUS_REG);
     if (!(status & BMIDE_STATUS_DRV0_CAP)) {
         serial_puts("[ata] Drive 0 does not support DMA\n");
+        if (paging_free_frame(prd_table_phys) != 0) {
+            serial_puts("[ata] Failed to release unused PRD table frame\n");
+        }
+        prd_table_phys = 0;
+        prd_table = NULL;
         return -1;
     }
     

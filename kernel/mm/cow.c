@@ -46,7 +46,8 @@ int cow_handle_fault(uint64_t vaddr) {
     page_table_t* pt = vmm_get_current_page_table();
     if (!pt) return -1;
     
-    uint64_t paddr = vmm_get_physical(pt, vaddr) & ~0xFFFULL;
+    uint64_t page_vaddr = vaddr & ~0xFFFULL;
+    uint64_t paddr = vmm_get_physical(pt, page_vaddr) & ~0xFFFULL;
     if (paddr == 0) return -1;
     
     int idx = cow_find_page(paddr);
@@ -68,13 +69,18 @@ int cow_handle_fault(uint64_t vaddr) {
     }
     
     uint64_t flags = PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_ACCESSED | PTE_DIRTY | PAGE_NX;
-    if (vmm_map_page(pt, vaddr, new_paddr, flags) != 0) {
-        paging_free_frame(new_paddr);
+    if (vmm_map_page(pt, page_vaddr, new_paddr, flags) != 0) {
+        if (paging_free_frame(new_paddr) != 0) {
+            serial_puts("[cow] Failed to release frame after CoW map failure\n");
+        }
         return -1;
     }
     
     /* Decrement refcount on old page */
-    cow_decref(paddr);
+    if (cow_decref(paddr) != 0) {
+        serial_puts("[cow] Failed to decrement old frame reference after CoW fault\n");
+        return -1;
+    }
     
     serial_printf("[cow] CoW fault at 0x%lx: copied to 0x%lx\n", vaddr, new_paddr);
     
@@ -89,14 +95,18 @@ void cow_incref(uint64_t paddr) {
     }
 }
 
-void cow_decref(uint64_t paddr) {
+int cow_decref(uint64_t paddr) {
     int idx = cow_find_page(paddr);
-    if (idx < 0) return;
+    if (idx < 0) return -1;
     
     cow_pages[idx].refcount--;
     if (cow_pages[idx].refcount <= 0) {
         /* Free the physical page */
-        paging_free_frame_at(paddr);
+        if (paging_free_frame_at(paddr) != 0) {
+            cow_pages[idx].refcount = 1;
+            serial_puts("[cow] Failed to release shared frame\n");
+            return -1;
+        }
         
         /* Remove from CoW table */
         if (idx < cow_count - 1) {
@@ -106,6 +116,7 @@ void cow_decref(uint64_t paddr) {
         
         serial_printf("[cow] Freed CoW page at 0x%lx\n", paddr);
     }
+    return 0;
 }
 
 void cow_mark_shared_pages(page_table_t* pt) {
@@ -130,9 +141,12 @@ void cow_mark_shared_pages(page_table_t* pt) {
                 uint64_t* pt_table = (uint64_t*)((pde & ~0xFFF) + KERNEL_BASE);
                 for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
                     uint64_t pte = pt_table[pt_idx];
-                    if ((pte & (PTE_PRESENT | PTE_COW)) == (PTE_PRESENT | PTE_COW)) {
+                    if ((pte & PTE_PRESENT) &&
+                        (pte & (PTE_COW | PTE_SHARED))) {
                         uint64_t paddr = pte & 0x000FFFFFFFFFF000ULL;
-                        cow_mark_page(paddr);
+                        if (cow_mark_page(paddr) != 0) {
+                            serial_puts("[cow] Failed to track shared frame\n");
+                        }
                     }
                 }
             }

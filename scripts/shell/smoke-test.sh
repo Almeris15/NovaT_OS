@@ -85,6 +85,9 @@ if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('[CHILD] CoW write completed')
   required_markers+=('[FORK] Child exit status verified')
   required_markers+=('[FORK] CoW test PASSED: parent data unchanged')
+  required_markers+=('[FORK] Address-space teardown stress PASSED')
+  required_markers+=('[PAGING] Guard page rejection PASSED')
+  required_markers+=('[MMAP] Six-argument mapping and release PASSED')
   required_markers+=('[vmm] CoW fault handled')
   required_markers+=('[PAGING] Demand paging test PASSED')
   required_markers+=('[PAGING] Persistence test PASSED')
@@ -93,7 +96,7 @@ if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('[SIGNAL] Handler ran at CPL3')
   required_markers+=('[SIGNAL] Self-delivery PASSED')
   required_markers+=('[TEST] All user-mode tests PASSED')
-  required_markers+=('[vmm] Demand-paged:')
+  required_markers+=('[vmm] Demand-paged user stack page')
   required_markers+=('[syscall] Task')
   failure_markers+=('[FORK] fork() failed')
   failure_markers+=('[FORK] Child exit status FAILED')
@@ -109,6 +112,11 @@ if [[ "$require_usermode" == 1 ]]; then
   failure_markers+=('[SIGNAL] Handler ran at wrong privilege level')
   failure_markers+=('[SIGNAL] Registration or send FAILED')
   failure_markers+=('[SIGNAL] Self-delivery FAILED')
+  failure_markers+=('[FORK] Address-space teardown stress FAILED')
+  failure_markers+=('[PAGING] Guard page test FAILED')
+  failure_markers+=('[MMAP] Allocation or zero-fill FAILED')
+  failure_markers+=('[MMAP] Mapping or release FAILED')
+  failure_markers+=('[MMAP] File arguments were not rejected')
 fi
 
 declare -a seen_markers=()
@@ -139,7 +147,7 @@ all_seen() {
 
 pass_if_stable() {
   sleep 0.2
-  if grep -Eiq 'panic|triple fault|fatal exception|\[EXCEPTION\]' "$serial_log" "$qemu_log"; then
+  if grep -Eiq 'panic|triple fault|fatal exception|===EXC_START===' "$serial_log" "$qemu_log"; then
     echo "[smoke-test] FAIL: panic or fatal exception detected." >&2
     exit 1
   fi
@@ -165,7 +173,7 @@ while (( SECONDS < deadline )); do
   done
 
   # Fatal failure checks
-  if grep -Eiq 'panic|triple fault|fatal exception|\[EXCEPTION\]' "$serial_log" "$qemu_log"; then
+  if grep -Eiq 'panic|triple fault|fatal exception|===EXC_START===' "$serial_log" "$qemu_log"; then
     echo "[smoke-test] FAIL: panic or fatal exception detected." >&2
     break
   fi
