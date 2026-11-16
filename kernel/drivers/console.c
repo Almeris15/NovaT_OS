@@ -5,15 +5,7 @@
 #include <drivers/serial.h>
 
 /* Use framebuffer mode instead of legacy VGA text mode */
-#define USE_FRAMEBUFFER 0
-
-#if !USE_FRAMEBUFFER
-/* Legacy VGA Text Mode Constants (deprecated) */
-#define VGA_BASE        0xB8000
-#define VGA_COLS        80
-#define VGA_ROWS        25
-#define VGA_SIZE        (VGA_COLS * VGA_ROWS)
-#endif
+#define USE_FRAMEBUFFER 1
 
 #if USE_FRAMEBUFFER
 /* Color mapping for framebuffer */
@@ -37,6 +29,18 @@ static const color_t vga_to_fb_color[] = {
 };
 #endif
 
+#if !USE_FRAMEBUFFER
+/* Legacy VGA Text Mode Constants (deprecated) */
+#define VGA_BASE        0xB8000
+#define VGA_COLS        80
+#define VGA_ROWS        25
+#define VGA_SIZE        (VGA_COLS * VGA_ROWS)
+#endif
+
+/* Framebuffer availability - set to 1 by framebuffer_init() */
+static int fb_console_available = 0;
+
+/* VGA console state (fallback when framebuffer not available) */
 #if !USE_FRAMEBUFFER
 /* Legacy VGA Color Codes (deprecated) */
 #define VGA_BLACK       0x0
@@ -101,14 +105,14 @@ static inline size_t pos(uint8_t x, uint8_t y) {
 /* Update hardware cursor position via CRTC ports */
 static void update_cursor(void) {
     size_t linear_pos = pos(console.cursor.x, console.cursor.y);
-    
+
     /* Set high byte of cursor position */
     __asm__ __volatile__(
         "mov $0x0E, %%al; mov $0x3D4, %%dx; out %%al, %%dx;"
         "mov %0, %%al; mov $0x3D5, %%dx; out %%al, %%dx;"
         : : "r" ((uint8_t)(linear_pos >> 8)) : "al", "dx"
     );
-    
+
     /* Set low byte of cursor position */
     __asm__ __volatile__(
         "mov $0x0F, %%al; mov $0x3D4, %%dx; out %%al, %%dx;"
@@ -123,93 +127,67 @@ static void scroll_up(void) {
     for (size_t i = 0; i < (VGA_ROWS - 1) * VGA_COLS; i++) {
         console.buffer[i] = console.buffer[i + VGA_COLS];
     }
-    
+
     /* Clear bottom line */
     uint8_t color = vga_color(console.fg_color, console.bg_color);
     for (size_t i = (VGA_ROWS - 1) * VGA_COLS; i < VGA_SIZE; i++) {
         console.buffer[i] = vga_entry(' ', color);
     }
-    
+
     /* Don't increment cursor.y, as we scrolled */
 }
+#endif
 
-/* Put a character at current cursor position - Legacy VGA */
-void console_putchar_vga(char c) {
-    uint8_t color = vga_color(console.fg_color, console.bg_color);
-    
-    if (c == '\n') {
-        console.cursor.x = 0;
-        console.cursor.y++;
-    } else if (c == '\r') {
-        console.cursor.x = 0;
-    } else if (c == '\b') {
-        if (console.cursor.x > 0) {
-            console.cursor.x--;
-        } else if (console.cursor.y > 0) {
-            console.cursor.y--;
-            console.cursor.x = VGA_COLS - 1;
-        } else {
-            return;
-        }
-        console.buffer[pos(console.cursor.x, console.cursor.y)] = vga_entry(' ', color);
-    } else if (c == '\t') {
-        /* Tab = 4 spaces */
-        console.cursor.x += 4;
-        if (console.cursor.x >= VGA_COLS) {
-            console.cursor.x = 0;
-            console.cursor.y++;
-        }
-    } else {
-        /* Printable character */
-        size_t idx = pos(console.cursor.x, console.cursor.y);
-        console.buffer[idx] = vga_entry(c, color);
-        console.cursor.x++;
-    }
-    
-    /* Handle end of line */
-    if (console.cursor.x >= VGA_COLS) {
-        console.cursor.x = 0;
-        console.cursor.y++;
-    }
-    
-    /* Handle end of screen */
-    if (console.cursor.y >= VGA_ROWS) {
-        scroll_up();
-        console.cursor.y = VGA_ROWS - 1;
-    }
-    
-    update_cursor();
+/* Mark framebuffer console as available (called by framebuffer_init) */
+void console_set_fb_available(int available) {
+    fb_console_available = available;
 }
+
+/* Forward declarations for VGA fallback functions (used when USE_FRAMEBUFFER=1
+ * but framebuffer is not available from bootloader) */
+#if USE_FRAMEBUFFER
+static void console_clear_vga(void);
+static void console_putchar_vga(char c);
+static void console_set_cursor_vga(uint8_t x, uint8_t y);
+static void console_get_cursor_vga(uint8_t* x, uint8_t* y);
+static void console_write_char_at_vga(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg);
 #endif
 
 /* Clear screen */
 void console_clear(void) {
 #if USE_FRAMEBUFFER
-    fb_console_clear();
-#else
-    uint8_t color = vga_color(console.fg_color, console.bg_color);
-    for (size_t i = 0; i < VGA_SIZE; i++) {
-        console.buffer[i] = vga_entry(' ', color);
+    if (fb_console_available) {
+        fb_console_clear();
+    } else {
+        /* Fall back to VGA if compiled but not initialized */
+        console_clear_vga();
     }
-    console.cursor.x = 0;
-    console.cursor.y = 0;
-    update_cursor();
+#else
+    console_clear_vga();
 #endif
 }
 
 /* Initialize console */
 void console_init(void) {
 #if USE_FRAMEBUFFER
-    fb_console_init();
+    if (fb_console_available) {
+        fb_console_init();
+    } else {
+        console_clear_vga();
+    }
 #else
-    console_clear();
+    console_clear_vga();
 #endif
 }
 
 /* Put a character at current cursor position */
 void console_putchar(char c) {
 #if USE_FRAMEBUFFER
-    fb_console_putchar(c);
+    if (fb_console_available) {
+        fb_console_putchar((uint8_t)c);
+    } else {
+        console_putchar_vga(c);
+    }
 #else
     console_putchar_vga(c);
 #endif
@@ -217,17 +195,15 @@ void console_putchar(char c) {
 
 /* Write a string */
 void console_write(const char* str) {
-#if USE_FRAMEBUFFER
-    fb_console_write(str);
-#else
+    if (!str) return;
+
     for (size_t i = 0; str[i] != '\0'; i++) {
         char c = str[i];
         console_putchar(c);
-        /* Mirror VGA console output to serial for easier headless debugging */
+        /* Always mirror console output to serial for headless debugging */
         if (c == '\n') serial_putc('\r');
         serial_putc(c);
     }
-#endif
 }
 
 /* Write string with length */
@@ -242,7 +218,9 @@ void console_set_color(uint8_t fg, uint8_t bg) {
 #if USE_FRAMEBUFFER
     console_fg_vga = fg;
     console_bg_vga = bg;
-    fb_console_set_color(vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+    if (fb_console_available) {
+        fb_console_set_color(vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+    }
 #else
     console.fg_color = fg;
     console.bg_color = bg;
@@ -252,9 +230,13 @@ void console_set_color(uint8_t fg, uint8_t bg) {
 /* Set cursor position */
 void console_set_cursor(uint8_t x, uint8_t y) {
 #if USE_FRAMEBUFFER
-    /* Framebuffer manages cursor internally */
-    (void)x;
-    (void)y;
+    if (fb_console_available) {
+        /* Framebuffer manages cursor internally */
+        (void)x;
+        (void)y;
+    } else {
+        console_set_cursor_vga(x, y);
+    }
 #else
     if (x < VGA_COLS && y < VGA_ROWS) {
         console.cursor.x = x;
@@ -267,10 +249,14 @@ void console_set_cursor(uint8_t x, uint8_t y) {
 /* Get cursor position */
 void console_get_cursor(uint8_t* x, uint8_t* y) {
 #if USE_FRAMEBUFFER
-    uint32_t cx, cy;
-    fb_console_get_cursor(&cx, &cy);
-    if (x) *x = (uint8_t)cx;
-    if (y) *y = (uint8_t)cy;
+    if (fb_console_available) {
+        uint32_t cx, cy;
+        fb_console_get_cursor(&cx, &cy);
+        if (x) *x = (uint8_t)cx;
+        if (y) *y = (uint8_t)cy;
+    } else {
+        console_get_cursor_vga(x, y);
+    }
 #else
     *x = console.cursor.x;
     *y = console.cursor.y;
@@ -280,7 +266,11 @@ void console_get_cursor(uint8_t* x, uint8_t* y) {
 /* Write character at position with color */
 void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg) {
 #if USE_FRAMEBUFFER
-    framebuffer_putchar(c, x * 8, y * 16, vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+    if (fb_console_available) {
+        framebuffer_putchar(c, x * 8, y * 16, vga_to_fb_color[fg & 0xF], vga_to_fb_color[bg & 0xF]);
+    } else {
+        console_write_char_at_vga(x, y, c, fg, bg);
+    }
 #else
     if (x < VGA_COLS && y < VGA_ROWS) {
         size_t idx = pos(x, y);
@@ -295,7 +285,7 @@ void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg)
 void console_printf(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    
+
     for (const char* p = fmt; *p; p++) {
         if (*p == '%' && *(p + 1)) {
             p++;
@@ -399,6 +389,112 @@ void console_printf(const char* fmt, ...) {
             console_putchar(*p);
         }
     }
-    
+
     va_end(args);
 }
+
+/* ============================================================
+ * VGA fallback functions (compiled in always, used when
+ * framebuffer is not available even if USE_FRAMEBUFFER=1)
+ * ============================================================*/
+
+#if USE_FRAMEBUFFER
+/* VGA fallback implementations when USE_FRAMEBUFFER=1 but fb not available */
+#define VGA_BASE        0xB8000
+#define VGA_COLS        80
+#define VGA_ROWS        25
+#define VGA_SIZE        (VGA_COLS * VGA_ROWS)
+#define VGA_BLACK       0x0
+#define VGA_LIGHTGRAY   0x7
+
+static inline uint8_t vga_color_fb(uint8_t fg, uint8_t bg) {
+    return fg | (bg << 4);
+}
+static inline uint16_t vga_entry_fb(char c, uint8_t color) {
+    return (uint16_t)c | ((uint16_t)color << 8);
+}
+static inline size_t pos_fb(uint8_t x, uint8_t y) {
+    return y * VGA_COLS + x;
+}
+
+static volatile uint16_t* vga_buffer = (volatile uint16_t*)VGA_BASE;
+static uint8_t vga_cursor_x = 0;
+static uint8_t vga_cursor_y = 0;
+static uint8_t vga_fg = VGA_LIGHTGRAY;
+static uint8_t vga_bg = VGA_BLACK;
+
+static void console_clear_vga(void) {
+    uint8_t color = vga_color_fb(vga_fg, vga_bg);
+    for (size_t i = 0; i < VGA_SIZE; i++) {
+        vga_buffer[i] = vga_entry_fb(' ', color);
+    }
+    vga_cursor_x = 0;
+    vga_cursor_y = 0;
+}
+
+static void console_putchar_vga(char c) {
+    uint8_t color = vga_color_fb(vga_fg, vga_bg);
+
+    if (c == '\n') {
+        vga_cursor_x = 0;
+        vga_cursor_y++;
+    } else if (c == '\r') {
+        vga_cursor_x = 0;
+    } else if (c == '\b') {
+        if (vga_cursor_x > 0) {
+            vga_cursor_x--;
+        } else if (vga_cursor_y > 0) {
+            vga_cursor_y--;
+            vga_cursor_x = VGA_COLS - 1;
+        } else {
+            return;
+        }
+        vga_buffer[pos_fb(vga_cursor_x, vga_cursor_y)] = vga_entry_fb(' ', color);
+    } else if (c == '\t') {
+        vga_cursor_x += 4;
+        if (vga_cursor_x >= VGA_COLS) {
+            vga_cursor_x = 0;
+            vga_cursor_y++;
+        }
+    } else {
+        size_t idx = pos_fb(vga_cursor_x, vga_cursor_y);
+        vga_buffer[idx] = vga_entry_fb(c, color);
+        vga_cursor_x++;
+    }
+
+    if (vga_cursor_x >= VGA_COLS) {
+        vga_cursor_x = 0;
+        vga_cursor_y++;
+    }
+
+    if (vga_cursor_y >= VGA_ROWS) {
+        /* Scroll up */
+        for (size_t i = 0; i < (VGA_ROWS - 1) * VGA_COLS; i++) {
+            vga_buffer[i] = vga_buffer[i + VGA_COLS];
+        }
+        for (size_t i = (VGA_ROWS - 1) * VGA_COLS; i < VGA_SIZE; i++) {
+            vga_buffer[i] = vga_entry_fb(' ', color);
+        }
+        vga_cursor_y = VGA_ROWS - 1;
+    }
+}
+
+static void console_set_cursor_vga(uint8_t x, uint8_t y) {
+    if (x < VGA_COLS && y < VGA_ROWS) {
+        vga_cursor_x = x;
+        vga_cursor_y = y;
+    }
+}
+
+static void console_get_cursor_vga(uint8_t* x, uint8_t* y) {
+    if (x) *x = vga_cursor_x;
+    if (y) *y = vga_cursor_y;
+}
+
+static void console_write_char_at_vga(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg) {
+    if (x < VGA_COLS && y < VGA_ROWS) {
+        size_t idx = pos_fb(x, y);
+        vga_buffer[idx] = vga_entry_fb(c, vga_color_fb(fg, bg));
+    }
+}
+#endif /* USE_FRAMEBUFFER */

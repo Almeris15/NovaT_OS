@@ -95,7 +95,7 @@ EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
 INIT_SRCS := $(INIT_DIR)/kernel.c
-ARCH_SRCS := $(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/tss.c \
+ARCH_SRCS := $(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
 	$(ARCH_DIR)/syscall.c
 SHELL_SRCS := $(SHELL_DIR)/shell.c
 IPC_SRCS := $(IPC_DIR)/capability.c
@@ -104,7 +104,7 @@ DEBUG_SRCS := $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c
 ifeq ($(MINIMAL),1)
 # Minimal kernel sources: essential entry, basic drivers and core subsystems
 C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
-	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/tss.c \
+	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
 	$(MM_DIR)/vmm.c $(DRIVERS_DIR)/keyboard.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else

@@ -32,20 +32,29 @@ syscall_entry:
     ; Arguments per x86-64 syscall ABI:
     ; rax = syscall number, rdi = arg1, rsi = arg2, rdx = arg3, r10 = arg4, r8 = arg5, r9 = arg6
     ; C calling convention: rdi = param1, rsi = param2, rdx = param3, rcx = param4, r8 = param5, r9 = param6
+    ; Save syscall args (push in reverse order so pops yield arg1..arg6)
+    push r9               ; save syscall arg6
+    push r8               ; save syscall arg5
+    push r10              ; save syscall arg4
     push rdx              ; save syscall arg3
     push rsi              ; save syscall arg2
     push rdi              ; save syscall arg1
+
     mov rdi, rax          ; syscall number → param1 (syscall_num)
     pop rsi               ; syscall arg1 → param2 (arg1)
     pop rdx               ; syscall arg2 → param3 (arg2)
     pop rcx               ; syscall arg3 → param4 (arg3)
+    pop r8                ; syscall arg4 → param5 (arg4)
+    pop r9                ; syscall arg5 → param6 (arg5)
+    ; rsp now points to arg6 on stack
 
-    ; Pass the saved user registers as the seventh SysV argument.
-    mov r10, rsp
-    sub rsp, 24
-    mov [rsp], r10
+    pop rax               ; rax = arg6 (param 7, on stack)
+    mov r10, rsp          ; r10 = saved_context pointer (param 8, on stack)
+    sub rsp, 16           ; room for arg6 + saved_context
+    mov [rsp], rax        ; stack param 7 = arg6
+    mov [rsp+8], r10      ; stack param 8 = saved_context
     call syscall_handler
-    add rsp, 24
+    add rsp, 16
 
     ; Preserve the syscall result in the saved RAX slot while restoring registers.
     mov [rsp + 112], rax

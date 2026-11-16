@@ -37,4 +37,15 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved;
 } boot_params_t;
 
+/* Framebuffer info passed from bootloader (UEFI GOP or BIOS VBE) */
+typedef struct __attribute__((packed)) {
+    uint64_t base;      /* Physical address of framebuffer */
+    uint32_t width;     /* Width in pixels */
+    uint32_t height;    /* Height in pixels */
+    uint32_t pitch;     /* Bytes per scanline */
+    uint8_t  bpp;       /* Bits per pixel */
+    uint8_t  available; /* 1 if framebuffer info is valid */
+    uint8_t  pad[2];
+} boot_fb_info_t;
+
 #endif

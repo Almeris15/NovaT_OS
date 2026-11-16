@@ -10,6 +10,7 @@
 #include <task/task.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
 #include <drivers/serial.h>
 #include <arch/x86_64/pic.h>
 #include <panic.h>
@@ -21,6 +22,8 @@
 #include <fs/btrfs.h>
 #include <exec/elf.h>
 #include "boot_contract.h"
+#include <drivers/acpi.h>
+#include <drivers/pci.h>
 
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
@@ -143,6 +146,12 @@ void kmain_init(const boot_params_t* boot_params) {
     /* Remap PIC to vectors 0x20..0x2F so IRQs map to IDT entries 32..47 */
     pic_remap(0x20, 0x28);
 
+    /* Local APIC initialization (Milestone 4) is deferred until after the
+     * VMM maps the APIC MMIO region. The PIC remains the interrupt
+     * delivery mechanism for now; APIC is initialized later when the
+     * kernel's page tables are fully established. */
+    serial_puts("[init] Local APIC init deferred (PIC handles IRQs)\n");
+
     {
         serial_puts("[init] mapping heap pages\n");
         page_table_t* cur = vmm_get_current_page_table();
@@ -163,6 +172,16 @@ void kmain_init(const boot_params_t* boot_params) {
     heap_init();
     debug_phase("after_heap_init");
     serial_puts("[init] heap_init complete\n");
+
+    /* Initialize ACPI platform discovery (Milestone 3) */
+    serial_puts("[init] about to acpi_init\n");
+    acpi_init();
+    serial_puts("[init] acpi_init done\n");
+
+    /* Enumerate and report PCI devices (Milestone 3) */
+    serial_puts("[init] about to pci_enumerate_and_report\n");
+    pci_enumerate_and_report();
+    serial_puts("[init] pci_enumerate_and_report done\n");
 
     /* Initialize VFS (filesystem layer) and syscall interface after heap is up.
      * Both allocate / set up state that user-mode and subsequent subsystems depend on. */
@@ -210,6 +229,15 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] installed IRQ 1 handler\n");
     keyboard_init();
 
+    /* Initialize framebuffer console from boot params if available (Milestone 3) */
+    if (boot_params && boot_params->version >= 2) {
+        /* The boot contract v2 doesn't have a separate fb_info field yet.
+         * Framebuffer info would be passed via an extended boot params struct
+         * or via UEFI GOP. For now, serial console is always available as fallback. */
+        serial_puts("[init] boot params v2 detected - framebuffer via GOP pending\n");
+    }
+    console_set_fb_available(0);  /* Framebuffer not yet available from bootloader */
+
     /* Now initialize timer (PIT) */
     serial_puts("[init] about to timer_init\n");
     timer_init();
@@ -242,7 +270,6 @@ void kmain_init(const boot_params_t* boot_params) {
     console_write("Kernel initialized. Starting shell...\n");
 
     /* Continue boot: start scheduler and proceed with normal initialization. */
-    serial_puts("[dbg] continuing boot: starting scheduler_bootstrap()\n");
     scheduler_bootstrap();
     /* Breadcrumb after scheduler bootstrap (should not return) */
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'0', %%al; out %%al, %%dx" ::: "dx", "al");

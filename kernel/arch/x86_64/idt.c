@@ -189,7 +189,7 @@ void idt_install(void) {
 }
 
 /* Exception names for debugging */
-static const char* exception_names[] __attribute__((unused)) = {
+static const char* exception_names[] = {
     "Division by Zero",
     "Debug",
     "Non-maskable Interrupt",
@@ -214,15 +214,7 @@ static const char* exception_names[] __attribute__((unused)) = {
 
 /* Exception handler stub (called by asm stubs) */
 void exception_handler(int num, uint64_t err_code) {
-    /* Demand paging and CoW faults are expected recoverable exceptions. */
-    if (num == 14) {
-        uint64_t cr2;
-        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
-        vmm_page_fault_handler(err_code, cr2);
-        return;
-    }
-
-    /* Log to serial immediately */
+    /* Log exception number, name, and error code to serial immediately */
     serial_puts("\r\n[EXCEPTION] num=");
     char buf[16];
     int i = 0;
@@ -233,6 +225,12 @@ void exception_handler(int num, uint64_t err_code) {
     } while (n > 0);
     while (i > 0) {
         serial_putc(buf[--i]);
+    }
+    serial_puts(" name=");
+    if (num >= 0 && (size_t)num < (sizeof(exception_names) / sizeof(exception_names[0]))) {
+        serial_puts(exception_names[num]);
+    } else {
+        serial_puts("Unknown");
     }
     serial_puts(" err=");
     i = 0;
@@ -245,6 +243,42 @@ void exception_handler(int num, uint64_t err_code) {
         serial_putc(buf[--i]);
     }
     serial_puts("\r\n");
+
+    /* Page fault (exception 14): read CR2, print the faulting virtual
+     * address and interpret the error-code bits, then let the VMM handle
+     * recoverable demand-paging / CoW faults. */
+    if (num == 14) {
+        uint64_t cr2;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
+        serial_puts("CR2=0x");
+        print_hex64(cr2);
+        serial_puts("\r\n");
+        serial_puts("PF err_code: P=");
+        serial_putc((err_code & 1) ? '1' : '0');
+        serial_puts(" (0=page not present, 1=protection violation)");
+        serial_puts(" W/R=");
+        serial_putc(((err_code >> 1) & 1) ? '1' : '0');
+        serial_puts(" (0=read, 1=write)");
+        serial_puts(" U/S=");
+        serial_putc(((err_code >> 2) & 1) ? '1' : '0');
+        serial_puts(" (0=supervisor, 1=user mode)");
+        serial_puts(" RSV=");
+        serial_putc(((err_code >> 3) & 1) ? '1' : '0');
+        serial_puts(" (1=reserved bit violation in page table)");
+        serial_puts(" I/D=");
+        serial_putc(((err_code >> 4) & 1) ? '1' : '0');
+        serial_puts(" (1=instruction fetch)");
+        serial_puts("\r\n");
+        /* Demand paging and CoW faults are expected recoverable exceptions. */
+        vmm_page_fault_handler(err_code, cr2);
+        return;
+    }
+
+    /* Double fault (exception 8): print a clear diagnostic before halting. */
+    if (num == 8) {
+        serial_puts("[EXCEPTION] Double Fault (exception 8): fatal processor exception - halting\r\n");
+    }
+
     /* Print current RSP for debugging */
     uint64_t cur_rsp = 0;
     __asm__ __volatile__("mov %%rsp, %0" : "=r" (cur_rsp));

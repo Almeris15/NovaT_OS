@@ -87,11 +87,9 @@ void syscall_init(void) {
 }
 
 static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                                  syscall_saved_context_t* saved_context) {
     serial_puts("[syscall_handler] called\n");
-    (void)arg4;
-    (void)arg5;
     
     switch (syscall_num) {
         case SYS_EXIT:
@@ -151,7 +149,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_pipe((int*)arg1);
         
         case SYS_MMAP:
-            return (uint64_t)sys_mmap((void*)arg1, arg2, (int)arg3, (int)arg4, (int)arg5, (int64_t)0);
+            return (uint64_t)sys_mmap((void*)arg1, arg2, (int)arg3, (int)arg4, (int)arg5, (int64_t)arg6);
         
         case SYS_MUNMAP:
             return sys_munmap((void*)arg1, arg2);
@@ -242,7 +240,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_DUP2:
             return sys_dup2((int)arg1, (int)arg2);
         case SYS_FUTEX:
-            return sys_futex((uint32_t*)arg1, (int)arg2, (uint32_t)arg3, (const void*)arg4, (uint32_t*)arg5, 0);
+            return sys_futex((uint32_t*)arg1, (int)arg2, (uint32_t)arg3, (const void*)arg4, (uint32_t*)arg5, (uint32_t)arg6);
         case SYS_UNAME:
             if (!is_user_ptr((void*)arg1, 390)) return -1;
             return sys_uname((void*)arg1);
@@ -277,9 +275,9 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
 }
 
 uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                          syscall_saved_context_t* saved_context) {
-    uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5,
+    uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6,
                                        saved_context);
     if (saved_context) {
         saved_context->rax = result;

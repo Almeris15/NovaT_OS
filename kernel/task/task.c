@@ -12,19 +12,6 @@
 #include <mm/paging.h>
 #include <task/signal.h>
 
-/* Small hex printer for debug output */
-static void serial_puthex64(uint64_t v) {
-    char buf[19];
-    const char *hex = "0123456789ABCDEF";
-    buf[0] = '0'; buf[1] = 'x';
-    for (int i = 0; i < 16; ++i) {
-        buf[17 - i] = hex[v & 0xF];
-        v >>= 4;
-    }
-    buf[18] = '\0';
-    serial_puts(buf);
-}
-
 /* Task list */
 task_t* task_head = NULL;
 static task_t* task_tail = NULL;
@@ -166,14 +153,6 @@ void scheduler_start(task_t* first_task) {
      * during context switch setup, which would corrupt scheduler state. */
     __asm__ __volatile__("cli" ::: "memory");
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    serial_puts("[dbg] scheduler_start: task=");
-    serial_puts(first_task->name);
-    serial_puts(" ring=");
-    serial_putc('0' + first_task->ring);
-    serial_puts(" page_table=");
-    serial_puthex64((uint64_t)first_task->page_table);
-    serial_puts("\r\n");
-
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 
     current_task = first_task;
