@@ -1,5 +1,10 @@
 # NovaT_OS Long-Term Vision: Beyond the Basics
 
+> **Non-binding vision document.** Committed scope, ordering, and acceptance
+> criteria live in [ROADMAP.md](ROADMAP.md). Items below — capability security,
+> a Rust-first kernel, formal verification, multi-arch ports, and post-quantum
+> crypto — are not committed and do not gate releases.
+
 **Date:** September 2026  
 **Status:** Vision Document - Living Document
 
@@ -269,6 +274,11 @@ nova build --unikernel myapp --target x86_64-unknown-none
 | **Year 3** | Formal Verification (core subsystems), Async Kernel, Graphics Stack |
 | **Year 4** | Distributed Capabilities, Immutable Root + Atomic Updates, Unikernel Mode |
 | **Year 5** | Multi-arch (ARM64/RISC-V), Post-Quantum Crypto, Verified Network Stack |
+
+Year 1 is indicative only. As of 2026-11-17: UEFI boot is implemented and tested in
+QEMU; writable Btrfs is committed in the [roadmap](ROADMAP.md); dynamic linking is
+deferred but committed (track U1); process groups, the Rust migration, and the
+capability model remain uncommitted research or vision items.
 
 ---
 

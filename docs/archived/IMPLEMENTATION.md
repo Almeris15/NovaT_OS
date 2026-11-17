@@ -42,4 +42,4 @@ make run
 
 The root Makefile uses host GNU tools by default, configurable through Make variables. `make run` invokes the configured QEMU executable with the BIOS raw image as an IDE disk; `make uefi-smoke-test` tests the separate FAT image under OVMF. The supported smoke-test result is reaching the interactive shell; it does not imply subsystem test coverage.
 
-For all current limitations and next acceptance criteria, see [Project Status](PROJECT_STATUS.md) and [Roadmap](ROADMAP.md).
+For all current limitations and next acceptance criteria, see [Project Status](PROJECT_STATUS.md) and [Roadmap](../ROADMAP.md).

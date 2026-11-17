@@ -1,5 +1,9 @@
 # NovaT_OS Improvement Plan
 
+> **Archived (superseded).** Retained for history. Current scope and milestones are
+> in [../ROADMAP.md](../ROADMAP.md); current evidence is in
+> [../STATUS_MATRIX.md](../STATUS_MATRIX.md).
+
 **Last Updated:** September 4, 2026  
 **Status:** All Critical, High, Medium priorities **COMPLETE** — Phase 7 Rust Driver Migration Phase 0 done, moving to Phase 2
 
@@ -536,7 +540,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 
 ## Appendix: Current Architecture Reference
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for complete architecture documentation including memory layout, boot flow, interrupt/exception flow, syscall convention, scheduler, memory management, filesystem, signal/IPC, device drivers, and data structures.
+See **[ARCHITECTURE.md](../ARCHITECTURE.md)** for complete architecture documentation including memory layout, boot flow, interrupt/exception flow, syscall convention, scheduler, memory management, filesystem, signal/IPC, device drivers, and data structures.
 
 ---
 

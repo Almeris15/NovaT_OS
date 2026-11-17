@@ -36,4 +36,4 @@ Normal boot does not currently initialize the block/ATA and VFS layers or mount 
 5. Wire storage, VFS, and mount initialization in dependency order, with failures visible at boot.
 6. State the tested Btrfs feature subset precisely. Keep writes disabled unless a separate, crash-safe design is implemented and tested.
 
-See [Project Status](PROJECT_STATUS.md) for what the normal boot currently initializes and [Roadmap](ROADMAP.md) for broader OS milestones.
+See [Project Status](PROJECT_STATUS.md) for what the normal boot currently initializes and [Roadmap](../ROADMAP.md) for broader OS milestones.

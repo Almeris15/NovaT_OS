@@ -27,4 +27,4 @@ Presence of these files does not establish successful initialization, privilege 
 6. Add serial-visible tests for entry into ring 3, syscalls, invalid pointers, page faults, process exit, and address-space teardown.
 7. Test faults and repeated process creation under QEMU before enabling timer preemption or attempting hardware.
 
-Until those checks pass, syscall numbers and sample `exec` commands in older guides should be considered stale. See [Roadmap](ROADMAP.md) for sequencing and acceptance criteria.
+Until those checks pass, syscall numbers and sample `exec` commands in older guides should be considered stale. See [Roadmap](../ROADMAP.md) for sequencing and acceptance criteria.

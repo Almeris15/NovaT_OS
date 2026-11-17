@@ -171,8 +171,11 @@ POSIX or Linux-compatible behavior.
 ## Limitations
 
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
-- Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified.
-- ATA is initialized and registered, but storage I/O and DMA are unverified.
+- Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified,
+  and writes use an in-memory CoW path that never reaches disk.
+- ATA is initialized and registered, but storage I/O and DMA are unverified. There is
+  no AHCI, xHCI/USB, or functional NVMe driver.
+- No Secure Boot signing, TPM driver, or measured boot support exists yet.
 - IRQ1 is unmasked at scheduler start, but keyboard input is not yet verified.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
@@ -188,10 +191,12 @@ POSIX or Linux-compatible behavior.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Long-term vision](docs/LONG_TERM_VISION.md)
+- [Documentation index](docs/README.md)
 - [Boot contract](docs/reference/BOOT_CONTRACT.md)
 - [User-mode programming](docs/reference/USER_MODE_PROGRAMMING.md)
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
 - [Debugging](docs/reference/DEBUGGING.md)
 - [Musl porting](docs/reference/MUSL_PORTING.md)
+- [Hardware support matrix](docs/reference/HARDWARE_MATRIX.md)
 - [User program README](user_prog/README.md)

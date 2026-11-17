@@ -1,6 +1,6 @@
 # Concept Note: An OS Without Legacy Compatibility
 
-> This is a design discussion, not a description of NovaT_OS's implemented features, requirements, or roadmap. NovaT_OS currently has a BIOS-based QEMU boot path; it has no established compatibility policy or bare-metal support matrix.
+> This is a design discussion, not a description of NovaT_OS's implemented features, requirements, or roadmap. NovaT_OS currently boots through separate BIOS and UEFI loaders in QEMU; its compatibility policy is now recorded in the scope and non-goals section of [ROADMAP.md](ROADMAP.md).
 
 ## The trade-off
 
@@ -30,4 +30,18 @@ Less compatibility can simplify a design, but it does not automatically make a s
 
 ## Relationship to NovaT_OS
 
-NovaT_OS's current development goal is to boot in named virtual-machine profiles and on at least one selected physical reference machine. That requires an explicit boot-compatibility policy and measured device support; it does not imply a goal of rejecting all legacy hardware. The current supported behavior and planned milestones are documented separately in [Project Status](PROJECT_STATUS.md) and [Roadmap](ROADMAP.md).
+NovaT_OS's committed goal is to boot in named virtual-machine profiles and on 2-3
+named physical reference machines. The project has chosen a compatibility policy at
+each boundary rather than a blanket "no legacy" rule:
+
+- **Firmware:** BIOS and UEFI are both supported, as separately tested loader profiles.
+- **Applications:** static binaries only for now; dynamic linking is deferred but committed.
+- **Drivers:** a deliberately small, validated set (ATA/AHCI storage, PS/2 or USB HID
+  input, USB mass storage); other device classes are non-goals or deferred.
+- **File formats:** Btrfs read and then single-device write support; unsupported
+  formats must fail safely.
+- **Trust:** Secure Boot with project-owned keys and measured boot via TPM 2.0;
+  no third-party CA chain or TPM 1.2.
+
+The committed scope, non-goals, and acceptance criteria are in
+[ROADMAP.md](ROADMAP.md), and current evidence is in [STATUS_MATRIX.md](STATUS_MATRIX.md).

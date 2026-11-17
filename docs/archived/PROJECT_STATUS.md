@@ -89,4 +89,4 @@ Type 'help' for commands
 > exec /test_fork    # Test process creation
 ```
 
-The end goal and acceptance criteria are in [ROADMAP.md](ROADMAP.md). The BIOS and UEFI QEMU boot paths are implemented. The next roadmap work is platform discovery and console contracts, alongside malformed-map and stale-key fault injection. Bare-metal work starts only after firmware, memory, interrupt, and required-device paths have VM coverage and a physical reference machine has been selected.
+The end goal and acceptance criteria are in [ROADMAP.md](../ROADMAP.md). The BIOS and UEFI QEMU boot paths are implemented. The next roadmap work is platform discovery and console contracts, alongside malformed-map and stale-key fault injection. Bare-metal work starts only after firmware, memory, interrupt, and required-device paths have VM coverage and a physical reference machine has been selected.
