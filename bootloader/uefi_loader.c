@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include "kernel/boot_contract.h"
+#include "kernel/boot/boot_contract.h"
 
 #define EFIAPI __attribute__((ms_abi))
 #define EFI_ERROR_BIT (1ULL << 63)
@@ -30,6 +30,11 @@
 #ifndef UEFI_TEST_STALE_KEY
 #define UEFI_TEST_STALE_KEY 0
 #endif
+/* Fault injection for `make uefi-map-test`:
+ *   0 = none, 1 = malformed descriptor size, 2 = kernel range not covered. */
+#ifndef UEFI_TEST_MAP_FAULT
+#define UEFI_TEST_MAP_FAULT 0
+#endif
 
 typedef uint64_t EFI_STATUS;
 typedef void* EFI_HANDLE;
@@ -50,6 +55,7 @@ typedef EFI_STATUS (EFIAPI *EFI_FREE_POOL)(void*);
 typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(
     EFI_HANDLE, EFI_GUID*, void**);
 typedef EFI_STATUS (EFIAPI *EFI_EXIT_BOOT_SERVICES)(EFI_HANDLE, uint64_t);
+typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(EFI_GUID*, void*, void**);
 
 typedef struct {
     EFI_TABLE_HEADER header;
@@ -80,6 +86,17 @@ typedef struct {
     void* exit;
     void* unload_image;
     EFI_EXIT_BOOT_SERVICES exit_boot_services;
+    void* get_next_monotonic_count;
+    void* stall;
+    void* set_watchdog_timer;
+    void* connect_controller;
+    void* disconnect_controller;
+    void* open_protocol;
+    void* close_protocol;
+    void* open_protocol_information;
+    void* protocols_per_handle;
+    void* locate_handle_buffer;
+    EFI_LOCATE_PROTOCOL locate_protocol;
 } EFI_BOOT_SERVICES;
 
 typedef EFI_STATUS (EFIAPI *EFI_OUTPUT_STRING)(void*, EFI_CHAR16*);
@@ -170,6 +187,46 @@ typedef struct {
     EFI_GUID guid;
     void* table;
 } EFI_CONFIGURATION_TABLE;
+
+typedef struct {
+    uint32_t red_mask;
+    uint32_t green_mask;
+    uint32_t blue_mask;
+    uint32_t reserved_mask;
+} EFI_PIXEL_BITMASK;
+
+typedef struct {
+    uint32_t version;
+    uint32_t horizontal_resolution;
+    uint32_t vertical_resolution;
+    uint32_t pixel_format;
+    EFI_PIXEL_BITMASK pixel_information;
+    uint32_t pixels_per_scan_line;
+} EFI_GRAPHICS_OUTPUT_MODE_INFORMATION;
+
+typedef struct {
+    uint32_t max_mode;
+    uint32_t mode;
+    uint64_t size_of_info;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* info;
+    uint64_t frame_buffer_base;
+    uint64_t frame_buffer_size;
+} EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
+
+typedef struct {
+    void* query_mode;
+    void* set_mode;
+    void* blt;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE* mode;
+} EFI_GRAPHICS_OUTPUT_PROTOCOL;
+
+typedef EFI_STATUS (EFIAPI *EFI_GOP_QUERY_MODE)(
+    EFI_GRAPHICS_OUTPUT_PROTOCOL*, uint32_t, uint64_t*,
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION**);
+
+static EFI_GUID graphics_output_guid = {
+    0x9042A9DE, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}
+};
 
 static EFI_GUID loaded_image_guid = {
     0x5B1B31A1, 0x9562, 0x11D2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}
@@ -286,6 +343,138 @@ static int normalize_memory_map(
 static void zero_bytes(void* memory, uint64_t size) {
     uint8_t* bytes = memory;
     for (uint64_t i = 0; i < size; ++i) bytes[i] = 0;
+}
+
+static void print_number(uint64_t value) {
+    EFI_CHAR16 wide[24];
+    char digits[24];
+    uint32_t count = 0;
+    uint32_t idx = 0;
+    if (value == 0) digits[count++] = '0';
+    while (value > 0 && count < sizeof(digits)) {
+        digits[count++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+    while (count > 0 && idx + 1 < sizeof(wide) / sizeof(wide[0])) {
+        wide[idx++] = (EFI_CHAR16)digits[--count];
+    }
+    wide[idx] = 0;
+    system_table->console_out->output_string(system_table->console_out, wide);
+}
+
+static uint8_t mask_bits(uint32_t mask) {
+    uint8_t bits = 0;
+    while (mask) {
+        bits = (uint8_t)(bits + (mask & 1U));
+        mask >>= 1;
+    }
+    return bits;
+}
+
+static void report_framebuffer_missing(const char* reason) {
+    print_ascii("NovaT UEFI loader: framebuffer unavailable (");
+    print_ascii(reason);
+    print_ascii(")\r\n");
+}
+
+/* Describe the current GOP mode in the boot contract. Leaves `available = 0`
+ * when GOP is absent or the mode is not a plain linear framebuffer. */
+static void fill_framebuffer_info(EFI_BOOT_SERVICES* bs, boot_fb_info_t* fb) {
+    zero_bytes(fb, sizeof(*fb));
+    EFI_GRAPHICS_OUTPUT_PROTOCOL* gop = 0;
+    if (bs->locate_protocol(&graphics_output_guid, 0, (void**)&gop) != 0 || !gop) {
+        report_framebuffer_missing("no GOP");
+        return;
+    }
+    if (!gop->mode) {
+        report_framebuffer_missing("no GOP mode");
+        return;
+    }
+
+    /* QueryMode is authoritative for the current mode; reading Mode->Info
+     * directly is not portable across firmware builds. */
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* info = 0;
+    uint64_t info_size = 0;
+    EFI_STATUS query_status = ((EFI_GOP_QUERY_MODE)gop->query_mode)(
+        gop, gop->mode->mode, &info_size, &info);
+    if (query_status != 0 || !info || info_size < sizeof(*info)) {
+        report_framebuffer_missing("GOP query failed");
+        return;
+    }
+
+    if (info->horizontal_resolution == 0 ||
+        info->vertical_resolution == 0 ||
+        info->horizontal_resolution > BOOT_FB_MAX_DIMENSION ||
+        info->vertical_resolution > BOOT_FB_MAX_DIMENSION ||
+        info->pixels_per_scan_line < info->horizontal_resolution) {
+        report_framebuffer_missing("unsupported resolution");
+        return;
+    }
+
+    uint32_t bpp = 0;
+    switch (info->pixel_format) {
+    case 0: /* PixelRedGreenBlueReserved8BitPerColor */
+    case 1: /* PixelBlueGreenRedReserved8BitPerColor */
+        bpp = 32;
+        break;
+    case 2: /* PixelBitMask */
+        bpp = (uint32_t)mask_bits(info->pixel_information.red_mask) +
+              mask_bits(info->pixel_information.green_mask) +
+              mask_bits(info->pixel_information.blue_mask) +
+              mask_bits(info->pixel_information.reserved_mask);
+        break;
+    default:
+        report_framebuffer_missing("blt-only pixel format");
+        return;
+    }
+    if (bpp != 15 && bpp != 16 && bpp != 24 && bpp != 32) {
+        report_framebuffer_missing("unsupported pixel depth");
+        return;
+    }
+
+    uint64_t pitch = (uint64_t)info->pixels_per_scan_line * ((bpp + 7U) / 8U);
+    uint64_t fb_size = pitch * info->vertical_resolution;
+    if (pitch > UINT32_MAX || gop->mode->frame_buffer_base == 0 ||
+        gop->mode->frame_buffer_size < fb_size) {
+        report_framebuffer_missing("GOP framebuffer range");
+        return;
+    }
+
+    fb->base = gop->mode->frame_buffer_base;
+    fb->width = info->horizontal_resolution;
+    fb->height = info->vertical_resolution;
+    fb->pitch = (uint32_t)pitch;
+    fb->bpp = (uint8_t)bpp;
+    fb->available = 1;
+
+    print_ascii("NovaT UEFI loader: framebuffer ");
+    print_number(fb->width);
+    print_ascii("x");
+    print_number(fb->height);
+    print_ascii(" ");
+    print_number(fb->bpp);
+    print_ascii("bpp\r\n");
+}
+
+/* Require a usable region and map coverage for the kernel image, matching the
+ * kernel's own validation. Returns 0 when the map is safe to hand off. */
+static int memory_map_problem(const boot_memory_region_t* regions,
+                              uint32_t region_count) {
+    int covered = 0;
+    int usable = 0;
+    for (uint32_t i = 0; i < region_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        uint64_t end;
+        if (!(region->attributes & 1U)) continue;
+        end = region->base + region->length;
+        if (region->type == BOOT_MEMORY_USABLE) usable = 1;
+        if (region->base <= UEFI_KERNEL_START && end >= KERNEL_MEMORY_END) {
+            covered = 1;
+        }
+    }
+    if (!usable) return -1;
+    if (!covered) return -2;
+    return 0;
 }
 
 static uint64_t setup_page_tables(EFI_BOOT_SERVICES* bs) {
@@ -437,6 +626,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     parameters->kernel_entry = KERNEL_ENTRY;
     parameters->boot_source = BOOT_SOURCE_UEFI;
     parameters->reserved = 0;
+    /* `signature` and `tcg2_event_log` stay zeroed: signing arrives with T0 and
+     * the event log with T2. GOP data is captured before boot services exit. */
+    fill_framebuffer_info(bs, &parameters->fb);
 
     print_ascii("NovaT UEFI loader: exiting boot services\r\n");
     for (uint32_t attempt = 0; attempt < 4; ++attempt) {
@@ -445,15 +637,47 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
                                     &descriptor_size, &descriptor_version);
         if (status != 0) break;
         uint32_t region_count = 0;
-        if (!normalize_memory_map(raw_map, current_map_size, descriptor_size,
-                                  regions, &region_count)) {
-            status = 1;
-            break;
+        uint64_t effective_descriptor_size = descriptor_size;
+#if UEFI_TEST_MAP_FAULT == 1
+        /* Not a divisor of the map size: map normalization must reject it. */
+        effective_descriptor_size += 1;
+#endif
+        if (!normalize_memory_map(raw_map, current_map_size,
+                                  effective_descriptor_size, regions,
+                                  &region_count)) {
+            return fail("firmware memory map is malformed", 1);
+        }
+#if UEFI_TEST_MAP_FAULT == 2
+        for (uint32_t i = 0; i < region_count; ++i) {
+            uint64_t end = regions[i].base + regions[i].length;
+            if (regions[i].base <= UEFI_KERNEL_START && end >= KERNEL_MEMORY_END) {
+                regions[i].base = 0x80000000ULL;
+                regions[i].length = 0x1000ULL;
+            }
+        }
+#endif
+        int map_problem = memory_map_problem(regions, region_count);
+        if (map_problem != 0) {
+            return fail(map_problem == -1
+                            ? "firmware memory map has no usable memory"
+                            : "kernel range is not covered by the memory map",
+                        1);
         }
         parameters->memory_map_count = region_count;
         uint64_t exit_key = map_key;
 #if UEFI_TEST_STALE_KEY
         if (attempt == 0) exit_key ^= 1U;
+#endif
+#if UEFI_TEST_MAP_FAULT == 3
+        /* Mutate the firmware memory map between GetMemoryMap and
+         * ExitBootServices: the pool allocation splits a free descriptor, so
+         * the map key we hold is stale and the first exit must be retried. */
+        if (attempt == 0) {
+            void* churn = 0;
+            status = bs->allocate_pool(EFI_LOADER_DATA, EFI_PAGE_SIZE, &churn);
+            if (status != 0) return fail("cannot allocate map-mutation buffer", status);
+            print_ascii("NovaT UEFI loader: memory map mutated before ExitBootServices\r\n");
+        }
 #endif
         status = bs->exit_boot_services(image_handle, exit_key);
         if (status == 0) {

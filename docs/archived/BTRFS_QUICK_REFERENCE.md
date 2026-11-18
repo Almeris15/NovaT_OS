@@ -30,4 +30,4 @@ These are source components, not an active storage stack in the currently verifi
 
 Prioritize standard superblock discovery, checksum/feature validation, chunk mapping, malformed-input tests, integration with an initialized block/VFS stack, and disposable-image tests. Keep writes disabled until crash consistency and recovery are designed.
 
-See [Btrfs implementation status](BTRFS_IMPLEMENTATION.md), [Project Status](PROJECT_STATUS.md), and [Roadmap](ROADMAP.md).
+See [Btrfs implementation status](BTRFS_IMPLEMENTATION.md), [Project Status](PROJECT_STATUS.md), and [Roadmap](../ROADMAP.md).

@@ -238,7 +238,7 @@ for (int i = 0; i < 256; i++) {
 
 ### IRQ Handler Template
 
-See **[ARCHITECTURE.md §3](ARCHITECTURE.md#3-interrupt--exception-flow)** for the complete interrupt/exception flow and stack layout.
+See **[ARCHITECTURE.md §3](../ARCHITECTURE.md#3-interrupt--exception-flow)** for the complete interrupt/exception flow and stack layout.
 
 ```c
 // In idt.asm - stub for each IRQ
@@ -351,9 +351,10 @@ while (!(inb(bmide_base + 2) & 0x04)) ;  // Wait for interrupt bit
 
 ## 6. Driver Initialization Order
 
-See **[ARCHITECTURE.md §2](ARCHITECTURE.md#2-boot-flow)** for the complete `kmain_init()` boot sequence.
+See **[ARCHITECTURE.md §2](../ARCHITECTURE.md#2-boot-flow)** for the complete `kmain_init()` boot sequence.
 
 Driver-specific registration order within `kmain_init()`:
+
 1. `block_cache_init()` → `block_init()` → `ata_init()` → `ata_register_block_device("ata0")`
 2. `idt_install_irq(0, timer_handler)` → `idt_install_irq(1, keyboard_handler)` (before timer_init)
 3. `timer_init()` unmasks IRQ0
@@ -491,6 +492,6 @@ mychar_init();  // After devfs_init()
 ## 10. Revision History
 
 | Date | Changes |
-|------|---------|
+| ---- | ------- |
 | 2026-09-04 | Updated: IRQ section references ARCHITECTURE.md; simplified init order; added IST1 note; updated IRQ handler template |
 | 2026-09-02 | Initial driver development guide |

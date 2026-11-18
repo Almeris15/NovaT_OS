@@ -2,7 +2,18 @@
 
 ## Project Overview
 
-Experimental 64-bit x86 OS. BIOS and UEFI loaders reach the shell in separate QEMU profiles; physical hardware, user-mode, and Btrfs are not verified end-to-end. Two separate build systems: root `Makefile` builds the kernel images, and `user_prog/Makefile` builds user-program binaries without packaging them into an image.
+Experimental 64-bit x86 operating system with a C monolithic kernel. The BIOS and
+UEFI loaders reach the kernel shell in separate QEMU profiles. Physical hardware,
+USB, Secure Boot/TPM, writable Btrfs, and standalone user programs are not verified.
+
+Read `docs/ROADMAP.md` before starting non-trivial work: it defines the committed
+scope, non-goals, track IDs (`P`, `K`, `S`, `U`, `H`, `T`, `R`), release gates, and
+acceptance criteria. `docs/STATUS_MATRIX.md` is the source of truth for what is
+actually implemented, initialized, and tested.
+
+Two separate build systems: the root `Makefile` builds the kernel images, and
+`user_prog/Makefile` builds user-program binaries without packaging them into an
+image.
 
 ## Toolchain
 
@@ -23,6 +34,12 @@ make smoke-test
 make uefi-image
 make uefi-smoke-test
 
+# Boot fault-injected UEFI loaders and require the map rejection messages
+make uefi-map-test
+
+# User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
+make test
+
 # User programs (separate Makefile; not packaged into the OS image)
 make -C user_prog
 
@@ -37,9 +54,21 @@ make rebuild
 
 # Build with log output
 make build-log
+
+# Verify the toolchain matches toolchain.lock (used by CI)
+make toolchain-lock-check
+
+# Record the environment and toolchain used for a run (build/log/versions.txt)
+make versions
 ```
 
-**Important**: User programs are built with a separate Makefile in `user_prog/`. They are not built or packaged by the root `make`; building both does not yet produce a verified runnable system.
+**Important**: User programs are built with a separate Makefile in `user_prog/`.
+They are not built or packaged by the root `make`; building both does not produce a
+verified runnable system.
+
+The Docker base image is pinned by digest. `toolchain.lock` records the gcc, ld,
+objcopy, nasm, QEMU, Python, and OVMF versions; regenerate it only inside the pinned
+container with `make toolchain-lock`, and review the diff before committing.
 
 ## Run / Test
 
@@ -51,11 +80,19 @@ make debug        # Launch paused for GDB (port 1234)
 
 - `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
-- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` marker within 60 seconds
-- `make bootloader-test` checks stage-1 short reads, undersized disks, and invalid kernel signatures
+- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` and `[fb] console ready` markers within 60 seconds
+- `make test` runs the embedded ring-3 integration profile; it does not launch standalone binaries from disk
+- `make bootloader-test` checks stage-1 short reads, undersized disks, invalid kernel signatures, injected malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile
+- `make uefi-map-test` builds three fault-injected UEFI loaders: malformed-map and uncovered-kernel images must be rejected, and a map-mutation image must recover through the `ExitBootServices` retry to `[shell] ready`
 - `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
+- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, and `make bootloader-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, and `make bootloader-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
+
+Planned gates that do not exist yet (do not cite them as passing): `make storage-test`,
+`make storage-crash-test`, `make secureboot-test`, `make measured-boot-test`,
+`make usb-test`.
 
 ## Debugging
 
@@ -71,15 +108,35 @@ gdb build/kernel.elf
 target remote :1234
 ```
 
-**Known issues**: Page faults in user mode sometimes panic instead of handling gracefully; DMA needs testing; Windows build script skips kernel compilation. Timer IRQ (IRQ0/PIT) is masked during boot — preemptive multitasking is not active. See docs/STATUS_MATRIX.md for the full status matrix.
+**Known issues**: Page faults in user mode sometimes panic instead of being handled
+gracefully; DMA needs testing; there is no native Windows build path (use Docker or WSL).
+IRQ0 is unmasked when the scheduler starts, but `task_sleep_ms()` ignores its duration
+and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 
 ## Key Architecture Points
 
 - **Kernel linked at 1 MiB** (`kernel/linker.ld`), user programs at `0x400000`
-- **User program ABI**: intended x86-64 System V convention; experimental and not verified end-to-end
-- **User libc**: `user_prog/libc/libc.c` (separate from kernel's `kernel/libc.c`)
-- **Kernel C files**: `kernel/*.c`, drivers in `kernel/drivers/`, filesystem in `kernel/fs/`
-- **Assembly**: `kernel/*.asm` (kernel_entry, gdt, idt, syscall) — compiled with NASM `elf64`
+- **Boot contract**: version 3 in `kernel/boot/boot_contract.h`; 152 bytes carrying the
+  memory map, image bounds, a framebuffer record (VBE on BIOS, GOP on UEFI), a
+  validated-but-unused kernel signature record, and a TCG2 event-log placeholder. The
+  kernel requires at least 24 MiB of usable RAM and rejects 16 MiB profiles
+- **Framebuffer console**: the kernel maps the handed-off range uncached, verifies it
+  with a write/read self-test, and logs `[fb] console ready`; the VGA text console is
+  the legacy fallback when the record is missing or the mapping fails
+- **Syscall ABI**: `RAX` carries the syscall number and return value; arguments use
+  `RDI`, `RSI`, `RDX`, `R10`, `R8`, `R9`; the return path is `iretq`. All six
+  arguments are exercised through anonymous `mmap`; file-backed `mmap` is unverified
+- **Source layout**:
+  - `kernel/arch/x86_64/` – GDT, IDT, PIC/APIC, TSS, syscall entry
+  - `kernel/init/` – boot sequence and scheduler bootstrap
+  - `kernel/mm/` – frame allocator, heap, VMM, paging, CoW
+  - `kernel/task/` – tasks, scheduler, signals, sync, pipes
+  - `kernel/fs/` – VFS, DevFS/MemFS, Btrfs
+  - `kernel/drivers/` – ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe
+  - `kernel/ipc/` – capability, endpoint, message, portal sources (not all compiled)
+  - `kernel/exec/` – ELF loader and user-mode transition
+  - `kernel/shell/` – kernel shell
+- **User libc**: `user_prog/libc/libc.c` (separate from the kernel's `kernel/lib/libc.c`)
 - **VMM_DEBUG=1** enables debug prints in the virtual memory manager
 
 ## Makefile Variables
@@ -89,26 +146,50 @@ target remote :1234
 | `MINIMAL=1` | 0 | Build minimal kernel (faster iteration) |
 | `DEBUG=1` | 0 | Use `-Og -g` instead of `-O2` |
 | `VMM_DEBUG=1` | 0 | Enable VMM debug prints |
+| `USERMODE_TEST=1` | 0 | Run the embedded user-mode integration profile |
+| `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
+| `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
+| `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
+| `OVMF` | `/usr/share/qemu/OVMF.fd` | OVMF firmware path |
+| `UEFI_IMAGE_BASE` | 0x1000000 | PE load address of the UEFI loader; must stay above `__kernel_end` |
+| `CROSS_COMPILE` | (empty) | Toolchain prefix override |
 | `EXTRA_MINIMAL_SOURCES` | (empty) | Add source files to minimal build |
 
 ## Known Limitations
 
-- Btrfs is read-only for root; writes go to `/mem` (memfs overlay) via Phase 1 in-memory CoW
-- Timer IRQ masked during boot (preemptive multitasking not active)
-- Scheduler runs cooperatively (timer preemption disabled)
-- Btrfs parsing and `/mem` code are not integrated as a verified mounted filesystem in normal boot
-- No dynamic linking for user programs (static only)
-- DMA implemented but needs testing
-- Page faults in user mode sometimes panic instead of handling gracefully
+- Btrfs is registered with VFS but not mounted; reads are unverified and tree
+  operations are read-only. Writes use an in-memory Phase 1 CoW path that never
+  reaches disk.
+- IRQ0 drives scheduling in QEMU, but fairness, general kernel-task context
+  switching, and timer-based sleep/wakeup are not established. `task_sleep_ms()`
+  ignores its duration.
+- No AHCI, xHCI/USB, or functional NVMe driver; the NVMe source is a PCI probe stub.
+  ATA is initialized but disk I/O and DMA are not release-tested.
+- Keyboard IRQ1 is unmasked at scheduler start, but keyboard input is not covered by
+  a release test.
+- No Secure Boot signing, TPM driver, or measured boot.
+- No dynamic linking; standalone user programs are not packaged into the image and
+  file-backed `mmap` is unverified.
+- No verified OOM recovery; some user page faults still panic.
+- Physical machines, `q35`, KVM, and `swtpm` profiles are untested.
+- CI runs G0–G4 under TCG only; `q35`, KVM, `swtpm`, and physical machines are not
+  exercised in CI.
+- The UEFI loader reserves the kernel image plus BSS at 1 MiB and is linked at
+  `UEFI_IMAGE_BASE` (16 MiB). `__kernel_end` must stay below that base or the UEFI
+  build fails; keep large static buffers out of the kernel.
 
 ## Documentation
 
 - `README.md` – Quick start and project overview
-- `docs/QUICK_START.md` – Build, run, shell commands, test sequence
-- `docs/PROJECT_STATUS.md` – Full status, roadmap, architecture
-- `docs/ARCHITECTURE.md` – System architecture diagrams
-- `docs/USER_MODE_GUIDE.md` – User mode and demand paging details
-- `docs/BTRFS_IMPLEMENTATION.md` – Btrfs architecture
-- `docs/BTRFS_ONDISK_FORMAT.md` – Btrfs on-disk format
-- `docs/DRIVER_DEVELOPMENT.md` – Driver development guide
-- `docs/IMPROVEMENT_PLAN.md` – Improvement roadmap
+- `docs/ROADMAP.md` – Committed scope, tracks, release gates, and decision log
+- `docs/STATUS_MATRIX.md` – Verified/unverified boundary
+- `docs/ARCHITECTURE.md` – System architecture
+- `docs/reference/BOOT_CONTRACT.md` – Boot handoff contract
+- `docs/reference/USER_MODE_PROGRAMMING.md` – User mode and syscall ABI
+- `docs/reference/DRIVER_DEVELOPMENT.md` – Driver guide
+- `docs/reference/BTRFS_ONDISK_FORMAT.md` – Btrfs on-disk format
+- `docs/reference/DEBUGGING.md` – Debugging notes
+- `docs/reference/MUSL_PORTING.md` – musl porting notes
+- `docs/reference/HARDWARE_MATRIX.md` – Physical-machine support matrix template
+- `docs/LONG_TERM_VISION.md` – Non-binding vision; not a roadmap
+- `docs/archived/` – Historical plans; do not treat them as current requirements

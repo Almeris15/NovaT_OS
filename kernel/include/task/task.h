@@ -130,7 +130,7 @@ typedef struct task {
 /* Task management API */
 task_t* task_create(const char* name);
 void task_set_entry(task_t* task, void (*entry)(void));
-void task_set_usermode(task_t* task);
+int task_set_usermode(task_t* task);
 void task_set_args(task_t* task, int argc, uint64_t argv_ptr);
 task_t* task_get(uint32_t pid);
 void task_set_state(task_t* task, task_state_t state);

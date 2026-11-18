@@ -32,7 +32,7 @@
 
 /* Paging API */
 uint64_t paging_alloc_frame(void);
-void paging_free_frame(uint64_t addr);
+int paging_free_frame(uint64_t addr);
 void paging_map_page(uint64_t* page_table, uint64_t vaddr, uint64_t paddr, uint64_t flags);
 uint64_t* paging_create_page_table(void);
 int paging_init_allocator(const boot_params_t* boot_params);
@@ -40,6 +40,6 @@ uint32_t paging_free_frames(void);
 
 /* CoW support */
 uint64_t paging_allocate_frame(void);  /* Allocate a physical frame, return physical address */
-void paging_free_frame_at(uint64_t paddr);  /* Free a specific physical frame */
+int paging_free_frame_at(uint64_t paddr);  /* Free a specific physical frame */
 
 #endif

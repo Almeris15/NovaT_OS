@@ -36,7 +36,7 @@ static int shell_readline(char* buf, int maxlen) {
             buf[len] = '\0';
             return len;
         }
-        if (c == '\b') {
+        if (c == '\b' || c == 0x7F) {
             if (len > 0) {
                 len--;
                 console_write("\b \b");

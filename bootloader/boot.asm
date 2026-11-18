@@ -3,11 +3,32 @@ ORG 0x7C00
 
 BOOT_PARAMS_ADDR equ 0x4F00
 BOOT_PARAMS_MAGIC equ 0x41564F4E
-BOOT_PARAMS_VERSION equ 2
-BOOT_PARAMS_SIZE equ 72
+BOOT_PARAMS_VERSION equ 3
+BOOT_PARAMS_SIZE equ 152
 E820_MAP_ADDR equ 0x5000
 E820_ENTRY_SIZE equ 24
 E820_MAX_ENTRIES equ 64
+
+; VBE scratch buffers live between the E820 map and the boot sector/stage2.
+VBE_INFO_ADDR equ 0x6000
+VBE_MODE_ADDR equ 0x6200
+VBE_LINEAR_MODE equ 0x4000
+
+; Some VBE BIOSes clobber segment registers; restore the flat real-mode view
+; while preserving AX (which carries the VBE status word).
+%macro VBE_RESET_SEGS 0
+    push ax
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    pop ax
+%endmacro
+
+; Boot-test injection marker lives in the boot sector padding so the test
+; harness can patch a case id into a copy of the image.
+BOOT_TEST_MAGIC equ 0x54534554
+BOOT_TEST_MARKER equ 0x7DF0
+BOOT_TEST_CASE equ 0x7DF4
 
 start:
     ; Setup segments
@@ -81,6 +102,11 @@ msg_stage2_loaded:   db "S2 OK", 13, 10, 0
 msg_disk_error:      db "Disk error!", 13, 10, 0
 boot_drive:          db 0
 
+; Injection marker: the harness rewrites bytes at file offset 0x1F4.
+times 0x1F0-($-$$) db 0
+boot_test_marker_data: dd BOOT_TEST_MAGIC
+boot_test_case_data:   db 0
+
 ; Pad to 510 bytes and add boot signature
 times 510-($-$$) db 0
 dw 0xAA55
@@ -118,10 +144,17 @@ stage2_start:
     
     call collect_e820
     jc stage2_e820_error
+    call apply_boot_test_injection
+    call validate_e820
+    jc stage2_e820_error
     call validate_kernel_memory
     jc stage2_memory_error
     call validate_disk_capacity
     jc stage2_disk_capacity_error
+
+    ; Select a linear framebuffer mode when VBE is available. Failure leaves
+    ; the v3 framebuffer record zeroed and the kernel keeps the text console.
+    call vbe_configure
 
     ; Enable A20 line
     call stage2_enable_a20
@@ -149,18 +182,18 @@ stage2_start:
     mov dword [disk_packet + 8], 10    ; starting LBA low
     mov dword [disk_packet + 12], 0    ; starting LBA high
 
-    mov cx, KERNEL_SECTORS             ; sectors to load
+    mov ecx, [kernel_sectors]          ; sectors to load
 .lba_read_loop:
-    cmp cx, 0
+    cmp ecx, 0
     je .read_ok
     mov word [disk_packet + 2], 1      ; one sector per call
     mov ah, 0x42
     xor al, al
     mov dl, [stage2_boot_drive]
     mov si, disk_packet
-    push cx                ; preserve loop counter (BIOS may clobber)
+    push ecx               ; preserve loop counter (BIOS may clobber)
     int 0x13
-    pop cx
+    pop ecx
     jc .read_fail
     ; advance dest by 512
     add word [disk_packet + 4], 512
@@ -171,7 +204,7 @@ stage2_start:
     mov eax, 1
     add dword [disk_packet + 8], eax
     adc dword [disk_packet + 12], 0
-    dec cx
+    dec ecx
     jmp .lba_read_loop
 
 .read_fail:
@@ -219,19 +252,12 @@ stage2_start:
     mov ds, ax
     mov es, ax
 
-    ; Ensure we're in text mode
-    mov ax, 0x0003
-    int 0x10
-
-    ; Load GDT and enter protected mode
+    ; Enter protected mode
     cli                    ; Disable interrupts
 
-    ; Set GDT descriptor limit and base explicitly
-    mov word [gdt_descriptor], (gdt_end - gdt_start - 1)
-    mov dword [gdt_descriptor + 2], (0x7E00 + (gdt_start - stage2_start))
-    lgdt [gdt_descriptor]
-
-    ; Report GDT loaded
+    ; Report GDT loaded. This must happen before lgdt: the VBE teletype path
+    ; runs BIOS code that leaves its own GDT in GDTR, which would make the
+    ; protected-mode far jump fault on selector 8.
     mov si, msg_gdt_loaded
     call stage2_print
     push cx
@@ -239,14 +265,19 @@ stage2_start:
     call serial_write
     pop cx
 
-    ; Enter protected mode
+    ; Set GDT descriptor limit and base explicitly
+    mov word [gdt_descriptor], (gdt_end - gdt_start - 1)
+    mov dword [gdt_descriptor + 2], (0x7E00 + (gdt_start - stage2_start))
+    lgdt [gdt_descriptor]
+
+    ; Far jump via pointer with absolute 32-bit offset. Prepare the pointer
+    ; while still in real mode so the jump is the first protected-mode action.
+    mov dword [pm_jump_target], (0x7E00 + (protected_mode_start - stage2_start))
+    mov word  [pm_jump_target + 4], CODE_SEG
+
     mov eax, cr0
     or eax, 1
     mov cr0, eax
-
-    ; Far jump via pointer with absolute 32-bit offset
-    mov dword [pm_jump_target], (0x7E00 + (protected_mode_start - stage2_start))
-    mov word  [pm_jump_target + 4], CODE_SEG
     jmp dword far [pm_jump_target]
 
 
@@ -352,6 +383,96 @@ stage2_disk_capacity_error:
     call serial_write
     jmp stage2_hang
 
+; Optional fault injection driven by the test harness. The case id is patched
+; into the boot-sector padding before boot; production images carry zero.
+apply_boot_test_injection:
+    cmp dword [BOOT_TEST_MARKER], BOOT_TEST_MAGIC
+    jne .done
+    mov al, [BOOT_TEST_CASE]
+    test al, al
+    jz .done
+    cmp al, 1
+    je .malformed_e820
+    cmp al, 2
+    je .no_usable_memory
+    cmp al, 3
+    je .oversized_kernel
+    cmp al, 4
+    je .reserved_overlap
+    mov si, msg_injection_unknown
+    call stage2_print
+    mov si, msg_injection_unknown
+    call serial_write
+    jmp stage2_hang
+.malformed_e820:
+    ; Zero the first entry length so map validation rejects it.
+    mov dword [E820_MAP_ADDR + 8], 0
+    mov dword [E820_MAP_ADDR + 12], 0
+    ret
+.no_usable_memory:
+    ; Turn every reported region into reserved memory.
+    mov si, E820_MAP_ADDR
+    mov cx, [BOOT_PARAMS_ADDR + 16]
+.loop_no_usable:
+    mov dword [si + 16], 2
+    add si, E820_ENTRY_SIZE
+    loop .loop_no_usable
+    ret
+.oversized_kernel:
+    ; Claim a kernel image far larger than the disk can hold.
+    mov dword [kernel_sectors], 0x00FFFFFF
+    ret
+.reserved_overlap:
+    ; Append a reserved region that overlaps the kernel staging range.
+    movzx eax, word [BOOT_PARAMS_ADDR + 16]
+    cmp eax, E820_MAX_ENTRIES
+    jae .done
+    imul eax, eax, E820_ENTRY_SIZE
+    add eax, E820_MAP_ADDR
+    mov edi, eax
+    mov dword [edi], 0x00100000
+    mov dword [edi + 4], 0
+    mov dword [edi + 8], 0x00200000
+    mov dword [edi + 12], 0
+    mov dword [edi + 16], 2
+    mov dword [edi + 20], 1
+    inc dword [BOOT_PARAMS_ADDR + 16]
+    ret
+.done:
+    ret
+
+; Reject malformed E820 entries before any of them are trusted.
+validate_e820:
+    mov si, E820_MAP_ADDR
+    mov cx, [BOOT_PARAMS_ADDR + 16]
+    test cx, cx
+    jz .failed
+.check:
+    cmp dword [si + 16], 0
+    je .failed
+    cmp dword [si + 20], 1
+    jne .next
+    mov eax, [si + 8]
+    mov edx, [si + 12]
+    test eax, eax
+    jnz .length_ok
+    test edx, edx
+    jz .failed
+.length_ok:
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .failed
+.next:
+    add si, E820_ENTRY_SIZE
+    loop .check
+    clc
+    ret
+.failed:
+    stc
+    ret
+
 collect_e820:
     mov dword [BOOT_PARAMS_ADDR], BOOT_PARAMS_MAGIC
     mov word [BOOT_PARAMS_ADDR + 4], BOOT_PARAMS_VERSION
@@ -373,6 +494,15 @@ collect_e820:
     mov dword [BOOT_PARAMS_ADDR + 60], 0
     mov dword [BOOT_PARAMS_ADDR + 64], 0
     mov dword [BOOT_PARAMS_ADDR + 68], 0
+
+    ; Version-3 extension: no framebuffer, no signature record, and no TCG2
+    ; event log on the legacy BIOS path yet. The UEFI loader fills the
+    ; framebuffer record from GOP.
+    cld
+    mov di, BOOT_PARAMS_ADDR + 72
+    mov cx, BOOT_PARAMS_SIZE - 72
+    xor al, al
+    rep stosb
 
     mov di, E820_MAP_ADDR
     xor ebx, ebx
@@ -453,7 +583,10 @@ validate_disk_capacity:
     mov edx, [edd_parameters + 20]
     test edx, edx
     jnz .valid
-    cmp eax, 10 + KERNEL_SECTORS
+    mov ecx, [kernel_sectors]
+    add ecx, 10
+    jc .valid
+    cmp eax, ecx
     jb .failed
 .valid:
     clc
@@ -462,11 +595,194 @@ validate_disk_capacity:
     stc
     ret
 
+; ---------------------------------------------------------------------------
+; VBE framebuffer setup
+; ---------------------------------------------------------------------------
+
+; Fill the version-3 framebuffer record with a linear VBE mode. Prefers
+; 1024+ wide 32 bpp, then 800+, then 640+ 32 bpp, then 640+ 24 bpp.
+vbe_configure:
+    pusha
+    push ds
+    push es
+    push fs
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+
+    mov dword [VBE_INFO_ADDR], 'VBE2'
+    mov ax, 0x4F00
+    mov di, VBE_INFO_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .info_ok
+    mov si, msg_vbe_no_info
+    call serial_write
+    jmp .done
+.info_ok:
+    cmp dword [VBE_INFO_ADDR], 'VESA'
+    je .sig_ok
+    mov si, msg_vbe_bad_sig
+    call serial_write
+    jmp .done
+.sig_ok:
+    mov eax, [VBE_INFO_ADDR + 14]
+    mov [vbe_mode_list], eax
+
+    mov word [vbe_min_width], 1024
+    mov byte [vbe_req_bpp], 32
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov word [vbe_min_width], 800
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov word [vbe_min_width], 640
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov byte [vbe_req_bpp], 24
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov si, msg_vbe_no_mode
+    call serial_write
+    jmp .done
+
+.set_mode:
+    mov [vbe_mode_id], cx
+    mov ax, 0x4F02
+    mov bx, cx
+    or bx, VBE_LINEAR_MODE
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .mode_ok
+    mov si, msg_vbe_set_fail
+    call serial_write
+    jmp .done
+.mode_ok:
+
+    ; Re-read the block: firmware may adjust it when setting the mode.
+    mov ax, 0x4F01
+    mov cx, [vbe_mode_id]
+    mov di, VBE_MODE_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .block_ok
+    mov si, msg_vbe_set_fail
+    call serial_write
+    jmp .done
+.block_ok:
+    movzx ebx, word [VBE_MODE_ADDR + 18]   ; XResolution
+    movzx edx, word [VBE_MODE_ADDR + 16]   ; BytesPerScanLine
+    movzx esi, byte [VBE_MODE_ADDR + 25]   ; BitsPerPixel
+    mov eax, ebx
+    imul eax, esi
+    shr eax, 3
+    cmp edx, eax
+    jb .done
+    mov eax, [VBE_MODE_ADDR + 40]          ; PhysBasePtr
+    test eax, eax
+    jz .done
+
+    mov [BOOT_PARAMS_ADDR + 72], eax
+    mov dword [BOOT_PARAMS_ADDR + 76], 0
+    mov [BOOT_PARAMS_ADDR + 80], ebx
+    movzx ecx, word [VBE_MODE_ADDR + 20]   ; YResolution
+    mov [BOOT_PARAMS_ADDR + 84], ecx
+    mov [BOOT_PARAMS_ADDR + 88], edx
+    mov al, [VBE_MODE_ADDR + 25]
+    mov [BOOT_PARAMS_ADDR + 92], al
+    mov byte [BOOT_PARAMS_ADDR + 93], 1
+    mov si, msg_vbe_ok
+    call serial_write
+.done:
+    pop fs
+    pop es
+    pop ds
+    popa
+    ret
+
+; Scan the VBE mode list for the first linear graphics mode that is at least
+; [vbe_min_width] wide, 480 tall, and exactly [vbe_req_bpp] bits per pixel.
+; Returns the mode id in CX, or 0xFFFF.
+vbe_find_mode:
+    pusha
+    mov eax, [vbe_mode_list]
+    mov [vbe_mode_cursor], eax
+.scan:
+    mov ax, [vbe_mode_cursor + 2]
+    mov fs, ax
+    mov si, [vbe_mode_cursor]
+    mov ax, fs:[si]
+    cmp ax, 0xFFFF
+    je .not_found
+    mov [vbe_mode_id], ax
+    add word [vbe_mode_cursor], 2
+    jnc .no_wrap
+    add word [vbe_mode_cursor + 2], 0x1000
+.no_wrap:
+    mov ax, 0x4F01
+    mov cx, [vbe_mode_id]
+    mov di, VBE_MODE_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    jne .next
+
+    ; Require supported + graphics + linear-framebuffer attributes.
+    mov ax, [VBE_MODE_ADDR]
+    and ax, 0x0091
+    cmp ax, 0x0091
+    jne .next
+    mov al, [VBE_MODE_ADDR + 25]
+    cmp al, [vbe_req_bpp]
+    jne .next
+    mov ax, [VBE_MODE_ADDR + 18]
+    cmp ax, [vbe_min_width]
+    jb .next
+    cmp ax, 4096
+    ja .next
+    mov ax, [VBE_MODE_ADDR + 20]
+    cmp ax, 480
+    jb .next
+    mov eax, [VBE_MODE_ADDR + 40]
+    test eax, eax
+    jz .next
+    mov cx, [vbe_mode_id]
+    jmp .done
+.next:
+    jmp .scan
+.not_found:
+    mov cx, 0xFFFF
+.done:
+    mov [vbe_mode_id], cx
+    popa
+    mov cx, [vbe_mode_id]
+    ret
+
 stage2_hang:
     hlt
     jmp stage2_hang
 
 stage2_boot_drive:     db 0
+kernel_sectors:        dd KERNEL_SECTORS
+vbe_mode_list:         dd 0
+vbe_mode_cursor:       dd 0
+vbe_mode_id:           dw 0xFFFF
+vbe_min_width:         dw 640
+vbe_req_bpp:           db 32
+msg_vbe_no_info:       db "[BOOT] VBE controller query failed", 13, 10, 0
+msg_vbe_bad_sig:       db "[BOOT] VBE signature mismatch", 13, 10, 0
+msg_vbe_no_mode:       db "[BOOT] VBE no linear mode", 13, 10, 0
+msg_vbe_set_fail:      db "[BOOT] VBE set mode failed", 13, 10, 0
+msg_vbe_ok:            db "[BOOT] VBE mode set", 13, 10, 0
+msg_injection_unknown: db "[BOOT] Unknown boot test injection", 13, 10, 0
 msg_serial_start:      db "[BOOT] Stage2 starting", 13, 10, 0
 msg_serial_2:          db "[BOOT] After VGA print", 13, 10, 0
 msg_serial_a20:        db "[BOOT] Before A20", 13, 10, 0
@@ -524,20 +840,6 @@ align 4
 edd_parameters:
     dw 0x1E
     times 28 db 0
-
-setup_vesa_mode:
-    ; Simple VESA setup - try basic mode or skip
-    ; Set text mode first to ensure we have a working display
-    mov ax, 0x0003
-    int 0x10
-    
-    ; Try to set a simple VESA mode (optional)
-    mov ax, 0x4F02
-    mov bx, 0x4112         ; Mode 0x112 (640x480x32) with LFB bit
-    int 0x10
-    ; Don't check result - if it fails, we'll use text mode
-    ret
-
 
 ; ========== 32-bit Protected Mode ==========
 BITS 32
@@ -788,3 +1090,9 @@ CODE_SEG    equ gdt_code_32 - gdt_start
 DATA_SEG    equ gdt_data_32 - gdt_start
 CODE64_SEG  equ gdt_code_64 - gdt_start
 DATA64_SEG  equ gdt_data_64 - gdt_start
+
+; Stage 1 loads exactly 8 sectors of stage 2. Fail the build rather than boot a
+; truncated stage 2 if the payload outgrows that window.
+%if (($-$$) - 512) > (8 * 512)
+%error "stage 2 exceeds the 8 sectors loaded by stage 1"
+%endif

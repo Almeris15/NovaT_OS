@@ -50,7 +50,7 @@ The smoke-test memory size is configurable in QEMU; the boot contract has been e
 make smoke-test SMOKE_MEMORY=32M
 ```
 
-See the [BIOS boot contract](BOOT_CONTRACT.md) for entry registers, image placement, E820 handling, and allocator reservations.
+See the [BIOS boot contract](../reference/BOOT_CONTRACT.md) for entry registers, image placement, E820 handling, and allocator reservations.
 
 ## Build and test the UEFI removable-media image
 
@@ -83,7 +83,7 @@ make BUILD_DIR=out/uefi-retry UEFI_TEST_STALE_KEY=1 uefi-smoke-test
 
 This OVMF profile has Secure Boot disabled and is VM-only; it does not establish
 USB compatibility on physical hardware. See the [shared BIOS/UEFI boot
-contract](BOOT_CONTRACT.md) for the handoff and normalized memory-map rules.
+contract](../reference/BOOT_CONTRACT.md) for the handoff and normalized memory-map rules.
 
 ## Run the verified QEMU profile
 
@@ -118,4 +118,4 @@ This creates files under `user_prog/build/`; it does not install them into `buil
 - Normal boot does not initialize and mount the storage/VFS stack.
 - User-mode, syscall, filesystem, and process features are not covered by the QEMU shell smoke test.
 
-See [Project Status](PROJECT_STATUS.md), [Deployment](DEPLOYMENT.md), and the [Roadmap](ROADMAP.md) for the current boundaries and next steps.
+See [Project Status](PROJECT_STATUS.md), [Deployment](DEPLOYMENT.md), and the [Roadmap](../ROADMAP.md) for the current boundaries and next steps.

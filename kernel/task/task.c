@@ -12,19 +12,6 @@
 #include <mm/paging.h>
 #include <task/signal.h>
 
-/* Small hex printer for debug output */
-static void serial_puthex64(uint64_t v) {
-    char buf[19];
-    const char *hex = "0123456789ABCDEF";
-    buf[0] = '0'; buf[1] = 'x';
-    for (int i = 0; i < 16; ++i) {
-        buf[17 - i] = hex[v & 0xF];
-        v >>= 4;
-    }
-    buf[18] = '\0';
-    serial_puts(buf);
-}
-
 /* Task list */
 task_t* task_head = NULL;
 static task_t* task_tail = NULL;
@@ -43,7 +30,10 @@ task_t* task_create(const char* name) {
     task->state = TASK_READY;
     task->priority = 10;
     task->stack = (uint8_t*)malloc(8192);
-    if (!task->stack) return NULL;
+    if (!task->stack) {
+        free(task);
+        return NULL;
+    }
     task->stack_size = 8192;
     task->context.rsp = (uint64_t)task->stack + task->stack_size - sizeof(uint64_t);
     task->context.rbp = task->context.rsp;
@@ -68,10 +58,18 @@ void task_set_entry(task_t* task, void (*entry)(void)) {
 }
 
 /* Set task to user mode */
-void task_set_usermode(task_t* task) {
-    if (!task) return;
+int task_set_usermode(task_t* task) {
+    if (!task) return -1;
+    page_table_t* page_table = vmm_create_page_table();
+    if (!page_table) {
+        serial_puts("[task] Failed to create user address space\n");
+        return -1;
+    }
     task->ring = 3;
-    task->page_table = vmm_create_page_table();
+    task->page_table = page_table;
+    task->user_stack_top = 0x7FFFFFF000ULL;
+    task->user_stack_base = task->user_stack_top;
+    return 0;
 }
 
 /* Get task by PID */
@@ -108,6 +106,10 @@ void task_unblock(task_t* task) {
 void task_delete(uint32_t pid) {
     task_t* task = task_get(pid);
     if (!task) return;
+    if (task == current_task) {
+        serial_puts("[task] Refusing to delete the running task\n");
+        return;
+    }
 
     task_t* prev = task_head;
     if (task == task_head) {
@@ -117,6 +119,10 @@ void task_delete(uint32_t pid) {
         if (prev) prev->next = task->next;
     }
     if (task_tail == task) task_tail = prev;
+    if (task->page_table) {
+        vmm_destroy_page_table((page_table_t*)task->page_table);
+        task->page_table = NULL;
+    }
     free(task->stack);
     free(task);
 }
@@ -166,14 +172,6 @@ void scheduler_start(task_t* first_task) {
      * during context switch setup, which would corrupt scheduler state. */
     __asm__ __volatile__("cli" ::: "memory");
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    serial_puts("[dbg] scheduler_start: task=");
-    serial_puts(first_task->name);
-    serial_puts(" ring=");
-    serial_putc('0' + first_task->ring);
-    serial_puts(" page_table=");
-    serial_puthex64((uint64_t)first_task->page_table);
-    serial_puts("\r\n");
-
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 
     current_task = first_task;

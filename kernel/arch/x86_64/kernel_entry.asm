@@ -23,7 +23,6 @@ _start:
     
     ; Setup 64-bit stack (RSP) to our kernel stack top
     lea rsp, [rel kernel_stack_top]
-    sub rsp, 8
 
     ; Install our own GDT + TSS (for IST on #DF) first
     call setup_gdt_tss

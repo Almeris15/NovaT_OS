@@ -45,4 +45,4 @@ tested QEMU profile; neither image is validated for physical installation.
 
 ## Safe future hardware testing
 
-Bare-metal testing is a roadmap goal, not a current deployment instruction. Before attempting it, the project must document a specific reference machine, a removable-media boot format, diagnostics, and a recovery procedure. Initial tests should boot read-only from removable media and must not repartition or write to internal disks. See [Roadmap](ROADMAP.md).
+Bare-metal testing is a roadmap goal, not a current deployment instruction. Before attempting it, the project must document a specific reference machine, a removable-media boot format, diagnostics, and a recovery procedure. Initial tests should boot read-only from removable media and must not repartition or write to internal disks. See [Roadmap](../ROADMAP.md).

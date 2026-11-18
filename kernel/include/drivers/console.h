@@ -34,4 +34,7 @@ void console_get_cursor(uint8_t* x, uint8_t* y);
 void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg);
 void console_printf(const char* fmt, ...);
 
+/* Mark framebuffer console as available (called by framebuffer_init) */
+void console_set_fb_available(int available);
+
 #endif

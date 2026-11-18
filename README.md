@@ -17,6 +17,9 @@ has not been verified.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
+- CI runs the build, a pinned-toolchain check, `make test`, `make uefi-smoke-test`,
+  `make uefi-map-test`, and `make bootloader-test`; each run records its tool versions
+  and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
 boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
@@ -79,9 +82,12 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, and shell scheduling. |
 | `make user` | Build standalone programs from `user_prog/`; does not package them into the OS image. |
 | `make user_progs` | Build the embedded hello ELF object used by the kernel image. |
-| `make bootloader-test` | Test BIOS loader short reads, undersized disks, and invalid kernel signatures. |
+| `make bootloader-test` | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile. |
 | `make uefi-image` | Build the UEFI removable-media image. |
 | `make uefi-smoke-test` | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed. |
+| `make uefi-map-test` | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages. |
+| `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
+| `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make run` | Run the BIOS image in the configured QEMU profile. |
 | `make run-serial` | Run QEMU with serial logging to `build/log/serial.log`. |
 | `make debug` | Start QEMU paused for GDB on port 1234. |
@@ -90,6 +96,40 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 `make test` uses the embedded hello executable; it does not prove that standalone
 programs can be launched from disk. The user programs have a separate Makefile and
 are not installed into the boot image.
+
+### VirtualBox (experimental BIOS testing)
+
+VirtualBox is not yet a verified project test profile. The steps below are a
+manual experiment using the BIOS raw disk image; they do not establish general
+VirtualBox compatibility. Do not use the ISO target for booting.
+
+On Windows, from PowerShell in the repository root, build and run the known QEMU
+BIOS smoke test first. This also produces `build\os.img`:
+
+```powershell
+docker run --rm -v "${PWD}:/src" novatos-build make smoke-test
+
+VBoxManage convertfromraw "build\os.img" "build\NovaT_OS-vbox.vdi" --format VDI
+# or with full path eg. "C:\Program Files\Oracle\VirtualBox\VboxManage.exe"
+```
+
+If that VDI filename already exists or VirtualBox reports that it is not unique,
+choose a different output filename. In VirtualBox 7.x:
+
+1. Create a VM with type **Other/Unknown (64-bit)**, one CPU, and 128 MiB RAM.
+2. Choose **Do not add a virtual hard disk** in the creation wizard.
+3. In **Settings > System > Motherboard**, leave EFI disabled and put **Hard Disk**
+   first in the boot order.
+4. In **Settings > Storage**, attach the new VDI as an **existing hard disk** on
+   an IDE controller (primary master if available). Do not attach it as an optical
+   drive.
+5. Start the VM, click inside its window to capture the keyboard, and try `help`.
+   Backspace should erase the character before the cursor.
+
+For serial diagnostics, enable COM1 and select **Raw File**, using an absolute
+host path for the log file. The shell's `/mem` files are volatile; this test does
+not verify persistent disk writes. If the VM fails to boot or accept input, record
+the VirtualBox version, firmware setting, storage controller, and serial output.
 
 ## Kernel shell
 
@@ -137,9 +177,12 @@ POSIX or Linux-compatible behavior.
 ## Limitations
 
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
-- Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified.
-- ATA is initialized and registered, but storage I/O and DMA are unverified.
-- IRQ1 is masked in normal boot, so keyboard input is not verified.
+- Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified,
+  and writes use an in-memory CoW path that never reaches disk.
+- ATA is initialized and registered, but storage I/O and DMA are unverified. There is
+  no AHCI, xHCI/USB, or functional NVMe driver.
+- No Secure Boot signing, TPM driver, or measured boot support exists yet.
+- IRQ1 is unmasked at scheduler start, but keyboard input is not yet verified.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
   remain fatal.
@@ -154,10 +197,12 @@ POSIX or Linux-compatible behavior.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Long-term vision](docs/LONG_TERM_VISION.md)
+- [Documentation index](docs/README.md)
 - [Boot contract](docs/reference/BOOT_CONTRACT.md)
 - [User-mode programming](docs/reference/USER_MODE_PROGRAMMING.md)
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
 - [Debugging](docs/reference/DEBUGGING.md)
 - [Musl porting](docs/reference/MUSL_PORTING.md)
+- [Hardware support matrix](docs/reference/HARDWARE_MATRIX.md)
 - [User program README](user_prog/README.md)

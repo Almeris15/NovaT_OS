@@ -10,6 +10,14 @@
 #define ACPI_SIGNATURE_FADT   "FACP"
 #define ACPI_SIGNATURE_MADT   "APIC"
 #define ACPI_SIGNATURE_DSDT   "DSDT"
+
+/* MADT entry types */
+#define MADT_TYPE_LOCAL_APIC             0
+#define MADT_TYPE_IOAPIC                 1
+#define MADT_TYPE_INTERRUPT_SOURCE       2
+#define MADT_TYPE_NMI_SOURCE             3
+#define MADT_TYPE_LOCAL_APIC_NMI         4
+#define MADT_TYPE_LOCAL_APIC_ADDRESS_OVR 5
 #define ACPI_SIGNATURE_SSDT   "SSDT"
 #define ACPI_SIGNATURE_SBST   "SBST"
 #define ACPI_SIGNATURE_PRT    "_PRT"
@@ -103,22 +111,6 @@ typedef struct {
     uint8_t  reserved2;
 } fadt_t;
 
-/* MADT (Multiple APIC Description Table) */
-typedef struct {
-    uint16_t signature;
-    uint16_t length;
-    uint8_t  revision;
-    uint8_t  checksum;
-    char     oem_id[6];
-    uint16_t oem_table_id;
-    uint8_t  oem_revision;
-    uint32_t creator_id;
-    uint32_t creator_revision;
-    uint32_t local_apic_address;
-    uint32_t flags;
-    /* APIC entries follow */
-} madt_t;
-
 /* ACPI table header (common to all tables) */
 typedef struct {
     char     signature[4];
@@ -131,6 +123,57 @@ typedef struct {
     uint32_t creator_id;
     uint32_t creator_revision;
 } acpi_table_header_t;
+
+/* MADT (Multiple APIC Description Table) */
+typedef struct {
+    acpi_table_header_t header;
+    uint32_t local_apic_address;
+    uint32_t flags;
+    /* APIC entries follow */
+} __attribute__((packed)) madt_t;
+
+/* MADT entry header */
+typedef struct {
+    uint8_t type;
+    uint8_t length;
+} __attribute__((packed)) madt_entry_header_t;
+
+/* Processor Local APIC (type 0) */
+typedef struct {
+    uint8_t  type;      /* MADT_TYPE_LOCAL_APIC */
+    uint8_t  length;
+    uint8_t  processor_id;
+    uint8_t  apic_id;
+    uint32_t flags;     /* bit 0: enabled, bit 1: online capable */
+} __attribute__((packed)) madt_local_apic_t;
+
+/* IO APIC (type 1) */
+typedef struct {
+    uint8_t  type;                   /* MADT_TYPE_IOAPIC */
+    uint8_t  length;
+    uint8_t  ioapic_id;
+    uint8_t  reserved;
+    uint32_t ioapic_address;
+    uint32_t global_system_interrupt_base;
+} __attribute__((packed)) madt_ioapic_t;
+
+/* Interrupt Source Override (type 2) */
+typedef struct {
+    uint8_t  type;                   /* MADT_TYPE_INTERRUPT_SOURCE (IRQ type) */
+    uint8_t  length;
+    uint8_t  bus;
+    uint8_t  source;                 /* IRQ source */
+    uint32_t global_system_interrupt;
+    uint16_t flags;                  /* IRQ flags (polarity/trigger mode) */
+} __attribute__((packed)) madt_interrupt_source_t;
+
+/* NMI Source (type 3) */
+typedef struct {
+    uint8_t  type;                   /* MADT_TYPE_NMI_SOURCE */
+    uint8_t  length;
+    uint16_t flags;
+    uint32_t global_system_interrupt;
+} __attribute__((packed)) madt_nmi_source_t;
 
 /* PIRQ routing entry (_PRT) */
 typedef struct {
@@ -184,6 +227,18 @@ fadt_t* acpi_parse_fadt(void);
 
 /* Parse MADT */
 madt_t* acpi_parse_madt(void);
+
+/* Walk MADT entries and discover local APICs / IOAPICs / interrupt sources */
+int acpi_parse_madt_entries(madt_t* madt);
+
+/* Get the local APIC physical address discovered from the MADT */
+uint32_t acpi_get_local_apic_address(void);
+
+/* Get the IOAPIC physical address discovered from the MADT */
+uint32_t acpi_get_ioapic_address(void);
+
+/* Print RSDP, FADT and MADT table info to serial (with bounds checking) */
+void acpi_print_table_info(void);
 
 /* Parse PCI routes from _PRT */
 int acpi_parse_prt(acpi_irq_entry_t* entries, int max_entries);

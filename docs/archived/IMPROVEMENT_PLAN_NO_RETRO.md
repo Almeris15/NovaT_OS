@@ -1,5 +1,11 @@
 # NovaT_OS Improvement Plan: Aligning with "OS Without Retrocompatibility" Philosophy
 
+> **Archived (superseded).** Retained for history. Current scope and milestones are
+> in [../ROADMAP.md](../ROADMAP.md); current evidence is in
+> [../STATUS_MATRIX.md](../STATUS_MATRIX.md). This plan's priorities (UEFI-only,
+> immediate Secure Boot, Rust migration, capability API) do not reflect the
+> committed roadmap.
+
 **Date:** September 4, 2026  
 **Status:** All Critical/High/Medium Complete, Planning Next Cycle  
 **Reference Document:** `docs/OS_Without_Retrocompatibility.md`

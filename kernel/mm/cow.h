@@ -12,9 +12,6 @@
    - This makes fork() O(1) instead of O(n*pages)
 */
 
-/* Extend PTE flags */
-#define PTE_COW        (1 << 9)  /* Copy-on-Write flag (unused bit in standard x86-64) */
-
 /* CoW page tracking per physical page */
 typedef struct {
     uint64_t paddr;      /* Physical address */
@@ -36,7 +33,7 @@ int cow_handle_fault(uint64_t vaddr);
 void cow_incref(uint64_t paddr);
 
 /* Decrement reference count and free if zero */
-void cow_decref(uint64_t paddr);
+int cow_decref(uint64_t paddr);
 
 /* Mark all pages in a cloned page table as CoW */
 void cow_mark_shared_pages(page_table_t* pt);

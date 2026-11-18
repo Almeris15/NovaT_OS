@@ -315,11 +315,11 @@ For position P, size S:
 
 ### Phase 1 Write Support (In-Memory)
 
-Phase 1 in-memory CoW write support is documented in **[ARCHITECTURE.md §7](ARCHITECTURE.md#7-filesystem-architecture)**. This document focuses on the on-disk format; write support does not modify on-disk structures.
+Phase 1 in-memory CoW write support is documented in **[ARCHITECTURE.md §7](../ARCHITECTURE.md#7-filesystem-architecture)**. This document focuses on the on-disk format; write support does not modify on-disk structures.
 
 ### Block Cache Integration
 
-The block cache layer is documented in **[ARCHITECTURE.md §6](ARCHITECTURE.md#6-memory-management)**. All disk reads go through `block_cache_read()` (64-entry LRU with writeback).
+The block cache layer is documented in **[ARCHITECTURE.md §6](../ARCHITECTURE.md#6-memory-management)**. All disk reads go through `block_cache_read()` (64-entry LRU with writeback).
 
 ---
 
@@ -375,7 +375,7 @@ if (memcmp(calc, expected, 32) != 0) fail;
 - [Btrfs Wiki - Disk Format](https://btrfs.wiki.kernel.org/index.php/Disk_Format)
 - [Btrfs Source - fs/btrfs/disk-io.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/btrfs/disk-io.c)
 - `kernel/fs/btrfs.c`, `kernel/fs/btrfs_tree.c`, `kernel/fs/btrfs.h`
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Btrfs read/write paths, block cache, Phase 1 CoW
+- **[ARCHITECTURE.md](../ARCHITECTURE.md)** — Btrfs read/write paths, block cache, Phase 1 CoW
 
 ---
 

@@ -450,11 +450,11 @@ every operation is fully implemented; the tested calls are listed in
 [STATUS_MATRIX.md](./STATUS_MATRIX.md). `getenv()` and `setenv()` are implemented in
 the user libc's local environment array, not as kernel syscalls or IPC.
 
-The intended user-call convention supplies up to six arguments in `RDI`, `RSI`,
-`RDX`, `R10`, `R8`, and `R9`. The current `syscall_entry` assembly bridge does not
-correctly forward arguments 4–6 to the C dispatcher; only calls using the first
-three arguments are established by `make test`. In particular, do not rely on
-multi-argument operations such as `SYS_MMAP` until this bridge is corrected.
+The user-call convention supplies up to six arguments in `RDI`, `RSI`, `RDX`,
+`R10`, `R8`, and `R9`. `syscall_entry` forwards these to the C dispatcher and passes
+the saved context separately on the stack. `make test` exercises all six arguments
+through anonymous `SYS_MMAP`; file-backed mapping and other multi-argument calls
+still need dedicated coverage.
 
 - `IA32_LSTAR` = `syscall_entry`
 - `IA32_STAR` is configured with kernel selector `0x08` and user selector base `0x18`;
@@ -589,17 +589,18 @@ Per-Task Page Tables (kernel/mm/vmm.c)
 
 ### Page Fault Handling
 
-For a non-present fault below the lower-half user limit, the handler allocates and
-zeroes a writable, non-executable page. The embedded test exercises this path by
-touching previously unmapped addresses in its user stack region. This is not a full
-VMA policy: other absent addresses in the lower user range are also demand-mapped.
+For a non-present fault, the handler allocates and zeroes a writable, non-executable
+page only when it is within the current task's declared downward-growing stack
+range. Stack growth is limited to 8 MiB, with a guard page at the lower boundary.
+Other absent user addresses terminate the faulting task; this is not a full VMA
+policy for `mmap` or other arbitrary regions.
 
 ```bash
 vmm_page_fault_handler(err_code, cr2)
     │
-    ├── Non-present lower-half address:
+    ├── Non-present address within declared user stack:
+    │     → Enforce stack bounds and guard page
     │     → Allocate, zero and map a user page (writable, NX)
-    │     → Apply stack-bound checks when the configured stack range matches
     ├── Present, write-protected user page marked PTE_COW:
     │     → cow_handle_fault() copies or makes the page writable
     ├── Other lower-half user fault:
@@ -632,13 +633,11 @@ Crypto (kernel/lib/crypto.c)
 
 ```bash
 User stack-region fault at address X:
-  if X is a non-present lower-half address:
+  if X is within the declared stack bounds and is not the guard page:
       → Demand-map a writable, NX page
-  if configured stack bounds apply:
-      → Enforce the handler's guard and 8 MiB growth checks
 
-The QEMU test verifies demand allocation in the stack region, not all guard-page or
-out-of-range stack cases.
+The QEMU test verifies downward stack growth, page persistence, and termination at
+the bottom guard page. Other out-of-range fault cases are not separately tested.
 ```
 
 ---
@@ -870,7 +869,10 @@ disk I/O, DMA operation, or Btrfs reads.
 ```bash
 ┌───────────────────────────────────────────────┐
 │ framebuffer.c / console.c                     │
-│ VGA text mode 80x25                           │
+│ Linear framebuffer from boot_params_t.fb      │
+│ VBE (BIOS) or GOP (UEFI), 15/16/24/32 bpp     │
+│ Mapped uncached; write/read self-test at boot │
+│ VGA text mode 80x25 remains the fallback      │
 │ Formatted output with 9 format specifiers     │
 │ Front page display with NovaT branding        │
 └───────────────────────────────────────────────┘
@@ -1192,6 +1194,7 @@ current verified/unverified boundary and known limitations.
 
 | Date | Changes |
 | ---------- | ------- |
+| 2026-11-16 | Documented firmware-backed reservations, address-space reclamation, bounded stack demand paging, and six-argument mmap integration coverage. |
 | 2026-11-15 | Audited architecture claims against the current source; corrected the boot sequence, syscall return path/ABI and argument-forwarding limitation, scheduler policy, task privilege levels, memory limits, page-fault behavior, driver status, and source paths. |
 | 2026-11-15 | Documented the `make test` evidence for fork/CoW, demand paging, ring-3 signal delivery/return, and pipe transfer; separated those results from unverified Btrfs and hardware paths. |
 | 2026-11-09 | Added the source-tree map and documented the boot contract, public-header layout, and kernel/debug sources. |

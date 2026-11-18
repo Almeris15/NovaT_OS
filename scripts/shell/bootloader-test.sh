@@ -42,6 +42,7 @@ run_rejection_case() {
   local name="$1"
   local image="$2"
   local expected="$3"
+  local memory="${4:-32M}"
   local serial_log="$log_dir/bootloader-$name.serial.log"
   local qemu_log="$log_dir/bootloader-$name.qemu.log"
 
@@ -49,7 +50,7 @@ run_rejection_case() {
   "$qemu_cmd" \
     -machine pc -accel tcg -cpu qemu64 \
     -drive "if=ide,media=disk,format=raw,file=$image" \
-    -boot c -m 32M -display none -monitor none \
+    -boot c -m "$memory" -display none -monitor none \
     -serial "file:$serial_log" -no-reboot > "$qemu_log" 2>&1 &
   qemu_pid=$!
 
@@ -80,6 +81,43 @@ run_rejection_case() {
 
 kernel_bytes="$(wc -c < "$kernel_bin")"
 kernel_sectors=$(((kernel_bytes + 511) / 512))
+
+# Map-injection cases patch the case id into the boot-sector marker. Verify the
+# marker first so a layout change cannot silently make these cases no-ops.
+injection_offset=$((0x1F4))
+marker="$(dd if="$img_path" bs=1 skip=$((0x1F0)) count=4 status=none | od -An -tx1 | tr -d ' \n')"
+if [[ "$marker" != "54455354" ]]; then
+  echo "[bootloader-test] ERROR: boot injection marker not found in $img_path (got '$marker')." >&2
+  exit 1
+fi
+
+make_injection_image() {
+  local case_id="$1"
+  local output="$2"
+  cp "$img_path" "$output"
+  printf "\\x$(printf '%02x' "$case_id")" |
+    dd of="$output" bs=1 seek="$injection_offset" conv=notrunc status=none
+}
+
+make_injection_image 1 "$temp_dir/malformed-e820.img"
+run_rejection_case malformed-e820 "$temp_dir/malformed-e820.img" \
+  "[BOOT] E820 map unavailable or malformed"
+
+make_injection_image 2 "$temp_dir/no-usable-memory.img"
+run_rejection_case no-usable-memory "$temp_dir/no-usable-memory.img" \
+  "[BOOT] Kernel memory is not usable RAM"
+
+make_injection_image 3 "$temp_dir/oversized-kernel.img"
+run_rejection_case oversized-kernel "$temp_dir/oversized-kernel.img" \
+  "[BOOT] Disk too small or invalid sector size"
+
+make_injection_image 4 "$temp_dir/reserved-overlap.img"
+run_rejection_case reserved-overlap "$temp_dir/reserved-overlap.img" \
+  "[boot] Kernel rejected unsafe boot parameters"
+
+# 16 MiB is below the supported minimum and must be rejected by the kernel.
+run_rejection_case low-memory-profile "$img_path" \
+  "[boot] Insufficient usable memory" 16M
 
 dd if="$img_path" of="$temp_dir/stage1-only.img" bs=512 count=1 status=none
 run_rejection_case stage1-short-read "$temp_dir/stage1-only.img" "Disk error!"

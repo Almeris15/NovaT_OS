@@ -7,7 +7,28 @@
 #define PCI_CONFIG_ADDRESS  0xCF8
 #define PCI_CONFIG_DATA     0xCFC
 
-/* PCI Device Classes */
+/* PCI Device Classes (base class codes) */
+#define PCI_CLASS_UNCLASSIFIED     0x00
+#define PCI_CLASS_STORAGE          0x01
+#define PCI_CLASS_NETWORK          0x02
+#define PCI_CLASS_DISPLAY          0x03
+#define PCI_CLASS_MULTIMEDIA       0x04
+#define PCI_CLASS_MEMORY           0x05
+#define PCI_CLASS_BRIDGE           0x06
+#define PCI_CLASS_COMMUNICATION    0x07
+#define PCI_CLASS_SYSTEM           0x08
+#define PCI_CLASS_INPUT            0x09
+#define PCI_CLASS_DOCKING          0x0A
+#define PCI_CLASS_PROCESSOR        0x0B
+#define PCI_CLASS_SERIAL_BUS       0x0C
+#define PCI_CLASS_WIRELESS         0x0D
+#define PCI_CLASS_INTELLIGENT_IO   0x0E
+#define PCI_CLASS_SATELLITE        0x0F
+#define PCI_CLASS_ENCRYPTION       0x10
+#define PCI_CLASS_DATA_ACQUISITION 0x11
+#define PCI_CLASS_DEVICE           0xFF  /* Device does not fit any defined class */
+
+/* PCI Device Classes (class/subclass combinations) */
 #define PCI_CLASS_STORAGE_IDE  0x0101  /* IDE controller */
 
 /* PCI Header Type 0 offsets */
@@ -32,6 +53,9 @@
 #define PCI_INTERRUPT_LINE 0x3C
 #define PCI_INTERRUPT_PIN  0x3D
 
+/* PCI Header Type flags */
+#define PCI_HEADER_TYPE_MULTIFUNCTION 0x80  /* Bit 7: multi-function device */
+
 /* Bus Master IDE BAR (usually BAR4 for IDE controllers) */
 #define PCI_BAR_BMIDE      PCI_BAR4
 
@@ -45,6 +69,28 @@
 #define PCI_CMD_PARITY      0x40
 #define PCI_CMD_SERR        0x80
 #define PCI_CMD_FAST_B2B    0x100
+
+/* Maximum number of PCI devices the enumeration buffer can hold */
+#define PCI_MAX_DEVICES 256
+
+/*
+ * PCI device information gathered during enumeration.
+ */
+typedef struct {
+    uint8_t bus;
+    uint8_t device;
+    uint8_t function;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint8_t class_code;
+    uint8_t subclass;
+    uint8_t prog_if;
+    uint8_t revision_id;
+    uint8_t header_type;
+    uint32_t bars[6];
+    uint8_t irq_line;
+    uint8_t irq_pin;
+} pci_device_t;
 
 /* Read PCI config dword */
 static inline uint32_t pci_read_dword(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset) {
@@ -85,5 +131,21 @@ uint16_t pci_get_bmide_base(uint8_t bus, uint8_t device, uint8_t func);
 
 /* Enable bus mastering on PCI device */
 void pci_enable_bus_master(uint8_t bus, uint8_t device, uint8_t func);
+
+/*
+ * Enumerate all PCI devices on all buses.
+ *
+ * Scans every bus/device/function and fills the devices array with the
+ * configuration of every device whose vendor ID is not 0xFFFF.
+ * Returns the number of devices found (never more than max_devices).
+ * If devices is NULL or max_devices is <= 0, returns 0.
+ */
+int pci_enumerate_all(pci_device_t* devices, int max_devices);
+
+/* Print a single PCI device's information to serial. */
+void pci_print_device(const pci_device_t* dev);
+
+/* Enumerate all PCI devices and report them to serial. */
+void pci_enumerate_and_report(void);
 
 #endif

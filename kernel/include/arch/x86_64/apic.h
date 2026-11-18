@@ -2,6 +2,7 @@
 #define _ARCH_APIC_H
 
 #include <stdint.h>
+#include <arch/x86_64/msr.h>
 
 /* Local APIC (xAPIC/x2APIC) */
 
@@ -132,6 +133,17 @@
 /* I/O APIC base (typically 0xFEC00000) */
 extern volatile uint32_t* ioapic_base;
 
+/* Read/write an I/O APIC register through the index/data register pair. */
+static inline uint32_t ioapic_read(uint32_t reg) {
+    *(volatile uint32_t *)((uintptr_t)ioapic_base + IOAPIC_REGSEL) = reg;
+    return *(volatile uint32_t *)((uintptr_t)ioapic_base + IOAPIC_WINDOW);
+}
+
+static inline void ioapic_write(uint32_t reg, uint32_t val) {
+    *(volatile uint32_t *)((uintptr_t)ioapic_base + IOAPIC_REGSEL) = reg;
+    *(volatile uint32_t *)((uintptr_t)ioapic_base + IOAPIC_WINDOW) = val;
+}
+
 /* APIC access functions */
 static inline uint32_t apic_read(uint32_t reg) {
     return *(volatile uint32_t*)(APIC_BASE_DEFAULT + reg);
@@ -148,8 +160,8 @@ static inline void apic_eoi(void) {
 /* Initialize local APIC */
 void lapic_init(void);
 
-/* Initialize I/O APIC */
-void ioapic_init(void);
+/* Initialize I/O APIC at the given MMIO base address */
+void ioapic_init(uint32_t ioapic_addr);
 
 /* Send IPI */
 void lapic_send_ipi(uint32_t apic_id, uint8_t vector, uint8_t delivery_mode);

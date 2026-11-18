@@ -10,6 +10,7 @@
 #include <task/task.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
+#include <arch/x86_64/apic.h>
 #include <drivers/serial.h>
 #include <arch/x86_64/pic.h>
 #include <panic.h>
@@ -21,6 +22,8 @@
 #include <fs/btrfs.h>
 #include <exec/elf.h>
 #include "boot_contract.h"
+#include <drivers/acpi.h>
+#include <drivers/pci.h>
 
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
@@ -36,6 +39,67 @@ extern char _hello_embed_end[];
 #include <debug/kgdb.h>
 #include <debug/kdump.h>
 #include <string.h>
+
+#define FB_PAGE_SIZE 4096ULL
+
+/* Map the firmware framebuffer into the identity window with caching disabled.
+ * The boot page tables already cover 0-4 GiB, but mapping explicitly replaces
+ * the bootloader's write-back huge pages with 4 KiB entries that set PCD. */
+static int map_boot_framebuffer(const boot_fb_info_t* fb) {
+    page_table_t* current = vmm_get_current_page_table();
+    if (!current) return 0;
+
+    uint64_t start = fb->base & ~(FB_PAGE_SIZE - 1);
+    uint64_t size = (uint64_t)fb->pitch * fb->height;
+    if (size == 0) return 0;
+    uint64_t end = (fb->base + size + FB_PAGE_SIZE - 1) & ~(FB_PAGE_SIZE - 1);
+
+    for (uint64_t address = start; address < end; address += FB_PAGE_SIZE) {
+        if (vmm_map_page(current, address, address,
+                         PTE_PRESENT | PTE_WRITE | PTE_NOCACHE) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Initialize the framebuffer console from the boot handoff. Falls back to the
+ * VGA text console if the record is absent or the mapping does not verify. */
+static void init_boot_framebuffer(const boot_params_t* boot_params) {
+    if (!boot_params) {
+        serial_puts("[fb] no boot parameters; text console only\n");
+        return;
+    }
+    const boot_fb_info_t* fb = &boot_params->fb;
+
+    if (!fb->available) {
+        serial_puts("[fb] no framebuffer handoff; text console only\n");
+        return;
+    }
+    if (!map_boot_framebuffer(fb)) {
+        serial_puts("[fb] failed to map the framebuffer; text console only\n");
+        return;
+    }
+
+    framebuffer_info_t info;
+    info.base = (uint32_t*)(uintptr_t)fb->base;
+    info.width = fb->width;
+    info.height = fb->height;
+    info.pitch = fb->pitch;
+    info.bpp = fb->bpp;
+    framebuffer_init(&info);
+
+    if (!framebuffer_self_test()) {
+        serial_puts("[fb] mapping self-test FAILED; text console only\n");
+        return;
+    }
+
+    console_set_fb_available(1);
+    console_init();
+    console_set_color(VGA_WHITE, VGA_BLACK);
+    serial_printf("[fb] console ready %ux%u %ubpp pitch=%u\n",
+                  fb->width, fb->height, (unsigned)fb->bpp, fb->pitch);
+}
 
 /* Set to 1 from GDB to stop after the front page during boot debugging. */
 volatile int __halt_after_frontpage = 0;
@@ -129,6 +193,10 @@ void kmain_init(const boot_params_t* boot_params) {
     }
     vmm_init();
 
+    /* Establish the framebuffer console as soon as the allocator and page-table
+     * helpers are available, so the front page and shell render on GOP/VBE. */
+    init_boot_framebuffer(boot_params);
+
     /* Ensure PIC is masked before we touch IDT to avoid spurious IRQs
      * arriving before the CPU has a valid IDTR. */
     pic_set_masks(0xFF, 0xFF);
@@ -143,19 +211,31 @@ void kmain_init(const boot_params_t* boot_params) {
     /* Remap PIC to vectors 0x20..0x2F so IRQs map to IDT entries 32..47 */
     pic_remap(0x20, 0x28);
 
+    /* Local APIC initialization (Milestone 4) is deferred until after the
+     * VMM maps the APIC MMIO region. The PIC remains the interrupt
+     * delivery mechanism for now; APIC is initialized later when the
+     * kernel's page tables are fully established. */
+    serial_puts("[init] Local APIC init deferred (PIC handles IRQs)\n");
+
     {
         serial_puts("[init] mapping heap pages\n");
         page_table_t* cur = vmm_get_current_page_table();
-        if (cur) {
-            const uint64_t heap_start = 0xFFFF800001000000ULL;
-            const uint64_t heap_size = 256 * 1024ULL;
-            for (uint64_t off = 0; off < heap_size; off += 4096) {
-                uint64_t paddr = paging_alloc_frame();
-                if (!paddr) break;
-                int r = vmm_map_page(cur, heap_start + off, paddr, PTE_PRESENT | PTE_WRITE);
-                if (r != 0) {
-                    break;
+        if (!cur) {
+            PANIC("Unable to get kernel page table for heap mapping");
+        }
+
+        const uint64_t heap_start = 0xFFFF800001000000ULL;
+        const uint64_t heap_size = 4 * 1024 * 1024ULL;
+        for (uint64_t off = 0; off < heap_size; off += 4096) {
+            uint64_t paddr = paging_alloc_frame();
+            if (!paddr) {
+                PANIC("Out of memory while mapping kernel heap");
+            }
+            if (vmm_map_page(cur, heap_start + off, paddr, PTE_PRESENT | PTE_WRITE) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[init] Failed to release frame after kernel heap map failure\n");
                 }
+                PANIC("Unable to map kernel heap page");
             }
         }
     }
@@ -163,6 +243,16 @@ void kmain_init(const boot_params_t* boot_params) {
     heap_init();
     debug_phase("after_heap_init");
     serial_puts("[init] heap_init complete\n");
+
+    /* Initialize ACPI platform discovery (Milestone 3) */
+    serial_puts("[init] about to acpi_init\n");
+    acpi_init();
+    serial_puts("[init] acpi_init done\n");
+
+    /* Enumerate and report PCI devices (Milestone 3) */
+    serial_puts("[init] about to pci_enumerate_and_report\n");
+    pci_enumerate_and_report();
+    serial_puts("[init] pci_enumerate_and_report done\n");
 
     /* Initialize VFS (filesystem layer) and syscall interface after heap is up.
      * Both allocate / set up state that user-mode and subsequent subsystems depend on. */
@@ -208,6 +298,7 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] installed IRQ 0 handler (timer + scheduler)\n");
     idt_install_irq(1, keyboard_handler);
     serial_puts("[init] installed IRQ 1 handler\n");
+    keyboard_init();
 
     /* Now initialize timer (PIT) */
     serial_puts("[init] about to timer_init\n");
@@ -241,7 +332,6 @@ void kmain_init(const boot_params_t* boot_params) {
     console_write("Kernel initialized. Starting shell...\n");
 
     /* Continue boot: start scheduler and proceed with normal initialization. */
-    serial_puts("[dbg] continuing boot: starting scheduler_bootstrap()\n");
     scheduler_bootstrap();
     /* Breadcrumb after scheduler bootstrap (should not return) */
     __asm__ __volatile__("mov $0x3F8, %%dx; mov $'0', %%al; out %%al, %%dx" ::: "dx", "al");
@@ -276,16 +366,11 @@ void scheduler_bootstrap(void) {
 
     /* Embedded user program: hello (runs in user mode / ring 3). */
     task_t* hello = task_create("hello");
-    task_set_usermode(hello);
-    {
-        /* Split bootloader 2MB huge page at user entry point (0x400000) so
-         * user mode can access it with PTE_USER after iretq. The bootloader
-         * identity-maps low addresses as huge pages without PTE_USER. */
-        vmm_split_huge_page(vmm_get_current_page_table(), 0x400000);
-        if (hello->page_table) {
-            vmm_split_huge_page(hello->page_table, 0x400000);
-        }
-
+    if (!hello || task_set_usermode(hello) != 0) {
+        serial_puts("[kernel] Unable to create hello user address space\n");
+        if (hello) task_delete(hello->pid);
+        hello = NULL;
+    } else {
         uint64_t hello_entry = 0;
         size_t hello_size = (size_t)(_hello_embed_end - _hello_embed_start);
         if (elf_load_from_memory(_hello_embed_start, hello_size, hello, &hello_entry) == 0) {
@@ -295,49 +380,49 @@ void scheduler_bootstrap(void) {
             hello->priority = 5;
 #endif
             serial_puts("[kernel] hello user program loaded (ring 3)\n");
-            /* Ensure all code pages are mapped with USER in task page table */
-            {
-                page_table_t* kpt2 = vmm_get_current_page_table();
-                for (uint64_t va = 0x400000ULL; va < 0x402000ULL; va += 4096) {
-                    uint64_t paddr = vmm_get_physical(kpt2, va);
-                    if (!paddr) paddr = vmm_get_physical(hello->page_table, va);
-                    if (paddr) {
-                        uint64_t pf = paddr & ~0xFFFULL;
-                        /* Try with different permission combinations - ensure executable */
-                        vmm_map_page(hello->page_table, va, pf, PTE_PRESENT | PTE_USER);
-                        vmm_map_page(kpt2, va, pf, PTE_PRESENT | PTE_USER | PTE_WRITE);
-                    }
-                }
-            }
             /* Set up user stack */
             hello->context.rsp = 0x7FFFFFF000ULL;
             hello->user_stack_top = 0x7FFFFFF000ULL;
             hello->user_stack_base = 0x7FFFFFE000ULL;
-            /* Map user stack pages */
-            page_table_t* kpt = vmm_get_current_page_table();
+            int stack_ready = 1;
             for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
                 uint64_t paddr = paging_alloc_frame();
-                if (paddr) {
-                    vmm_map_page(hello->page_table, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX);
-                    vmm_map_page(kpt, va, paddr, PTE_PRESENT | PTE_USER | PTE_WRITE);
-                    memset((void*)va, 0, 4096);
+                if (!paddr) {
+                    stack_ready = 0;
+                    break;
                 }
+                if (vmm_map_page((page_table_t*)hello->page_table, va, paddr,
+                                 PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX) != 0) {
+                    if (paging_free_frame(paddr) != 0) {
+                        serial_puts("[kernel] Failed to release unmapped hello stack frame\n");
+                    }
+                    stack_ready = 0;
+                    break;
+                }
+                memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+            }
+            if (!stack_ready) {
+                serial_puts("[kernel] Failed to allocate hello user stack\n");
+                task_delete(hello->pid);
+                hello = NULL;
             }
         } else {
             serial_puts("[kernel] hello: failed to load from memory\n");
+            task_delete(hello->pid);
+            hello = NULL;
         }
     }
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
-    /* Unmask IRQ0 (timer) so the scheduler can preemptively switch tasks.
+    /* Unmask IRQ0 (timer) and IRQ1 (keyboard) after their handlers are ready.
      * Interrupts remain disabled in the CPU (IF=0) until scheduler_start
      * executes iretq with IF=1 in RFLAGS. */
-    pic_set_masks(0xFE, 0xFF);
+    pic_set_masks(0xFC, 0xFF);
 
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 #if USERMODE_TEST
     serial_puts("[test] starting embedded hello in ring 3\n");
-    scheduler_start(hello);
+    scheduler_start(hello ? hello : sh);
 #else
     scheduler_start(sh);
 #endif

@@ -1,8 +1,10 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-15
+**Last verified:** 2026-11-18
 
 **Release gates**
+
+Active gates:
 
 - `make smoke-test` clean-builds the BIOS image and requires the normal kernel-mode
   shell to print `[shell] ready` within 60 seconds.
@@ -10,6 +12,23 @@
   fork/CoW isolation, demand paging, child-to-parent pipe transfer, ring-3 signal
   handling and return, task exit, and shell readiness.
 - `make uefi-smoke-test` builds and boots the removable-media image with OVMF.
+- `make bootloader-test` checks short reads, undersized disks, invalid signatures,
+  malformed E820 maps, missing usable memory, oversized image claims, reserved
+  regions overlapping the kernel, and the 16 MiB low-memory profile.
+- `make uefi-map-test` boots fault-injected UEFI loaders and requires the malformed
+  descriptor and uncovered-kernel rejection messages.
+
+Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
+
+- `make storage-test` — mount and read a Btrfs fixture through ATA/AHCI.
+- `make storage-crash-test` — write, reboot, interrupted commit, corrupt image.
+- `make secureboot-test` — signed image boots with Secure Boot enforcing.
+- `make measured-boot-test` — PCR values reproduce and the event log is complete.
+- `make usb-test` — xHCI keyboard and mass storage.
+
+CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
+`make uefi-map-test`, and `make bootloader-test` in parallel jobs. Each job uploads
+its logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
 normal boot path calls its initializer or registration routine; **Tested end-to-end**
@@ -20,19 +39,33 @@ specific path, not the subsystem as a whole.
 | ------------------- | :----------: | :-----------------: | :---------------: | --------------------- |
 | BIOS bootloader (SeaBIOS) | Yes | Yes | Yes | `make smoke-test` reaches `[shell] ready`. |
 | UEFI removable-media boot | Yes | N/A | Yes | `make uefi-smoke-test` with OVMF. |
+| Boot contract (v3) | Yes | Yes | Yes | Both loaders fill the 152-byte record; the kernel validates it and logs `[boot] contract v3 source=...`; `make bootloader-test` and `make uefi-map-test` cover rejection paths. |
+| Reproducible toolchain | Yes | N/A | Yes | Docker base image pinned by digest; `toolchain.lock` pins gcc, ld, objcopy, nasm, QEMU, Python, and the OVMF hash; `make toolchain-lock-check` fails on drift. |
+| Test provenance | Yes | N/A | Yes | Every test target writes `build/log/versions.txt` (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
 | 64-bit kernel, GDT and IDT | Yes | Yes | Yes | Normal boot and the user-mode profile run in QEMU. |
 | Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
-| VGA text console | Yes | Yes | Yes | Boot front page and shell output. |
-| Paging and physical-frame allocator | Yes | Yes | Yes | `make test` exercises user-page allocation and CoW faults. |
+| VGA text console | Yes | Yes | Yes | Legacy fallback when the framebuffer record is absent or the framebuffer mapping self-test fails. |
+| Paging and physical-frame allocator | Yes | Yes | Partial | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`; reserved-frame and double-free paths are not. |
+| User address-space teardown | Yes | On demand | Partial | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; long-run leak/stress behavior is not established. |
 | Kernel heap | Yes | Yes | Partial | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena. |
 | Block cache | Yes | Yes | No | Initialized at boot; no disk-backed filesystem read is asserted. |
 | Block-device layer | Yes | Yes | No | Initialized at boot; registered-device I/O is not covered by the release tests. |
 | ATA PIO / DMA | Yes | Yes | No | Driver is initialized and registered; DMA and hardware I/O remain unverified. |
-| Btrfs | Yes | Yes | No | Registered with VFS, but not mounted as root or exercised against a Btrfs image. |
+| AHCI | No | No | No | ATA/IDE is the only storage path; a `q35` profile is planned. |
+| NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
+| USB (xHCI, HID, mass storage) | No | No | No | No USB host controller or device stack; input is PS/2-only. |
+| Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
+| APIC / I/O APIC | Yes | No | No | MADT parsing exists; LAPIC initialization is deferred and IRQs use the PIC. |
+| Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
+| TPM 2.0 / measured boot | No | No | No | The TPM2 ACPI table is not parsed; no PCR use or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
+| Hardware support matrix | No | N/A | No | No physical machine selected; `docs/reference/HARDWARE_MATRIX.md` is a template only. |
+| Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
+| Btrfs | Yes | Yes | No | Registered with VFS but not mounted as root or exercised against an image; tree operations are read-only. |
+| Btrfs write path | Yes | No | No | Phase 1 in-memory CoW (`btrfs_write`); WAL and extent state are not persisted. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
 | VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
 | Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
-| Syscall argument forwarding (4–6) | Partial | Yes | No | The assembly-to-C bridge does not correctly forward these arguments; `make test` uses only the first three. |
+| Syscall argument forwarding (4–6) | Yes | Yes | Yes | `make test` exercises all six arguments through anonymous `mmap`, including fixed-address flags and rejection of unsupported fd/offset values. |
 | User mode / ring-3 transition | Yes | Yes | Yes (`make test`) | Embedded ELF enters ring 3 and returns to kernel scheduling. |
 | Task scheduler | Yes | Yes | Partial | Integration test exercises task creation, blocking/exit and scheduling; fairness is not established. |
 | PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start and drives `scheduler_tick()`. |
@@ -42,7 +75,7 @@ specific path, not the subsystem as a whole.
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
 | ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
-| Keyboard IRQ (IRQ1) | Yes | Handler installed | No | IRQ1 remains masked by the normal PIC mask (`0xFE`); keyboard input is not verified. |
+| Keyboard IRQ (IRQ1) | Yes | Yes | No | IRQ1 is unmasked at scheduler start; keyboard input is not yet verified by a release test. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
@@ -54,19 +87,26 @@ specific path, not the subsystem as a whole.
 | Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. |
 | Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
-| Keyboard input | The IRQ1 handler is installed but the PIC mask keeps IRQ1 disabled. |
+| Keyboard input | IRQ1 is enabled after handler setup, but end-to-end keyboard input is not covered by release tests. |
 | Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
-| User page-fault policy | Demand paging is intentionally broad: absent addresses in the lower user range can be mapped without a VMA policy. Invalid user faults terminate the task; kernel faults panic. |
+| User page-fault policy | Demand allocation is restricted to the declared downward-growing user stack, with an 8 MiB limit and a bottom guard page. `make test` verifies guard-page rejection; other invalid user faults terminate the task, while kernel faults panic. VMA policy for arbitrary mappings is not implemented. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
 | Pipe semantics | Reads are non-blocking; full writes fail. Endpoint lifetime/refcount behavior across process exit and fork is not comprehensively tested. |
-| User-program ABI | The embedded hello path is tested. Syscall arguments 4–6 are not forwarded correctly by the current entry bridge; most standalone binaries are also unverified as executable programs. |
+| User-program ABI | The embedded hello path and six-argument anonymous `mmap` are tested. File-backed `mmap` and most standalone binaries remain unverified as executable programs. |
 | Dynamic linking and disk `exec` | No verified dynamic loader or runtime loading of packaged programs. |
 | IPC beyond pipes | Capability/message IPC APIs are not covered by the integration test. |
 | OOM behavior | There is no verified graceful out-of-memory recovery or OOM killer. |
 | Network and power management | Not implemented/verified as end-to-end features. |
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
-| Windows kernel build | The Windows build script does not compile the kernel. |
+| Secure Boot | No signing tooling or enrollment procedure exists; an unsigned image is the only tested path. The signature record is validated but never populated. |
+| TPM and measured boot | No TPM driver or PCR use exists; the event-log field is validated but never populated. |
+| USB | No xHCI, HID, or mass-storage support; USB input and storage are untested. |
+| AHCI and NVMe | Storage is ATA/IDE only; AHCI is absent and NVMe is a PCI probe stub. |
+| Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
+| q35, KVM, and swtpm | Only the SeaBIOS `pc` and OVMF profiles are exercised. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) under TCG only. `/dev/kvm`, `q35`, `swtpm`, and physical machines are not exercised in CI. |
+| Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification
 
@@ -80,5 +120,10 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
+| 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |
+| 2026-11-17 | Completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |
+| 2026-11-17 | Aligned with the restructured roadmap: added AHCI, NVMe, USB, GOP console, APIC, Secure Boot, TPM/measured boot, hardware matrix, dynamic linking, and Btrfs write-path rows; listed planned release gates and current CI gaps. |
+| 2026-11-16 | Updated firmware-backed allocator, stack fault policy, teardown, syscall bridge, and Docker test evidence; retained limitations for OOM, malformed-map, and stress coverage. |
 | 2026-11-15 | Reconciled boot initialization and test claims with current source and QEMU evidence; recorded CoW, demand paging, signal, and pipe integration coverage, the syscall argument 4–6 forwarding gap, and unverified filesystem/device limitations. |
 | 2026-11-09 | Recorded the project status baseline for boot, kernel subsystems, and the build environment. |

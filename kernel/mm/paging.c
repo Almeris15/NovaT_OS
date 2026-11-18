@@ -13,6 +13,7 @@
 
 /* Bitmap for tracking allocated pages */
 static uint8_t frame_bitmap[(MAX_FRAMES + 7) / 8];
+static uint8_t reserved_bitmap[(MAX_FRAMES + 7) / 8];
 
 extern uint8_t __kernel_start[];
 extern uint8_t __kernel_file_end[];
@@ -32,6 +33,95 @@ static void set_frame_range(uint64_t start, uint64_t end, int allocated) {
         if (allocated) frame_bitmap[frame / 8] |= mask;
         else frame_bitmap[frame / 8] &= (uint8_t)~mask;
     }
+}
+
+static void set_reserved_range(uint64_t start, uint64_t end, int reserved) {
+    if (start < PHYS_MEMORY_START) start = PHYS_MEMORY_START;
+    if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+    if (start >= end) return;
+
+    start = (start + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    end &= ~((uint64_t)PAGE_SIZE - 1);
+    for (uint64_t address = start; address < end; address += PAGE_SIZE) {
+        uint32_t frame = (uint32_t)((address - PHYS_MEMORY_START) / PAGE_SIZE);
+        uint8_t mask = (uint8_t)(1U << (frame & 7));
+        if (reserved) reserved_bitmap[frame / 8] |= mask;
+        else reserved_bitmap[frame / 8] &= (uint8_t)~mask;
+    }
+}
+
+static void reserve_frame_range(uint64_t start, uint64_t end) {
+    if (start < PHYS_MEMORY_START) start = PHYS_MEMORY_START;
+    if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+    if (start >= end) return;
+
+    start &= ~((uint64_t)PAGE_SIZE - 1);
+    if (end > UINT64_MAX - (PAGE_SIZE - 1)) {
+        end = PHYS_MEMORY_END;
+    } else {
+        end = (end + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    }
+    set_frame_range(start, end, 1);
+    set_reserved_range(start, end, 1);
+}
+
+/* Minimum usable RAM the allocator needs: QEMU profiles below 32 MiB do not
+ * leave enough room for the kernel heap, page tables, and scheduler stacks. */
+#define BOOT_MIN_USABLE_MEMORY (24ULL * 1024ULL * 1024ULL)
+
+static int validate_framebuffer(const boot_fb_info_t* fb) {
+    if (fb->available > 1U) return 0;
+    if (!fb->available) {
+        return fb->base == 0 && fb->width == 0 && fb->height == 0 &&
+               fb->pitch == 0 && fb->bpp == 0;
+    }
+    if (fb->base == 0 || fb->width == 0 || fb->height == 0 ||
+        fb->width > BOOT_FB_MAX_DIMENSION ||
+        fb->height > BOOT_FB_MAX_DIMENSION) {
+        return 0;
+    }
+    if (fb->bpp != 15U && fb->bpp != 16U && fb->bpp != 24U && fb->bpp != 32U) {
+        return 0;
+    }
+    uint64_t min_pitch = ((uint64_t)fb->width * fb->bpp + 7U) / 8U;
+    if ((uint64_t)fb->pitch < min_pitch) return 0;
+    uint64_t fb_size = (uint64_t)fb->pitch * fb->height;
+    if (fb_size == 0 || fb->base >= PHYS_MEMORY_END ||
+        fb->base > PHYS_MEMORY_END - fb_size) {
+        return 0;
+    }
+    return 1;
+}
+
+static int validate_signature(const boot_params_t* boot_params) {
+    const boot_signature_info_t* sig = &boot_params->signature;
+    if (sig->present > 1U || sig->algorithm > BOOT_SIG_ALG_MAX) return 0;
+    if (!sig->present) {
+        return sig->algorithm == BOOT_SIG_ALG_NONE && sig->signature == 0 &&
+               sig->signature_size == 0 && sig->image_base == 0 &&
+               sig->image_size == 0;
+    }
+    if (sig->algorithm == BOOT_SIG_ALG_NONE || sig->signature_size == 0 ||
+        sig->signature_size > BOOT_SIG_MAX_SIZE || sig->signature == 0 ||
+        sig->signature >= PHYS_MEMORY_END ||
+        sig->signature > PHYS_MEMORY_END - sig->signature_size) {
+        return 0;
+    }
+    return sig->image_base == boot_params->kernel_phys_start &&
+           sig->image_size == boot_params->kernel_image_size;
+}
+
+static int validate_event_log(const boot_params_t* boot_params) {
+    if (boot_params->tcg2_event_log_format > BOOT_EVENTLOG_FORMAT_MAX) return 0;
+    if (boot_params->tcg2_event_log_format == BOOT_EVENTLOG_FORMAT_NONE) {
+        return boot_params->tcg2_event_log == 0 &&
+               boot_params->tcg2_event_log_size == 0;
+    }
+    return boot_params->tcg2_event_log != 0 &&
+           boot_params->tcg2_event_log_size != 0 &&
+           boot_params->tcg2_event_log < PHYS_MEMORY_END &&
+           boot_params->tcg2_event_log_size <=
+               PHYS_MEMORY_END - boot_params->tcg2_event_log;
 }
 
 static int validate_boot_params(const boot_params_t* boot_params,
@@ -57,6 +147,11 @@ static int validate_boot_params(const boot_params_t* boot_params,
           boot_params->memory_map != BOOT_E820_MAP_PHYS_ADDR)) ||
         (boot_params->boot_source == BOOT_SOURCE_UEFI &&
          boot_params->boot_drive != UINT32_MAX)) {
+        return 0;
+    }
+    if (!validate_framebuffer(&boot_params->fb) ||
+        !validate_signature(boot_params) ||
+        !validate_event_log(boot_params)) {
         return 0;
     }
 
@@ -146,17 +241,24 @@ uint64_t paging_alloc_frame(void) {
 }
 
 /* Free a physical page frame */
-void paging_free_frame(uint64_t addr) {
+int paging_free_frame(uint64_t addr) {
     if (addr < PHYS_MEMORY_START || addr >= PHYS_MEMORY_END ||
         (addr & (PAGE_SIZE - 1)) != 0) {
-        return;
+        return -1;
     }
 
     uint64_t i = (addr - PHYS_MEMORY_START) / PAGE_SIZE;
     uint64_t byte_idx = i / 8;
     uint64_t bit_idx = i % 8;
+    uint8_t mask = (uint8_t)(1U << bit_idx);
 
-    frame_bitmap[byte_idx] &= ~(1 << bit_idx);
+    if ((reserved_bitmap[byte_idx] & mask) ||
+        !(frame_bitmap[byte_idx] & mask)) {
+        return -1;
+    }
+
+    frame_bitmap[byte_idx] &= (uint8_t)~mask;
+    return 0;
 }
 
 /* Map a virtual address to physical address in a page table */
@@ -190,29 +292,62 @@ int paging_init_allocator(const boot_params_t* boot_params) {
         return 0;
     }
 
+    uint64_t usable_bytes = 0;
+    for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        uint64_t base, end;
+        if (!(region->attributes & 1U) ||
+            region->type != BOOT_MEMORY_USABLE) {
+            continue;
+        }
+        base = region->base;
+        end = base + region->length;
+        if (base < PHYS_MEMORY_START) base = PHYS_MEMORY_START;
+        if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+        if (base < end) usable_bytes += end - base;
+    }
+    if (usable_bytes < BOOT_MIN_USABLE_MEMORY) {
+        serial_printf("[boot] Insufficient usable memory: %lu KiB found, at least %lu KiB required\n",
+                      (unsigned long)(usable_bytes / 1024ULL),
+                      (unsigned long)(BOOT_MIN_USABLE_MEMORY / 1024ULL));
+        return 0;
+    }
+
     memset(frame_bitmap, 0xFF, sizeof(frame_bitmap));
+    memset(reserved_bitmap, 0xFF, sizeof(reserved_bitmap));
     for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
         const boot_memory_region_t* region = &regions[i];
         if ((region->attributes & 1U) &&
             region->type == BOOT_MEMORY_USABLE) {
             set_frame_range(region->base, region->base + region->length, 0);
+            set_reserved_range(region->base, region->base + region->length, 0);
         }
     }
     for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
         const boot_memory_region_t* region = &regions[i];
         if ((region->attributes & 1U) &&
             region->type != BOOT_MEMORY_USABLE) {
-            set_frame_range(region->base, region->base + region->length, 1);
+            reserve_frame_range(region->base, region->base + region->length);
         }
     }
 
-    set_frame_range((uint64_t)(uintptr_t)__kernel_start,
-                    (uint64_t)(uintptr_t)__kernel_end, 1);
-    set_frame_range(0x00070000, 0x00076000, 1);
+    reserve_frame_range((uint64_t)(uintptr_t)__kernel_start,
+                        (uint64_t)(uintptr_t)__kernel_end);
+    reserve_frame_range((uint64_t)(uintptr_t)boot_params,
+                        (uint64_t)(uintptr_t)boot_params + sizeof(*boot_params));
+    reserve_frame_range(boot_params->memory_map,
+                        boot_params->memory_map +
+                            (uint64_t)boot_params->memory_map_count *
+                                sizeof(boot_memory_region_t));
+    reserve_frame_range(0x00070000, 0x00076000);
     /* Mark bootloader identity-mapped low range as allocated to prevent
      * paging_alloc_frame() from returning frames that overlap with
      * bootloader huge-page mappings. */
-    set_frame_range(0x100000, 0x00800000, 1);
+    reserve_frame_range(0x100000, 0x00800000);
+    /* Keep firmware MMIO windows out of the RAM allocator even if a
+     * firmware map incorrectly describes them as usable. */
+    reserve_frame_range(0xFEC00000, 0xFEC01000);
+    reserve_frame_range(0xFEE00000, 0xFEE01000);
 
     if (paging_free_frames() == 0) {
         serial_puts("[boot] No allocatable frames in the supported physical range\n");
@@ -224,6 +359,24 @@ int paging_init_allocator(const boot_params_t* boot_params) {
     serial_puts("..");
     paging_puthex64(PHYS_MEMORY_END);
     serial_puts("\n");
+    serial_printf("[boot] contract v%u source=%s\n",
+                  (unsigned)boot_params->version,
+                  boot_params->boot_source == BOOT_SOURCE_UEFI ? "UEFI" : "BIOS");
+    if (boot_params->fb.available) {
+        serial_printf("[boot] framebuffer=%lux%lu bpp=%u pitch=%lu base=%lx\n",
+                      (unsigned long)boot_params->fb.width,
+                      (unsigned long)boot_params->fb.height,
+                      (unsigned)boot_params->fb.bpp,
+                      (unsigned long)boot_params->fb.pitch,
+                      (unsigned long)boot_params->fb.base);
+    } else {
+        serial_puts("[boot] framebuffer=unavailable (legacy text console)\n");
+    }
+    serial_printf("[boot] kernel signature=%s tcg2 event log=%s\n",
+                  boot_params->signature.present ? "present" : "absent",
+                  boot_params->tcg2_event_log_format == BOOT_EVENTLOG_FORMAT_NONE
+                      ? "absent"
+                      : "present");
     return 1;
 }
 
@@ -247,7 +400,7 @@ uint64_t paging_allocate_frame(void) {
 }
 
 /* Free a specific physical frame for CoW */
-void paging_free_frame_at(uint64_t paddr) {
-    if (paddr == 0) return;
-    paging_free_frame(paddr);
+int paging_free_frame_at(uint64_t paddr) {
+    if (paddr == 0) return -1;
+    return paging_free_frame(paddr);
 }

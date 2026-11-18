@@ -5,6 +5,7 @@
 #include <panic.h>
 #include <drivers/serial.h>
 #include <task/task.h>
+#include <task/signal.h>
 #include <string.h>
 
 static page_table_t* kernel_page_table = NULL;
@@ -64,6 +65,19 @@ static int phys_in_range(uint64_t phys) {
     return 1;
 }
 
+static int release_owned_user_page(uint64_t pte) {
+    if ((pte & (PTE_PRESENT | PTE_USER | PTE_OWNED)) !=
+        (PTE_PRESENT | PTE_USER | PTE_OWNED)) {
+        return 0;
+    }
+
+    uint64_t page_phys = pte & 0x000FFFFFFFFFF000ULL;
+    if (pte & (PTE_COW | PTE_SHARED)) {
+        return cow_decref(page_phys);
+    }
+    return paging_free_frame(page_phys);
+}
+
 /* Safe write helper for page-table entries. Validates that when the
  * present bit is set the physical frame being written lies within the
  * expected early-boot physical memory range. This helps catch writes of
@@ -118,14 +132,15 @@ page_table_t* vmm_create_page_table(void) {
             uint64_t* src_pdpt = (uint64_t*)((pml4e & ~0xFFFULL) + KERNEL_BASE);
             uint64_t* dst_pdpt = (uint64_t*)(new_pdpt_frame + KERNEL_BASE);
             safe_write_pte(&pt->pml4[pml4_idx],
-                           new_pdpt_frame | (pml4e & ~0x000FFFFFFFFFF000ULL),
+                           new_pdpt_frame |
+                               (pml4e & ~0x000FFFFFFFFFF000ULL & ~PTE_USER),
                            "create:copy_low_pml4");
 
             for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
                 uint64_t pdpte = src_pdpt[pdpt_idx];
                 if (!(pdpte & PTE_PRESENT)) continue;
                 if (pdpte & PTE_PS) {
-                    dst_pdpt[pdpt_idx] = pdpte;
+                    if (!(pdpte & PTE_USER)) dst_pdpt[pdpt_idx] = pdpte;
                     continue;
                 }
 
@@ -138,14 +153,15 @@ page_table_t* vmm_create_page_table(void) {
                 uint64_t* src_pd = (uint64_t*)((pdpte & ~0xFFFULL) + KERNEL_BASE);
                 uint64_t* dst_pd = (uint64_t*)(new_pd_frame + KERNEL_BASE);
                 safe_write_pte(&dst_pdpt[pdpt_idx],
-                               new_pd_frame | (pdpte & ~0x000FFFFFFFFFF000ULL),
+                               new_pd_frame |
+                                   (pdpte & ~0x000FFFFFFFFFF000ULL & ~PTE_USER),
                                "create:copy_low_pdpt");
 
                 for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
                     uint64_t pde = src_pd[pd_idx];
                     if (!(pde & PTE_PRESENT)) continue;
                     if (pde & PTE_PS) {
-                        dst_pd[pd_idx] = pde;
+                        if (!(pde & PTE_USER)) dst_pd[pd_idx] = pde;
                         continue;
                     }
 
@@ -156,9 +172,15 @@ page_table_t* vmm_create_page_table(void) {
                     }
                     uint64_t* src_pt = (uint64_t*)((pde & ~0xFFFULL) + KERNEL_BASE);
                     uint64_t* dst_pt = (uint64_t*)(new_pt_frame + KERNEL_BASE);
-                    memcpy(dst_pt, src_pt, 4096);
+                    for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                        uint64_t pte = src_pt[pt_idx];
+                        if ((pte & (PTE_PRESENT | PTE_USER)) == PTE_PRESENT) {
+                            dst_pt[pt_idx] = pte;
+                        }
+                    }
                     safe_write_pte(&dst_pd[pd_idx],
-                                   new_pt_frame | (pde & ~0x000FFFFFFFFFF000ULL),
+                                   new_pt_frame |
+                                       (pde & ~0x000FFFFFFFFFF000ULL & ~PTE_USER),
                                    "create:copy_low_pd");
                 }
             }
@@ -176,7 +198,7 @@ page_table_t* vmm_create_page_table(void) {
 }
 
 void vmm_destroy_page_table(page_table_t* pt) {
-    if (!pt) return;
+    if (!pt || !pt->pml4) return;
     
     /* Free user-space page tables (lower half only) */
     for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
@@ -195,26 +217,44 @@ void vmm_destroy_page_table(page_table_t* pt) {
                 if (pd[pd_idx] & PTE_PS) continue;
 
                 uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
-                /* pt_table is mapped at kernel virtual alias; we don't need
-                 * the pt_table pointer here, only to free the physical frame.
-                 */
-                paging_free_frame(pt_phys);
+                uint64_t* pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
+                for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                    uint64_t pte = pt_table[pt_idx];
+                    if (release_owned_user_page(pte) != 0) {
+                        serial_puts("[vmm] Failed to release owned user frame during teardown\n");
+                    }
+                }
+                if (paging_free_frame(pt_phys) != 0) {
+                    serial_puts("[vmm] Failed to release page-table frame during teardown\n");
+                }
             }
-            paging_free_frame(pd_phys);
+            if (paging_free_frame(pd_phys) != 0) {
+                serial_puts("[vmm] Failed to release page-directory frame during teardown\n");
+            }
         }
-        paging_free_frame(pdpt_phys);
+        if (paging_free_frame(pdpt_phys) != 0) {
+            serial_puts("[vmm] Failed to release PDPT frame during teardown\n");
+        }
     }
 
     /* Free the PML4 frame itself (pt->pml4 is a kernel-virtual pointer) */
     {
         uint64_t pml4_phys = (uint64_t)pt->pml4 - KERNEL_BASE;
-        paging_free_frame(pml4_phys);
+        if (paging_free_frame(pml4_phys) != 0) {
+            serial_puts("[vmm] Failed to release PML4 frame during teardown\n");
+        }
     }
     free(pt);
 }
 
 int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags) {
-    if (!pt) return -1;
+    if (!pt || !pt->pml4 || (vaddr & 0xFFFULL) != 0 ||
+        (paddr & 0xFFFULL) != 0 || !phys_in_range(paddr) ||
+        ((vaddr >> 47) != 0 && (vaddr >> 47) != 0x1FFFF) ||
+        ((flags & PTE_USER) && vaddr >= 0x0000800000000000ULL)) {
+        return -1;
+    }
+    if (flags & PTE_USER) flags |= PTE_OWNED;
     VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] vaddr="); serial_puthex64(vaddr););
     VMM_DEBUG_BLOCK(serial_puts(" paddr="); serial_puthex64(paddr); serial_puts("\n"););
     
@@ -226,11 +266,14 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     
     /* Get or create PDPT */
     uint64_t* pdpt;
+    uint64_t new_pdpt_frame = 0;
+    uint64_t new_pd_frame = 0;
     VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] pml4["); serial_puthex64(pml4_idx); serial_puts("] = "); serial_puthex64(pt->pml4[pml4_idx]); serial_puts("\n"););
     if (!(pt->pml4[pml4_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
         VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PDPT -> phys="); serial_puthex64(frame); serial_puts("\n"););
         if (!frame) return -1;
+        new_pdpt_frame = frame;
         /* Clear the newly allocated frame via kernel virtual mapping */
         memset((void*)(frame + KERNEL_BASE), 0, 4096);
         safe_write_pte(&pt->pml4[pml4_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pdpt");
@@ -250,7 +293,16 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     if (!(pdpt[pdpt_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
         VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PD -> phys="); serial_puthex64(frame); serial_puts("\n"););
-        if (!frame) return -1;
+        if (!frame) {
+            if (new_pdpt_frame) {
+                pt->pml4[pml4_idx] = 0;
+                if (paging_free_frame(new_pdpt_frame) != 0) {
+                    serial_puts("[vmm] Failed to release PDPT after map failure\n");
+                }
+            }
+            return -1;
+        }
+        new_pd_frame = frame;
         memset((void*)(frame + KERNEL_BASE), 0, 4096);
         safe_write_pte(&pdpt[pdpt_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pd");
     }
@@ -271,7 +323,9 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     if (flags & PTE_USER) {
         pt->pml4[pml4_idx] |= PTE_USER;
         pdpt[pdpt_idx] |= PTE_USER;
-        pd[pd_idx] |= PTE_USER;
+        if (!(pd[pd_idx] & PTE_PS)) {
+            pd[pd_idx] |= PTE_USER;
+        }
     }
     
     /* Get or create PT */
@@ -279,7 +333,21 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     if (!(pd[pd_idx] & PTE_PRESENT)) {
         uint64_t frame = paging_alloc_frame();
         VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] alloc frame for PT -> phys="); serial_puthex64(frame); serial_puts("\n"););
-        if (!frame) return -1;
+        if (!frame) {
+            if (new_pd_frame) {
+                pdpt[pdpt_idx] = 0;
+                if (paging_free_frame(new_pd_frame) != 0) {
+                    serial_puts("[vmm] Failed to release PD after map failure\n");
+                }
+            }
+            if (new_pdpt_frame) {
+                pt->pml4[pml4_idx] = 0;
+                if (paging_free_frame(new_pdpt_frame) != 0) {
+                    serial_puts("[vmm] Failed to release PDPT after map failure\n");
+                }
+            }
+            return -1;
+        }
         memset((void*)(frame + KERNEL_BASE), 0, 4096);
         safe_write_pte(&pd[pd_idx], frame | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER), "map:alloc_pt");
         pt_table = (uint64_t*)(frame + KERNEL_BASE);
@@ -288,7 +356,8 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
          * we can map individual pages with per-page flags (e.g., PTE_USER).
          * The bootloader may identity-map low addresses as huge pages without
          * PTE_USER. */
-        vmm_split_huge_page(pt, vaddr);
+        if (vmm_split_huge_page(pt, vaddr) != 0) return -1;
+        if (flags & PTE_USER) pd[pd_idx] |= PTE_USER;
         /* Now pd[pd_idx] points to a regular PT page */
         uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
         pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
@@ -329,9 +398,14 @@ void vmm_unmap_page(page_table_t* pt, uint64_t vaddr) {
     uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
 
     if (!(pd[pd_idx] & PTE_PRESENT)) return;
+    if (pd[pd_idx] & PTE_PS) return;
     uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
     uint64_t* pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
-    
+
+    uint64_t old_pte = pt_table[pt_idx];
+    if (release_owned_user_page(old_pte) != 0) {
+        serial_puts("[vmm] Failed to release owned user frame during unmap\n");
+    }
     safe_write_pte(&pt_table[pt_idx], 0, "unmap:pt_clear");
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
 }
@@ -349,10 +423,18 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
     uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
 
     if (!(pdpt[pdpt_idx] & PTE_PRESENT)) return 0;
+    if (pdpt[pdpt_idx] & PTE_PS) {
+        return (pdpt[pdpt_idx] & 0x000FFFFFC0000000ULL) |
+               (vaddr & 0x3FFFFFFFULL);
+    }
     uint64_t pd_phys = pdpt[pdpt_idx] & ~0xFFF;
     uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
 
     if (!(pd[pd_idx] & PTE_PRESENT)) return 0;
+    if (pd[pd_idx] & PTE_PS) {
+        return (pd[pd_idx] & 0x000FFFFFFFE00000ULL) |
+               (vaddr & 0x1FFFFFULL);
+    }
     uint64_t pt_phys = pd[pd_idx] & ~0xFFF;
     uint64_t* pt_table = (uint64_t*)(pt_phys + KERNEL_BASE);
     
@@ -363,6 +445,7 @@ uint64_t vmm_get_physical(page_table_t* pt, uint64_t vaddr) {
 
 int vmm_is_user_accessible(page_table_t* pt, uint64_t vaddr) {
     if (!pt || !pt->pml4) return 0;
+    if (vaddr >= 0x0000800000000000ULL) return 0;
 
     uint64_t pml4_idx = (vaddr >> 39) & 0x1FF;
     uint64_t pdpt_idx = (vaddr >> 30) & 0x1FF;
@@ -418,8 +501,9 @@ int vmm_split_huge_page(page_table_t* pt, uint64_t vaddr) {
     /* Not a huge page, nothing to split */
     if (!(pd[pd_idx] & PTE_PS)) return 0;
 
-    uint64_t huge_phys = pd[pd_idx] & ~0x1FFFFFULL; /* 2MB-aligned physical address for 2MB huge page */
-    uint64_t huge_flags = pd[pd_idx] & (0xFFFULL | PAGE_NX);        /* original flags (PS will be dropped) */
+    uint64_t huge_entry = pd[pd_idx];
+    uint64_t huge_phys = huge_entry & 0x000FFFFFFFE00000ULL;
+    uint64_t huge_flags = huge_entry & (0xFFFULL | PAGE_NX);
     huge_flags &= ~PTE_PS;
 
     uint64_t frame = paging_alloc_frame();
@@ -431,11 +515,11 @@ int vmm_split_huge_page(page_table_t* pt, uint64_t vaddr) {
     uint64_t* pt_table = (uint64_t*)(frame + KERNEL_BASE);
     /* Map all 512 4KB pages covering the full 2MB range */
     for (int i = 0; i < 512; i++) {
-        pt_table[i] = (huge_phys + (uint64_t)i * 4096) | huge_flags | PTE_USER | PTE_PRESENT | PTE_WRITE;
+        pt_table[i] = (huge_phys + (uint64_t)i * 4096) | huge_flags | PTE_PRESENT;
     }
 
     /* Update PDE to point to new PT, dropping the huge-page flag */
-    safe_write_pte(&pd[pd_idx], frame | PTE_PRESENT | PTE_WRITE | PTE_USER,
+    safe_write_pte(&pd[pd_idx], frame | huge_flags | PTE_PRESENT,
                    "map:split_huge_page");
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
 
@@ -457,6 +541,22 @@ page_table_t* vmm_get_current_page_table(void) {
 }
 
 #define MAX_USER_STACK_SIZE (8 * 1024 * 1024)  /* 8MB max stack */
+
+static void terminate_user_memory_fault(int signal, const char* reason) {
+    task_t* task = task_current();
+    if (!task || task->ring != 3) {
+        PANIC("User memory fault without a current user task");
+    }
+
+    serial_puts(reason);
+    task->exit_code = 128 + signal;
+    task_set_state(task, TASK_EXITING);
+    if (task->parent) task_unblock(task->parent);
+
+    /* Switch off the faulting task before returning through its bad frame. */
+    __asm__ __volatile__("int $0x20" ::: "memory");
+    PANIC("No runnable task after user memory fault");
+}
 
 void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
     serial_puts("[PF] fault at ");
@@ -536,95 +636,50 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
         serial_puts("\r\n");
     }
     
-    /* Check if page not present */
-    if (!(error_code & 0x1)) {
-        /* Check if address is in valid user range */
-        if (faulting_addr < 0x0000800000000000ULL) {  /* User space */
-            /* Align to page boundary */
-            uint64_t page_addr = faulting_addr & ~0xFFF;
-            
-            task_t* t = task_current();
-            bool is_stack_growth = false;
-            
-            /* Check for stack growth (user mode, below current stack, above guard) */
-            if (t && t->ring == 3 && t->user_stack_top && t->user_stack_base) {
-                uint64_t stack_top = t->user_stack_top;
-                uint64_t guard_lo = t->user_stack_base;
-                uint64_t guard_hi = guard_lo + 4096; /* one page guard */
-                uint64_t max_stack_base = stack_top - MAX_USER_STACK_SIZE;
-                
-                /* Check if fault is in guard page -> SIGSEGV */
-                if (page_addr >= guard_lo && page_addr < guard_hi) {
-                    /* Guard page hit - stack overflow, send SIGSEGV */
-                    serial_printf("[vmm] Stack overflow into guard page at 0x%x\n", page_addr);
-                    extern void signal_deliver_sigsegv(void);
-                    signal_deliver_sigsegv();
-                    return;  /* Signal handler will run on return to user */
-                }
-                
-                /* Check if fault is below current stack but above guard (valid growth) */
-                if (page_addr < stack_top && page_addr >= guard_hi) {
-                    /* Check if growth would exceed max stack size */
-                    uint64_t new_stack_base = page_addr & ~0xFFF;
-                    if (new_stack_base < max_stack_base) {
-                        serial_printf("[vmm] Stack growth would exceed max size (8MB)\n");
-                        extern void signal_deliver_sigsegv(void);
-                        signal_deliver_sigsegv();
-                        return;
-                    }
-                    is_stack_growth = true;
-                }
-            }
-            
-            /* Allocate physical frame */
-            uint64_t paddr = paging_alloc_frame();
-            if (!paddr) {
-                serial_printf("[vmm] Out of memory for page at 0x%x\n", page_addr);
-                PANIC("Out of physical memory");
-            }
-            
-            /* Demand-paged user data (including stack pages) must remain
-             * writable after a read-first access; executable mappings are
-             * loaded explicitly by the ELF loader. */
-            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
-            
-            /* Map the page */
-            if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {
-                paging_free_frame(paddr);
-                serial_printf("[vmm] Failed to map page at 0x%x\n", page_addr);
-                PANIC("Failed to map page");
-            }
-            
-            /* Zero the page */
-            memset((void*)page_addr, 0, 4096);
-            
-            /* Handle stack growth: move guard page down */
-            if (is_stack_growth && t && t->ring == 3) {
-                uint64_t new_stack_base = page_addr & ~0xFFF;
-                uint64_t new_guard_lo = new_stack_base - 4096;
-                uint64_t old_guard_lo = t->user_stack_base;
-                
-                /* Unmap old guard page (if it was mapped) */
-                vmm_unmap_page(&pt_wrapper, old_guard_lo);
-                
-                /* Map new guard page (will be demand-paged on access) */
-                /* Actually, keep it unmapped to serve as guard */
-                
-                /* Update task's stack base to new guard location */
-                t->user_stack_base = new_guard_lo;
-                
-                serial_printf("[vmm] Stack grown: new base=0x%x, guard=0x%x\n", 
-                             new_stack_base, new_guard_lo);
-            }
-            
-            serial_printf("[vmm] Demand-paged: 0x%x -> 0x%x (flags=0x%x)%s\n", 
-                         page_addr, paddr, flags, is_stack_growth ? " [stack growth]" : "");
-            return;  /* Success - return to user code */
+    /* Demand-map only user stack pages inside the task's declared stack range.
+     * Arbitrary absent user addresses are faults, not implicit mappings. */
+    if (!(error_code & 0x1) && (error_code & 0x4) &&
+        faulting_addr < 0x0000800000000000ULL) {
+        task_t* task = task_current();
+        uint64_t page_addr = faulting_addr & ~0xFFFULL;
+        if (!task || task->ring != 3 || !task->user_stack_top ||
+            task->user_stack_top < MAX_USER_STACK_SIZE ||
+            task->user_stack_base > task->user_stack_top) {
+            terminate_user_memory_fault(SIGSEGV, "[vmm] Invalid user page fault\n");
         }
+
+        uint64_t stack_top = task->user_stack_top;
+        uint64_t stack_limit = stack_top - MAX_USER_STACK_SIZE;
+        uint64_t stack_base = task->user_stack_base;
+        if (page_addr < stack_limit || page_addr >= stack_top ||
+            page_addr >= stack_base) {
+            terminate_user_memory_fault(SIGSEGV, "[vmm] User fault outside stack region\n");
+        }
+        if (page_addr == stack_limit) {
+            terminate_user_memory_fault(SIGSEGV, "[vmm] User stack guard page hit\n");
+        }
+
+        uint64_t paddr = paging_alloc_frame();
+        if (!paddr) {
+            terminate_user_memory_fault(SIGBUS, "[vmm] User stack allocation exhausted memory\n");
+        }
+
+        uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
+        if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {
+            if (paging_free_frame(paddr) != 0) {
+                serial_puts("[vmm] Failed to release frame after stack-map failure\n");
+            }
+            terminate_user_memory_fault(SIGBUS, "[vmm] Failed to map user stack page\n");
+        }
+
+        memset((void*)page_addr, 0, 4096);
+        task->user_stack_base = page_addr;
+        serial_puts("[vmm] Demand-paged user stack page\n");
+        return;
     }
     
     /* Check for Copy-on-Write fault: present page, write access, PTE_COW set */
-    if ((error_code & 0x1) && (error_code & 0x2) &&
+    if ((error_code & 0x1) && (error_code & 0x2) && (error_code & 0x4) &&
         faulting_addr < 0x0000800000000000ULL) {  /* User space */
         uint64_t cw_pml4_idx = (faulting_addr >> 39) & 0x1FF;
         uint64_t cw_pdpt_idx = (faulting_addr >> 30) & 0x1FF;
@@ -647,6 +702,7 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
                             serial_printf("[vmm] CoW fault handled at 0x%x\n", faulting_addr);
                             return; /* Success - return to user code */
                         }
+                        terminate_user_memory_fault(SIGBUS, "[vmm] CoW allocation failed\n");
                     }
                 }
             }
@@ -654,12 +710,9 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
     }
 
     /* Invalid page fault - send SIGSEGV/SIGBUS to userspace instead of panic */
-    if (faulting_addr < 0x0000800000000000ULL) {  /* User space fault */
-        serial_printf("[vmm] User page fault at 0x%x (error code: 0x%x) - sending SIGSEGV\n", 
-                     faulting_addr, error_code);
-        extern void signal_deliver_sigsegv(void);
-        signal_deliver_sigsegv();
-        return;
+    if ((error_code & 0x4) &&
+        faulting_addr < 0x0000800000000000ULL) {
+        terminate_user_memory_fault(SIGSEGV, "[vmm] Invalid user memory access\n");
     }
     
     /* Kernel page fault - panic */
@@ -707,11 +760,43 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
     PANIC("Invalid page fault");
 }
 
+static void discard_lower_page_tables(page_table_t* pt) {
+    for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+        uint64_t pml4e = pt->pml4[pml4_idx];
+        if (!(pml4e & PTE_PRESENT)) continue;
+
+        uint64_t pdpt_phys = pml4e & ~0xFFFULL;
+        uint64_t* pdpt = (uint64_t*)(pdpt_phys + KERNEL_BASE);
+        for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+            uint64_t pdpte = pdpt[pdpt_idx];
+            if (!(pdpte & PTE_PRESENT) || (pdpte & PTE_PS)) continue;
+
+            uint64_t pd_phys = pdpte & ~0xFFFULL;
+            uint64_t* pd = (uint64_t*)(pd_phys + KERNEL_BASE);
+            for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                uint64_t pde = pd[pd_idx];
+                if (!(pde & PTE_PRESENT) || (pde & PTE_PS)) continue;
+                if (paging_free_frame(pde & ~0xFFFULL) != 0) {
+                    serial_puts("[vmm_clone] Failed to release copied PT\n");
+                }
+            }
+            if (paging_free_frame(pd_phys) != 0) {
+                serial_puts("[vmm_clone] Failed to release copied PD\n");
+            }
+        }
+        if (paging_free_frame(pdpt_phys) != 0) {
+            serial_puts("[vmm_clone] Failed to release copied PDPT\n");
+        }
+        pt->pml4[pml4_idx] = 0;
+    }
+}
+
 page_table_t* vmm_clone_page_table(page_table_t* src) {
     if (!src) return NULL;
     
     page_table_t* dst = vmm_create_page_table();
     if (!dst) return NULL;
+    discard_lower_page_tables(dst);
     
     /* Deep-clone user-space mappings (lower half, PML4 entries 0-255).
      * For CoW fork: parent and child share physical pages but each gets
@@ -799,7 +884,10 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
 
                     uint64_t child_pte = pte;
                     if ((pte & PTE_USER) && ((pte & PTE_WRITE) || (pte & PTE_COW))) {
-                        child_pte = (pte & ~PTE_WRITE) | PTE_COW;
+                        child_pte = (pte & ~(PTE_WRITE | PTE_SHARED)) | PTE_COW;
+                    } else if ((pte & (PTE_USER | PTE_OWNED)) ==
+                               (PTE_USER | PTE_OWNED)) {
+                        child_pte = pte | PTE_SHARED;
                     }
                     safe_write_pte(&dst_pt[pt_idx], child_pte, "clone:pte");
                 }
@@ -829,10 +917,18 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
                 uint64_t* pt_table = (uint64_t*)((pde & ~0xFFF) + KERNEL_BASE);
                 for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
                     uint64_t pte = pt_table[pt_idx];
-                    if ((pte & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER) ||
-                        (!(pte & PTE_WRITE) && !(pte & PTE_COW))) continue;
-                    uint64_t cow_pte = (pte & ~PTE_WRITE) | PTE_COW;
-                    safe_write_pte(&pt_table[pt_idx], cow_pte, "clone:parent_pte_cow");
+                    if ((pte & (PTE_PRESENT | PTE_USER)) !=
+                        (PTE_PRESENT | PTE_USER)) continue;
+
+                    uint64_t shared_pte = pte;
+                    if ((pte & PTE_WRITE) || (pte & PTE_COW)) {
+                        shared_pte = (pte & ~(PTE_WRITE | PTE_SHARED)) | PTE_COW;
+                    } else if (pte & PTE_OWNED) {
+                        shared_pte = pte | PTE_SHARED;
+                    } else {
+                        continue;
+                    }
+                    safe_write_pte(&pt_table[pt_idx], shared_pte, "clone:parent_pte_shared");
                     uint64_t vaddr = ((uint64_t)pml4_idx << 39) |
                                      ((uint64_t)pdpt_idx << 30) |
                                      ((uint64_t)pd_idx << 21) |

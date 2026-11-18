@@ -180,24 +180,93 @@ static color_t console_bg = COLOR_BLACK;
 static uint32_t console_cols = 80;
 static uint32_t console_rows = 25;
 
-/* Initialize framebuffer */
+/* Bytes per pixel derived from fb_info.bpp (1..4). */
+static uint32_t fb_bytes_per_pixel = 4;
+
+/* Pack a 0xRRGGBB color for the active pixel depth. */
+static void store_pixel(uint8_t* dst, color_t color) {
+    switch (fb_info.bpp) {
+    case 32:
+        *(volatile uint32_t*)dst = color;
+        break;
+    case 24:
+        dst[0] = (uint8_t)(color & 0xFF);
+        dst[1] = (uint8_t)((color >> 8) & 0xFF);
+        dst[2] = (uint8_t)((color >> 16) & 0xFF);
+        break;
+    case 16: {
+        uint16_t value = (uint16_t)(((color >> 19) & 0x1F) << 11 |
+                                   ((color >> 10) & 0x3F) << 5 |
+                                   ((color >> 3) & 0x1F));
+        *(volatile uint16_t*)dst = value;
+        break;
+    }
+    case 15: {
+        uint16_t value = (uint16_t)(((color >> 19) & 0x1F) << 10 |
+                                   ((color >> 11) & 0x1F) << 5 |
+                                   ((color >> 3) & 0x1F));
+        *(volatile uint16_t*)dst = value;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* Load a pixel back as 0xRRGGBB (quantized for 15/16 bpp). */
+static color_t load_pixel(const uint8_t* src) {
+    switch (fb_info.bpp) {
+    case 32:
+        return *(const volatile uint32_t*)src & 0xFFFFFFU;
+    case 24:
+        return (color_t)src[0] | ((color_t)src[1] << 8) | ((color_t)src[2] << 16);
+    case 16: {
+        uint16_t value = *(const volatile uint16_t*)src;
+        return ((color_t)((value >> 11) & 0x1F) << 19) |
+               ((color_t)((value >> 5) & 0x3F) << 10) |
+               ((color_t)(value & 0x1F) << 3);
+    }
+    case 15: {
+        uint16_t value = *(const volatile uint16_t*)src;
+        return ((color_t)((value >> 10) & 0x1F) << 19) |
+               ((color_t)((value >> 5) & 0x1F) << 11) |
+               ((color_t)(value & 0x1F) << 3);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* Initialize framebuffer. Returns nothing; use framebuffer_get_info()->bpp
+ * (or fb_console_available()) to detect rejection. */
 void framebuffer_init(framebuffer_info_t* info) {
-    if (!info) return;
-    
+    fb_initialized = 0;
+    if (!info || !info->base) return;
+    if (info->width == 0 || info->height == 0 ||
+        info->width > 16384 || info->height > 16384) {
+        return;
+    }
+    if (info->bpp != 15 && info->bpp != 16 && info->bpp != 24 && info->bpp != 32) {
+        return;
+    }
+
+    uint32_t bytes_per_pixel = (info->bpp + 7U) / 8U;
+    if ((uint64_t)info->width * bytes_per_pixel > info->pitch) return;
+    if ((uint64_t)info->pitch * info->height > 0xFFFFFFFFULL) return;
+
     fb_info.base = info->base;
     fb_info.width = info->width;
     fb_info.height = info->height;
     fb_info.pitch = info->pitch;
     fb_info.bpp = info->bpp;
-    
-    fb_initialized = 1;
-    
-    /* Calculate console dimensions */
+    fb_bytes_per_pixel = bytes_per_pixel;
+
     console_cols = fb_info.width / CHAR_WIDTH;
     console_rows = fb_info.height / CHAR_HEIGHT;
-    
-    /* Clear screen */
-    framebuffer_clear(COLOR_BLACK);
+    if (console_cols == 0) console_cols = 1;
+    if (console_rows == 0) console_rows = 1;
+
+    fb_initialized = 1;
 }
 
 /* Get framebuffer info */
@@ -208,18 +277,26 @@ framebuffer_info_t* framebuffer_get_info(void) {
 /* Put a pixel */
 void framebuffer_putpixel(uint32_t x, uint32_t y, color_t color) {
     if (!fb_initialized || x >= fb_info.width || y >= fb_info.height) return;
-    
-    uint32_t* pixel = (uint32_t*)((uint8_t*)fb_info.base + y * fb_info.pitch + x * 4);
-    *pixel = color;
+
+    uint8_t* pixel = (uint8_t*)fb_info.base + y * fb_info.pitch +
+                     x * fb_bytes_per_pixel;
+    store_pixel(pixel, color);
 }
 
 /* Clear screen */
 void framebuffer_clear(color_t color) {
     if (!fb_initialized) return;
-    
+
     for (uint32_t y = 0; y < fb_info.height; y++) {
-        for (uint32_t x = 0; x < fb_info.width; x++) {
-            framebuffer_putpixel(x, y, color);
+        uint8_t* row = (uint8_t*)fb_info.base + y * fb_info.pitch;
+        if (fb_bytes_per_pixel == 4) {
+            for (uint32_t x = 0; x < fb_info.width; x++) {
+                ((volatile uint32_t*)row)[x] = color;
+            }
+        } else {
+            for (uint32_t x = 0; x < fb_info.width; x++) {
+                store_pixel(row + x * fb_bytes_per_pixel, color);
+            }
         }
     }
 }
@@ -269,25 +346,55 @@ void framebuffer_write_string(const char* str, uint32_t x, uint32_t y, color_t f
 
 /* Scroll screen up */
 void framebuffer_scroll_up(uint32_t lines) {
-    if (!fb_initialized) return;
-    
+    if (!fb_initialized || lines == 0) return;
+
     uint32_t scroll_pixels = lines * CHAR_HEIGHT;
-    
-    /* Copy pixels up */
-    for (uint32_t y = scroll_pixels; y < fb_info.height; y++) {
+    if (scroll_pixels >= fb_info.height) {
+        framebuffer_clear(console_bg);
+        return;
+    }
+
+    /* Rows are contiguous in the framebuffer, so moving pitch bytes per row
+     * works for 15/16/24/32 bpp (padding included). Source rows start below
+     * the destination rows, so each row copy is non-overlapping. */
+    uint32_t copy_rows = fb_info.height - scroll_pixels;
+    for (uint32_t row = 0; row < copy_rows; row++) {
+        memcpy((void*)((uint8_t*)fb_info.base + (size_t)row * fb_info.pitch),
+               (const void*)((const uint8_t*)fb_info.base +
+                             (size_t)(row + scroll_pixels) * fb_info.pitch),
+               fb_info.pitch);
+    }
+
+    for (uint32_t y = copy_rows; y < fb_info.height; y++) {
+        uint8_t* row = (uint8_t*)fb_info.base + y * fb_info.pitch;
         for (uint32_t x = 0; x < fb_info.width; x++) {
-            uint32_t* src = (uint32_t*)((uint8_t*)fb_info.base + y * fb_info.pitch + x * 4);
-            uint32_t* dst = (uint32_t*)((uint8_t*)fb_info.base + (y - scroll_pixels) * fb_info.pitch + x * 4);
-            *dst = *src;
+            store_pixel(row + x * fb_bytes_per_pixel, console_bg);
         }
     }
-    
-    /* Clear bottom lines */
-    for (uint32_t y = fb_info.height - scroll_pixels; y < fb_info.height; y++) {
-        for (uint32_t x = 0; x < fb_info.width; x++) {
-            framebuffer_putpixel(x, y, console_bg);
-        }
-    }
+}
+
+/* Write a pixel and read it back to prove the mapping works. */
+int framebuffer_self_test(void) {
+    if (!fb_initialized) return 0;
+
+    uint32_t x = fb_info.width / 2;
+    uint32_t y = fb_info.height / 2;
+    uint8_t* pixel = (uint8_t*)fb_info.base + y * fb_info.pitch +
+                     x * fb_bytes_per_pixel;
+    uint8_t shadow[4] = {0, 0, 0, 0};
+    color_t saved = load_pixel(pixel);
+    int ok = 1;
+
+    store_pixel(pixel, COLOR_RED);
+    store_pixel(shadow, COLOR_RED);
+    if (load_pixel(pixel) != load_pixel(shadow)) ok = 0;
+
+    store_pixel(pixel, COLOR_GREEN);
+    store_pixel(shadow, COLOR_GREEN);
+    if (load_pixel(pixel) != load_pixel(shadow)) ok = 0;
+
+    store_pixel(pixel, saved);
+    return ok;
 }
 
 /* Console emulation */
@@ -313,6 +420,16 @@ void fb_console_putchar(uint8_t c) {
         console_y++;
     } else if (c == '\r') {
         console_x = 0;
+    } else if (c == '\b') {
+        if (console_x > 0) {
+            console_x--;
+        } else if (console_y > 0) {
+            console_y--;
+            console_x = console_cols - 1;
+        } else {
+            return;
+        }
+        framebuffer_putchar(' ', console_x * CHAR_WIDTH, console_y * CHAR_HEIGHT, console_fg, console_bg);
     } else if (c == '\t') {
         console_x += 4;
         if (console_x >= console_cols) {

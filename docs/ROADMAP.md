@@ -1,196 +1,532 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** November 15, 2026
+**Last updated:** 2026-11-17
 
-## End goal
+This roadmap is organized as tracks rather than a single milestone sequence. The
+project now carries several committed workstreams at once (boot/platform, storage,
+userland, hardware, and trust), and a linear list hides their dependencies.
 
-Boot NovaT_OS repeatably in supported virtual machines and on at least one explicitly named x86-64 physical reference machine, without relying on a host OS once booted. The initial physical target should be a machine that can boot removable media and has a documented recovery path.
+Status meanings follow [STATUS_MATRIX.md](STATUS_MATRIX.md): **Implemented** means
+code exists; **Initialized** means normal boot calls it; **Tested** means a named
+test exercises it. “Partial” means a specific path is covered, not the subsystem.
 
-“Boots on bare metal” means a controlled, read-only first boot from removable media with serial or screen diagnostics. It does not mean broad PC compatibility, a daily-use OS, a graphical desktop, Secure Boot, or safe writes to internal disks. Add those claims only as their own support and validation work.
+## Scope and non-goals
 
-## Current starting point
+NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
+is to boot reproducibly in named virtual-machine profiles and on 2-3 named physical
+reference machines, with a usable kernel shell, a verified storage path, a documented
+static user-mode ABI, USB input/storage support, and a signed, measured boot chain.
 
-As of this revision, the custom BIOS and separate UEFI loaders both reach the kernel
-shell in their documented QEMU profiles. The full normal boot initializes VFS,
-syscall dispatch, block/cache and ATA layers, registers Btrfs, and mounts DevFS and
-MemFS; Btrfs is not mounted as root, and disk-backed filesystem I/O is not covered by
-the release tests.
+### Committed scope
 
-The PIT is programmed at about 100 Hz. IRQ0 remains masked during early
-initialization and is unmasked when the scheduler starts. Timer-driven scheduling is
-exercised in QEMU, but scheduler fairness, timer-based sleep/wakeup, and general
-kernel-task context switching are not established. `make test` separately verifies
-the embedded ring-3 hello path, fork/CoW isolation, demand paging, a pipe transfer,
-and self-sent signal delivery/return. None of these VM results establishes physical
-hardware compatibility.
+- x86-64 only; 64-bit kernel; C is the shipping implementation.
+- Monolithic kernel: scheduler, VFS, syscall layer, storage stack, in-kernel drivers.
+- BIOS and UEFI loaders are separate, separately release-tested profiles.
+- Storage: ATA/AHCI on reference profiles; verified Btrfs read path, then writable
+  Btrfs (single device, metadata and data).
+- USB: xHCI host controller, hub support, HID keyboard (boot and report protocols),
+  and USB mass storage (BOT/SCSI).
+- Trust: UEFI Secure Boot with project-owned keys, setup-mode enrollment, documented
+  recovery, and loader-side verification of the kernel image. TPM 2.0 driver
+  (TIS/CRB) for PCR extend/read and randomness; measured boot records
+  firmware → loader → kernel and exposes the event log over serial and shell.
+- Hardware support matrix: 2-3 named machines, added one at a time.
+- Read-only boot from removable media on physical machines; no writes to internal disks.
+- Static user programs now; dynamic linking is a later committed milestone.
+- QEMU TCG profiles: SeaBIOS `pc`, OVMF, `q35`; KVM as a named profile.
+
+### Non-goals for this roadmap
+
+- Linux/POSIX binary compatibility, legacy 32-bit software, or a general-purpose ABI.
+- SMP, NUMA, multi-architecture ports (ARM64/RISC-V).
+- Formal verification, capability-based security model, microkernel/user-space servers.
+- Broad PC compatibility or unlisted machines.
+- Performance claims without repeatable benchmarks; suspend/resume and power management.
+- A package manager or general application ecosystem.
+- TPM 1.2, remote attestation/quotes, and TPM-backed disk encryption.
+- USB audio, video, and network class drivers.
+- A Microsoft-signed shim or third-party CA chain.
+
+### Deferred, but committed later
+
+Each deferred item needs an owner, entry criteria, and acceptance tests before it is
+scheduled. “Deferred” is not a synonym for “rejected,” and it is not a synonym for
+“free.”
+
+- **H3 Additional machines** — one at a time, after the initial 2-3 matrix passes.
+- **U1 Dynamic linking** — after the static userland gate (U0).
+- **D-NET Networking** — after P4 and H1.
+- **D-GFX Graphics** — after P2/H1 and a documented GPU on a reference machine.
+- **D-AUD Audio** — after P3/P4 on hardware.
+- **D-BTRFS Advanced Btrfs** — compression → send/receive → snapshots → RAID →
+  encryption, each only after S4 and after the previous feature is verified.
 
 ## Support policy
 
 - Keep a known-good QEMU boot path throughout development.
-- Establish and record a hardware support matrix before promising compatibility.
-- Develop in disposable VM disk images. Do not write development images to a workstation disk.
-- First physical tests must use removable media and must not repartition or write internal storage.
-- Treat BIOS and UEFI as separate loader environments. A BIOS boot success is not a UEFI boot success.
-- Mark work verified only after the acceptance criteria pass on the target firmware/device configuration.
+- Record exact QEMU, OVMF, and toolchain versions with every test result.
+- Develop in disposable VM disk images. Do not write development images to a
+  workstation disk, and do not write to internal disks on physical machines.
+- First physical tests use removable media and read-only boot.
+- Treat BIOS and UEFI as separate loader environments. A BIOS success is not a
+  UEFI success.
+- Secure Boot test keys may be used in QEMU at any time. Enroll keys on a physical
+  machine only after its first read-only boot is recorded and its recovery path is
+  documented; keep reference firmware in setup mode until then.
+- Mark work verified only after the acceptance criteria pass on the named
+  firmware/device configuration.
+- One source of truth for status: update `STATUS_MATRIX.md` when evidence changes;
+  keep this roadmap to scope, ordering, and acceptance criteria.
 
-## Milestones
+## Critical path
 
-### 0. Define and preserve the baseline
+```text
+P0 → P1 → P2 → P3 → P4 → K0 → K1 → K2a/K2b → H0 → H1
+```
 
-- **State: VM baseline established; physical reference target not selected.**
-- **Progress (VM baseline):** `make smoke-test` clean-builds the BIOS image and validates the bounded headless QEMU profile (SeaBIOS, `pc`, TCG, `qemu64`, 128 MiB, IDE raw disk). It requires a shell-ready serial marker, detects fatal boot output, and cleans up QEMU. The physical reference machine and recovery procedure remain unselected and unverified.
-- **Progress (BIOS boot contract):** Version-2 boot parameters carry the BIOS E820 map, kernel image/load bounds, entry point, sector count, drive, and source. The loader checks E820 coverage, EDD capacity/sector size, every read, and a kernel signature; the kernel validates the contract and allocates only enabled usable frames below its 4 GiB direct-map limit. `make bootloader-test` covers short reads, undersized disks, and a damaged signature. The clean-built image reaches the shell at 32, 64, and 128 MiB; 16 MiB does not complete scheduler bootstrap and is not a supported test profile. BIOS malformed-map injection remains untested.
-- **Progress (UEFI VM profile):** A separate FAT16 removable-media image places `BOOTX64.EFI` and `kernel.bin` at documented paths. The loader normalizes UEFI descriptors, retries `ExitBootServices` with a fresh map key, and hands the same kernel version-2 contract to the kernel. `make uefi-smoke-test` reaches the shell in OVMF/TCG with 64 and 128 MiB and USB storage; `UEFI_TEST_STALE_KEY=1` tests the retry path. Secure Boot, descriptor-map mutation, and physical UEFI hardware remain untested.
-- Continue recording exact QEMU binary/version and profile details with test results.
-- Select and document a physical reference machine and recovery procedure before making bare-metal claims.
+Parallel work:
 
-**Acceptance:** The current VM baseline remains reproducible; physical-target selection is a remaining requirement for this milestone.
+- `T0` depends only on P2 and the P1 signature field; run it in parallel with
+  P3–K2. The signed image is required before H0/H1.
+- `K2a` (ATA/AHCI) after K1 → unblocks `S0`; `S1`–`S4` then run alongside H0/H1.
+- `K2b` (USB) after K1/P4 → required by H0/H1.
+- `U0` after P2 and K1; `U1` only after the U0 gate.
+- `T1`/`T2` after T0 and H0 (TPM presence is machine-dependent).
+- `H2` (VM matrix) after P4; it can run earlier than physical work.
+- `R0`–`R2` never gate a release.
 
-### 1. Specify the boot contract and memory map
+## Release gates
 
-**State: Partially complete.** The version-2 boot contract and normalized BIOS/UEFI
-memory-map handoff are implemented. Malformed-map and reserved-region edge cases
-remain to be established.
+| Gate | Command or check | Status | Covers |
+| ---- | ---------------- | ------ | ------ |
+| G0 Build | `make all` | Active | Kernel and image artifacts |
+| G1 BIOS boot | `make smoke-test` | Active | SeaBIOS shell within 60 s |
+| G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
+| G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
+| G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
+| G5 Storage read | `make storage-test` | Planned | Mount and read a Btrfs fixture through ATA/AHCI |
+| G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
+| G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
+| G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
+| G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
+| G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
 
-- Keep the kernel-entry contract, image bounds, and boot-device fields synchronized across both loaders and the kernel.
-- Continue validating usable/reserved memory ranges and the allocator's fixed 4 GiB physical-address ceiling.
-- Extend fault-injection for malformed E820/UEFI maps, reserved regions, oversized images, and low-memory profiles; current BIOS bootloader tests cover short reads, undersized disks, and invalid signatures.
-- Keep BIOS and UEFI as separately tested profiles.
+CI runs G0–G4 on every push: build and toolchain-lock check, then one job each for
+`make test`, `make uefi-smoke-test`, `make uefi-map-test`, and
+`make bootloader-test`. G5 and the remaining gates are added when their targets
+exist.
 
-**Acceptance:** The kernel receives a checked memory map and boot parameters, refuses unsafe/out-of-range images with a visible error, and passes the baseline QEMU tests at multiple memory sizes.
+## P — Platform and boot
 
-### 2. Add and validate a UEFI boot path
+### P0 — Baseline and reproducible profiles
 
-**State: QEMU OVMF path implemented and smoke-tested; physical UEFI remains unverified.**
+**State:** Complete. G0–G4 run in CI on a pinned Docker image and toolchain;
+every test run records its provenance. Verified 2026-11-17 in the pinned
+container: `make test`, `make uefi-smoke-test`, `make bootloader-test`, and
+`make toolchain-lock-check` all pass.
 
-- **Progress (QEMU OVMF):** The separate UEFI image and smoke target are implemented. The same kernel reaches the shell under both the SeaBIOS and OVMF profiles. Loader diagnostics are emitted through UEFI console output; `UEFI_TEST_STALE_KEY=1` fault-injects the first stale key so the retry is exercised.
-- Keep BIOS and UEFI as separately tested loader paths.
-- Continue validating descriptor-map edge cases and loader failures; do not claim Secure Boot support.
-- Validate the removable-media image on the selected physical reference target before claiming hardware support.
+- [x] BIOS profile: SeaBIOS, `pc`, TCG, `qemu64`, 128 MiB, IDE raw disk; shell-ready
+  serial marker within 60 s.
+- [x] UEFI profile: OVMF, FAT16 removable media, `BOOTX64.EFI` and `kernel.bin` at
+  documented paths.
+- [x] Loader fault tests: short reads, undersized disk, invalid kernel signature.
+- [x] Record QEMU/OVMF binary versions with every test result: each test target
+  writes `build/log/versions.txt` with the git commit/dirty state, host kernel,
+  QEMU/OVMF paths and hashes, and toolchain versions.
+- [x] Add `make test`, `make uefi-smoke-test`, and `make bootloader-test` to CI,
+  with logs and provenance uploaded per job.
+- [x] Pin the Docker base image by digest and record the release toolchain in
+  `toolchain.lock`; CI fails on drift (`make toolchain-lock-check`).
 
-**Acceptance:** The same kernel reaches the shell in QEMU using both SeaBIOS and OVMF profiles. Loader failures are diagnosable, and UEFI memory-map handling is checked for reserved regions and map changes at exit.
+**Acceptance:** G0–G4 pass in CI on recorded versions; artifacts are retained.
 
-### 3. Establish platform discovery and console output
+### P1 — Boot contract and memory map
 
-**State: Partial.** Serial and VGA text output are used on the tested paths; ACPI and
-PCI source exists, but broad platform discovery and physical-device behavior are not
-validated.
+**State:** Complete. Contract version 3 carries the memory map, image bounds,
+framebuffer record, kernel signature record, and TCG2 event-log fields. The UEFI
+loader fills the framebuffer record from the current GOP mode; the BIOS loader
+leaves it unavailable when no linear VBE mode is found (the VBE path landed in P2).
+Fault-injected map and size cases run in CI. Verified 2026-11-18 in the pinned
+container: `make bootloader-test`, `make uefi-map-test`, `make uefi-smoke-test`, and
+`make smoke-test` pass, and 32/64 MiB profiles still reach the shell.
 
-- Parse ACPI tables safely and discover the local APIC, I/O APIC, timer, and PCI host bridge needed by the supported target.
-- Add a boot-provided framebuffer console contract; keep serial logging available even when video setup fails.
-- Enumerate PCI devices and report vendor/device IDs without assuming a specific machine layout.
-- Use the UEFI GOP framebuffer in the UEFI path; keep the current VGA text console only as a legacy/diagnostic option.
-- Define the initial hardware support list from evidence gathered on the chosen physical reference machine.
+- [x] Version-2 parameters: memory map, image bounds, entry point, sector count,
+  drive, source.
+- [x] BIOS E820/EDD/read/signature checks; kernel-side contract validation;
+  clean boot at 32, 64, and 128 MiB.
+- [x] Add framebuffer info to the handoff (`boot_fb_info_t`).
+- [x] Add a kernel signature record (for T0) and a TCG2 event-log pointer (for T2).
+- [x] Fault-inject malformed E820/UEFI maps, reserved regions, oversized images, and
+  low-memory profiles.
 
-**Acceptance:** Both QEMU firmware profiles display or serially report a boot console, platform tables are bounds-checked, and unsupported devices are reported without hanging boot.
+**Acceptance:** `make bootloader-test` plus the new map-injection cases pass;
+unsafe images are rejected with a visible error. 16 MiB remains unsupported and
+is rejected by the kernel with `[boot] Insufficient usable memory`.
 
-### 4. Make exceptions, interrupts, and timer delivery reliable
+### P2 — Dual firmware and framebuffer handoff
 
-**State: Partial.** IRQ0 is unmasked at scheduler start and drives timer scheduling
-in QEMU. The broader interrupt/context-switch paths are not yet established.
+**State:** Complete. Both loader paths reach the shell in QEMU and drive the same
+framebuffer console: the BIOS loader sets a VBE linear mode (1024x768x32 in QEMU),
+the UEFI loader reports the GOP mode (1280x800x32 under OVMF), and the kernel maps
+the handed-off range uncached, verifies it with a write/read self-test, and falls
+back to the VGA text console if the record is missing or the mapping fails.
+Verified 2026-11-18 in the pinned container: `make smoke-test`,
+`make uefi-smoke-test`, `make uefi-map-test`, `make test`, and
+`make bootloader-test` pass.
 
-- Audit exception/IRQ stack layouts, register preservation, error-code handling, gate types, interrupt masking, and EOI behavior.
-- Print exception vectors, error codes, and fault addresses over serial; preserve diagnostics through double/triple-fault investigations where possible.
-- Keep IRQs masked during early initialization and unmask only after handlers and task stacks are ready; audit the current timer path before expanding its claims.
-- Test keyboard, timer, spurious interrupts, and fault paths with unrelated sources masked; IRQ1 is currently still masked in normal boot.
-- Prefer an APIC-based profile for modern UEFI hardware, but retain only the controller modes that are actually validated.
+- [x] Separate UEFI image and `make uefi-smoke-test`; `UEFI_TEST_STALE_KEY=1`
+  exercises the `ExitBootServices` retry.
+- [x] The loader reserves the kernel's full memory image (file plus BSS); the build
+  fails with a clear error if `__kernel_end` crosses the loader's PE image base
+  (currently 16 MiB), because OVMF will not grant the overlapping range.
+- [x] Map the framebuffer range from `boot_params_t.fb` in the VMM with caching
+  disabled, replacing the bootloader's write-back huge pages.
+- [x] Initialize `fb_console_init()` from the handoff; keep VGA text as legacy when
+  the record is absent or the mapping self-test fails.
+- [x] Implement the BIOS VBE mode setup so the legacy path also reports a
+  framebuffer record.
+- [x] Test descriptor-map mutation between `GetMemoryMap` and `ExitBootServices`
+  (`UEFI_TEST_MAP_FAULT=3` mutates the map and must recover through the retry).
 
-**Acceptance:** Repeated timer delivery succeeds without double faults, lost input, or interrupt storms in the declared QEMU profiles. The same interrupt path is validated on the reference machine before it is enabled there.
+**Acceptance:** The same kernel boots under SeaBIOS and OVMF; the framebuffer console
+works on both paths (`[fb] console ready` is a required smoke-test marker); the
+stale-key and map-mutation retries pass.
 
-### 5. Harden memory management for firmware-reported machines
+### P3 — Platform discovery and console
 
-**State: Partial.** `make test` verifies fork/CoW isolation and demand allocation in
-the embedded user stack region. VMA enforcement, all guard-page cases, OOM recovery,
-and stress teardown are not verified.
+**State:** RSDP/FADT/MADT parsing and PCI enumeration exist on the boot path; LAPIC
+and I/O APIC are not used yet.
 
-- Build the frame allocator from the validated memory map rather than fixed low-memory assumptions.
-- Reserve all boot artifacts and MMIO regions, and check every allocator/map operation for failure.
-- Validate address-space permissions, user/kernel pointer boundaries, NX behavior, page-fault handling, guard pages, and stack growth.
-- Exercise copy-on-write, page-table teardown, task exit, and out-of-memory paths; return a controlled failure instead of panicking where recovery is safe.
-- Verify behavior at the minimum supported RAM size and with fragmented/reserved memory maps.
+- [x] RSDP/FADT/MADT lookup, MADT entry parsing, and PCI enumeration reporting.
+- [ ] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
+- [ ] Parse interrupt-source overrides and the TPM2 table.
+- [ ] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
+- [ ] Start the hardware support list from H0 evidence.
 
-**Acceptance:** No user fault can corrupt kernel memory; reserved frames are never allocated; memory exhaustion is detected; repeated process/address-space creation and teardown show no corruption or unbounded leaks.
+**Acceptance:** Malformed ACPI fixtures are rejected without hanging boot; the PCI
+list is complete on `pc` and `q35`; LAPIC/I/O APIC addresses are reported.
 
-### 6. Bring up hardware needed for a usable bare-metal boot
+### P4 — Interrupts, exceptions, and timers
 
-**State: Not started on physical hardware.** ATA is initialized and registered in
-normal boot, but disk I/O and DMA are not release-test coverage; keyboard IRQ1 is
-masked.
+**State:** IRQ0 and IRQ1 are unmasked at scheduler start; timer scheduling runs in
+QEMU; keyboard input is not release-tested.
 
-- Select a minimum reference-device set: boot medium, serial or framebuffer console, and keyboard.
-- Implement device discovery and drivers for that set. For current PCs, evaluate xHCI USB keyboard support and AHCI/NVMe storage rather than assuming PS/2 or legacy IDE compatibility.
-- Keep a known-good QEMU virtual-device profile and add each virtual device as a named test profile.
-- Make missing optional devices non-fatal and provide clear diagnostics; do not scan/write unknown disks automatically.
-- Test cold boots, warm reboots, repeated boot-media removal/reinsertion, and firmware device-order changes on the reference machine.
+- [x] IRQ0 installed before scheduler start; IRQ1 installed and unmasked.
+- [ ] Audit gate types, interrupt stacks, register preservation, error codes, and EOI.
+- [ ] Print vector, error code, and CR2 over serial; survive recoverable faults.
+- [ ] Keyboard end-to-end release test: inject scancodes, verify shell echo.
+- [ ] Handle spurious IRQ7/IRQ15 without storms.
+- [ ] APIC timer profile on `q35`, with the PIT profile retained as fallback.
 
-**Acceptance:** The reference machine cold-boots from removable media, provides usable console/input, and does not modify internal disks. QEMU profiles continue to pass.
+**Acceptance:** 60 s timer stress without a double fault; the keyboard test passes;
+spurious IRQs are logged, not fatal; exception diagnostics are visible on serial.
 
-### 7. Wire and validate core kernel services
+## K — Kernel core
 
-- **Progress:** Full normal boot initializes the block/cache and ATA layers, VFS,
-  syscall entry, Btrfs registration, DevFS, and MemFS. Btrfs is not mounted as root;
-  disk-backed VFS operations are not verified.
-- Add boot-time checks that each subsystem reports initialized state or a clear optional/required failure.
-- Audit task state transitions, yield/block/wakeup, parent/child wait, exit cleanup, and scheduler locking. Timer-driven scheduling is already active, but `task_sleep_ms()` currently ignores its duration and does not schedule a timer wake.
-- Expand timer/task stress tests only after interrupt-frame and kernel-task context handling are validated.
-- Keep diagnostics/debug pauses opt-in and make the default boot proceed without a debugger.
+### K0 — Memory management hardening
 
-**Acceptance:** The shell can use only services that initialized successfully; task lifecycle tests pass first cooperatively and then under preemption. The kernel continues to boot with optional storage absent.
+**State:** Firmware-backed allocator, address-space teardown, stack-bounded demand
+paging, and anonymous mmap are tested; OOM and malformed-map paths are not.
 
-### 8. Make user programs reproducible
+- [x] Allocate only enabled usable frames; reserve boot artifacts and MMIO regions;
+  enforce the 4 GiB physical ceiling.
+- [x] User/kernel isolation, guard page, 8 MiB stack bound, and 16 repeated
+  fork/wait teardown cycles.
+- [x] Anonymous mmap zero-fill and release.
+- [ ] Fault-injection suite: guard page, unmapped user read, kernel pointer supplied
+  by user, NX violation, double free, duplicate free.
+- [ ] Controlled OOM failure with a returned error instead of a panic.
+- [ ] NX/W^X enforcement audit; decide and test SMEP/SMAP.
 
-**State: Partial.** The embedded hello is tested end-to-end by `make test`; standalone
-programs are built separately and are not packaged into the OS image or verified as
-shell-launched binaries.
+**Acceptance:** The fault-injection suite passes; OOM returns an error to the caller;
+invalid user faults never panic the kernel.
 
-- Define and document the syscall ABI, error conventions, register preservation, and user-pointer rules.
-- Correct the `syscall_entry` assembly-to-C forwarding of syscall arguments 4–6; the current bridge only establishes the first three arguments, and calls such as `SYS_MMAP` are not reliable.
-- Harden ELF validation and ensure invalid images fail the task instead of panicking the kernel.
-- Connect the separate `user_prog/` build to an explicit image-install/test workflow.
-- Retain the serial-visible integration assertions for ring-3 ELF entry, syscalls,
-  fork/wait, CoW, demand paging, signals, and pipes; add separate launch tests for
-  arguments and standalone binaries.
-- Keep static linking as the initial supported application model.
+### K1 — Scheduler and core services
 
-**Acceptance:** A clean build produces test binaries, a generated test image contains them, and each supported test reports a deterministic result when launched from the shell in QEMU. Bare-metal execution follows only after VM tests pass.
+**State:** Timer-driven scheduling works in QEMU; fairness and general kernel-task
+context switching are unverified; `task_sleep_ms()` ignores its duration.
 
-### 9. Add persistent storage safely
+- [ ] Deadline-based `task_sleep_ms()` with a timer wake.
+- [ ] Fairness audit and preemption tests across priorities.
+- [ ] Task state, wait/wakeup, exit cleanup, and scheduler-lock audit.
+- [ ] Boot-time subsystem status report: required, optional, or failed.
+- [ ] Boot and remain usable with storage absent.
+- [ ] Long-run scheduler stress after P4 is stable.
 
-**State: Not verified.** Btrfs registers with VFS but is not mounted as root; its
-Phase 1 write tracking is in-memory and is not durable.
+**Acceptance:** `make test` plus a new sleep/wakeup test pass; optional-storage boot
+reaches the shell without errors.
 
-- Keep the current Btrfs reader experimental until it handles standard on-disk locations, checksums, and supported feature flags correctly.
-- Choose a limited writable filesystem or purpose-built format rather than attempting Btrfs writes first.
-- Add image creation/population tools, flush ordering, corruption detection, and a documented recovery strategy.
-- Validate create/read/update/reboot cycles and power-loss-like interruption in disposable VM images.
-- Keep physical-media writes disabled until all VM corruption and recovery tests pass.
+### K2a — ATA and AHCI
 
-**Acceptance:** Files written in QEMU remain correct after reboot; unsupported/corrupt formats fail safely; interrupted updates have a defined recovery result.
+**State:** ATA is initialized and registered; disk I/O and DMA are not release-tested;
+AHCI is absent.
 
-### 10. Run a staged compatibility and bare-metal program
+- [ ] ATA PIO read/write verification against a fixture image.
+- [ ] Bus-master DMA verification.
+- [ ] AHCI driver and `q35` profile.
+- [ ] Block-cache read/write assertions.
 
-**State: Not started.** Current evidence is QEMU-only; no physical reference machine
-has been selected or tested.
+**Acceptance:** Planned G5 reads the fixture through the block cache; `q35` boots
+from AHCI. NVMe remains out of the committed storage path until AHCI passes.
 
-- Test a matrix of QEMU firmware (SeaBIOS/OVMF), machine types (initially `pc` and `q35`), CPU modes (TCG and KVM when available), memory sizes, and documented storage/input devices.
-- Add another VM product only after its boot firmware and device profile are configured and tested.
-- Begin physical testing on the selected reference machine using removable media, read-only boot, serial logging, and a recovery plan.
-- Record firmware version/settings, connected devices, pass/fail logs, and known limitations for every physical test.
-- Expand the reference list one machine at a time; never infer generic x86 PC support from one device.
+### K2b — USB
 
-**Acceptance:** Release notes state exact tested VM/firmware and physical-machine combinations. Each listed configuration passes cold-boot, console/input, memory, and shutdown/reboot checks without touching internal storage.
+**State:** No xHCI controller or USB stack; input is PS/2-only.
 
-## Defer until the core boot goal is met
+- [ ] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
+- [ ] Hub support.
+- [ ] HID keyboard, boot and report protocols.
+- [ ] USB mass storage (BOT/SCSI).
+- [ ] `q35` + `qemu-xhci` profile and a hotplug test.
 
-- Secure Boot signing and key management.
-- SMP, networking, graphics acceleration, audio, USB device classes beyond required input, and general-purpose peripheral support.
-- Writable Btrfs, snapshots, compression, swapping, dynamic linking, and broad POSIX compatibility.
-- Performance claims without repeatable benchmarks.
+**Acceptance:** Planned G10 passes in QEMU and on the H0/H1 machines.
 
-These features may be valuable later, but do not replace the required boot, firmware, memory-map, interrupt, and hardware-validation work.
+## S — Storage
 
-## Revision History
+### S0 — Btrfs read path
+
+**State:** Btrfs is registered with VFS but not mounted; tree code is read-only;
+reads are unverified.
+
+- [ ] Fixture image generator with known files and metadata.
+- [ ] Mount read-only at `/` (or `/disk`), validate the superblock, reject
+  unsupported feature flags.
+- [ ] Verify metadata and data checksums (BLAKE2b exists in `kernel/lib/crypto.c`).
+- [ ] Shell assertions: `ls`, `cat`, `stat`.
+- [ ] Corrupt or unsupported images fail safely with diagnostics.
+
+**Acceptance:** Planned G5 passes; a corrupt fixture is rejected without panic.
+
+### S1 — On-disk transactions
+
+**State:** `btrfs_trans.c` has an in-memory WAL and extent bitmap; nothing is persisted.
+
+- [ ] Persist the WAL (log tree or dedicated journal) and replay it on mount.
+- [ ] Crash-injection harness: truncate writes, drop flushes, interrupt commits.
+- [ ] Abort and rollback path.
+
+**Acceptance:** An injected crash yields the pre-commit state; replay converges
+without corruption.
+
+### S2 — Tree mutation
+
+**State:** Tree search and iteration only; no insert, delete, split, or merge.
+
+- [ ] Item insert/delete and node split/merge.
+- [ ] Inode and directory item updates.
+- [ ] Persist extent allocation and free; update generation and root pointers.
+
+**Acceptance:** create/rename/unlink survive remount in a disposable image.
+
+### S3 — Data path
+
+**State:** The write path is Phase 1 in-memory CoW; no data reaches disk.
+
+- [ ] Data-block allocation and checksums on write.
+- [ ] `fsync`/`sync` flush ordering; superblock commit and root swap.
+- [ ] create, append, and truncate.
+
+**Acceptance:** Written files survive reboot; the fsync ordering test passes.
+
+### S4 — Durability
+
+**State:** Not started.
+
+- [ ] create/read/update/reboot cycle.
+- [ ] Power-loss-like interruption matrix.
+- [ ] Corruption detection and a documented recovery strategy.
+- [ ] Keep physical-media writes disabled until this gate passes.
+
+**Acceptance:** Planned G6 passes; recovery behavior is defined for every injected
+failure.
+
+## U — Userland
+
+### U0 — Static user model
+
+**State:** The embedded hello is tested; standalone binaries are not packaged or
+launched from disk.
+
+- [ ] Publish the syscall ABI: numbers, error conventions, register preservation,
+  user-pointer rules. All six arguments are exercised through anonymous mmap;
+  file-backed mmap is not.
+- [ ] Invalid ELF images terminate the task, not the kernel.
+- [ ] Install `user_prog/` binaries into a test image.
+- [ ] Shell `exec` with argv/env.
+- [ ] A deterministic launch test per packaged binary.
+
+**Acceptance:** A clean build produces a test image containing the binaries; every
+launch test reports a deterministic result from the shell.
+
+### U1 — Dynamic linking (deferred start)
+
+**State:** Deferred; `user_prog/ldso` and `test_dlopen.c` exist as experiments only.
+
+- [ ] ET_DYN loader, dynamic sections, and relocations.
+- [ ] mmap MAP_SHARED, mprotect, munmap.
+- [ ] ld.so integration and a dlopen test.
+
+**Acceptance:** A dynamically linked hello runs; static remains the default and the
+release model.
+
+## H — Hardware compatibility
+
+### H0 — First reference machine
+
+**State:** No physical machine selected or tested.
+
+- [ ] Select the first machine; document recovery path and firmware settings.
+- [ ] Removable-media, read-only boot with serial or screen diagnostics.
+- [ ] Required input (USB keyboard via K2b or PS/2) and storage (AHCI via K2a).
+- [ ] Verify that no internal disk is written.
+- [ ] Record firmware version, devices, logs, and known limitations.
+
+**Acceptance:** Cold boot, console/input, and no internal writes; a row is added to
+`reference/HARDWARE_MATRIX.md`.
+
+### H1 — Support matrix (2-3 machines)
+
+**State:** Not started.
+
+- [ ] Add machine 2, then machine 3, one at a time.
+- [ ] Cold boot, warm reboot, media reinsertion, and firmware device-order changes.
+- [ ] Update the hardware matrix and release notes per machine.
+
+**Acceptance:** Every listed machine passes the H0 checklist. No broad PC
+compatibility is inferred from the matrix.
+
+### H2 — VM matrix
+
+**State:** BIOS `pc` and OVMF profiles exist; `q35`, KVM, and `swtpm` profiles do not.
+
+- [ ] `q35` profile with AHCI and xHCI.
+- [ ] KVM profile when available.
+- [ ] `swtpm` profile for T1/T2.
+- [ ] Additional memory sizes; a second VM product only after its firmware and
+  device profile are configured and tested.
+
+**Acceptance:** Every named profile is documented and repeatable; CI runs the subset
+its runners can host.
+
+## T — Trust and security
+
+### T0 — Secure Boot
+
+**State:** No signing tooling, key management, or loader-side verification.
+
+- [ ] Key generation, storage, and signing tooling for the loader and kernel.
+- [ ] Sign `BOOTX64.EFI`; embed the public key and verify the kernel image in the
+  loader before handoff.
+- [ ] Setup-mode enrollment and a per-machine recovery document.
+- [ ] Negative test: an unsigned or modified kernel is rejected.
+
+**Acceptance:** Planned G8 passes: the signed image boots with Secure Boot enforcing,
+the unsigned kernel is rejected, and the BIOS path is unaffected.
+
+### T1 — TPM 2.0
+
+**State:** No TPM support; the TPM2 ACPI table is not parsed.
+
+- [ ] Parse the TPM2 table; implement TIS and CRB transports.
+- [ ] Command submission, PCR extend/read, and RNG.
+- [ ] No-TPM path: continue booting with a warning.
+
+**Acceptance:** PCR read/extend verified with `swtpm` and on hardware; a missing TPM
+is non-fatal.
+
+### T2 — Measured boot
+
+**State:** Not started. Boot-contract v3 reserves validated `tcg2_event_log`,
+`tcg2_event_log_size`, and `tcg2_event_log_format` fields but no loader fills them.
+
+- [ ] Loader measures the kernel handoff; the kernel extends PCRs.
+- [ ] Populate the TCG2 event-log record from firmware and the loader.
+- [ ] Event-log dump via shell and serial.
+
+**Acceptance:** Planned G9 passes; PCR values reproduce per machine; the event log
+lists firmware → loader → kernel in order.
+
+## R — Research (non-binding)
+
+These tracks never gate a release and are not part of the boot image unless a later
+decision promotes them.
+
+### R0 — Rust kernel skeleton
+
+**State:** `kernel/src/lib.rs`, `kernel/Cargo.toml`, and `x86_64-novatos.json` exist;
+`make cargo-check` is non-blocking and the Rust tree is not linked into boot.
+
+- [ ] Keep `cargo check` compiling against the pinned toolchain.
+- [ ] Re-evaluate annually whether any module should be promoted.
+
+### R1 — musl and ldso experiments
+
+**State:** `user_prog/musl` and `user_prog/ldso` build separately; not packaged or
+verified.
+
+- [ ] Keep the experiments buildable.
+- [ ] Promote to U1 only through the U1 acceptance criteria.
+
+### R2 — Capability IPC
+
+**State:** `kernel/ipc/` sources are partially compiled; not exposed through syscalls.
+
+- [ ] Document the design intent.
+- [ ] Promote only through a new scope decision.
+
+## Known gaps and quick wins
+
+Small, well-scoped items that improve correctness or remove documentation drift:
+
+- Deadline-based `task_sleep_ms()` (K1).
+- Map the P1 framebuffer record in the VMM and initialize the framebuffer console
+  (P2).
+- Keyboard release test (P4).
+- Replace the in-memory Btrfs WAL with a persisted journal before any write claim
+  (S1).
+- Keep `docs/archived/` clearly marked as historical; do not cite archived plans as
+  current requirements.
+
+## Mapping from the previous milestone numbering
+
+| Previous | Now |
+| -------- | --- |
+| Milestone 0 — baseline | P0 |
+| Milestone 1 — boot contract | P1 |
+| Milestone 2 — UEFI path | P2 |
+| Milestone 3 — discovery/console | P3 |
+| Milestone 4 — interrupts | P4 |
+| Milestone 5 — memory | K0 |
+| Milestone 6 — hardware | K2a/K2b + H0/H1/H2 |
+| Milestone 7 — core services | K1 |
+| Milestone 8 — user programs | U0 |
+| Milestone 9 — storage | S0–S4 |
+| Milestone 10 — compatibility | H1/H2 |
+| — | T0–T2 (new) |
+| — | R0–R2 (new, non-binding) |
+
+## Decision log
+
+| Date | Decision |
+| ---- | -------- |
+| 2026-11-17 | C monolithic kernel is the shipping implementation; Rust remains a non-binding research track. |
+| 2026-11-17 | BIOS and UEFI are both release-tested loader profiles. |
+| 2026-11-17 | Writable Btrfs is committed (single device, metadata and data); snapshots, compression, RAID, encryption, and send/receive are deferred advanced features. |
+| 2026-11-17 | Static userland is the release model; dynamic linking is deferred but committed (U1). |
+| 2026-11-17 | Physical goal is a 2-3 machine support matrix, added one machine at a time. |
+| 2026-11-17 | Committed USB classes: xHCI, hubs, HID keyboard (boot and report), mass storage (BOT/SCSI); audio/video/network classes are non-goals. |
+| 2026-11-17 | Secure Boot uses project-owned keys, setup-mode enrollment, documented recovery, no shim; the loader verifies the kernel image. |
+| 2026-11-17 | Measured boot is local (PCR extend/read and event log); remote attestation and TPM 1.2 are out of scope. |
+| 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
+| 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
+
+## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
+| 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
+| 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |
+| 2026-11-17 | Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |
+| 2026-11-16 | Recorded firmware-backed allocator reservations, stack-bounded demand paging, address-space teardown, and Docker BIOS/user-mode test results for Milestone 5. |
 | 2026-11-15 | Reconciled the starting point and milestone progress with current BIOS/UEFI QEMU tests, timer/scheduler behavior, user-mode integration coverage, the syscall argument-forwarding gap, and the unmounted Btrfs state. |

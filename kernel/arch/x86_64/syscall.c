@@ -87,11 +87,9 @@ void syscall_init(void) {
 }
 
 static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                                  syscall_saved_context_t* saved_context) {
     serial_puts("[syscall_handler] called\n");
-    (void)arg4;
-    (void)arg5;
     
     switch (syscall_num) {
         case SYS_EXIT:
@@ -151,7 +149,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_pipe((int*)arg1);
         
         case SYS_MMAP:
-            return (uint64_t)sys_mmap((void*)arg1, arg2, (int)arg3, (int)arg4, (int)arg5, (int64_t)0);
+            return (uint64_t)sys_mmap((void*)arg1, arg2, (int)arg3, (int)arg4, (int)arg5, (int64_t)arg6);
         
         case SYS_MUNMAP:
             return sys_munmap((void*)arg1, arg2);
@@ -242,7 +240,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_DUP2:
             return sys_dup2((int)arg1, (int)arg2);
         case SYS_FUTEX:
-            return sys_futex((uint32_t*)arg1, (int)arg2, (uint32_t)arg3, (const void*)arg4, (uint32_t*)arg5, 0);
+            return sys_futex((uint32_t*)arg1, (int)arg2, (uint32_t)arg3, (const void*)arg4, (uint32_t*)arg5, (uint32_t)arg6);
         case SYS_UNAME:
             if (!is_user_ptr((void*)arg1, 390)) return -1;
             return sys_uname((void*)arg1);
@@ -277,9 +275,9 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
 }
 
 uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                          syscall_saved_context_t* saved_context) {
-    uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5,
+    uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6,
                                        saved_context);
     if (saved_context) {
         saved_context->rax = result;
@@ -360,7 +358,7 @@ int sys_exec(const char* path) {
     task_t* t = task_current();
     if (!t) return -1;
     /* Prepare user mode */
-    task_set_usermode(t);
+    if (task_set_usermode(t) != 0) return -1;
     if (t->ring != 3 || !t->page_table) return -1;
     uint64_t entry = 0;
     if (elf_load(path, t, &entry) != 0) return -1;
@@ -378,7 +376,7 @@ int sys_exec_with_args(const char* path, int argc, const char** argv) {
     task_t* t = task_current();
     if (!t) return -1;
     /* Prepare user mode */
-    task_set_usermode(t);
+    if (task_set_usermode(t) != 0) return -1;
     if (t->ring != 3 || !t->page_table) return -1;
     uint64_t entry = 0;
     if (elf_load_with_args(path, t, &entry, argc, argv) != 0) return -1;
@@ -487,41 +485,52 @@ int sys_pipe(int* fds) {
 
 /* mmap implementation - simplified for anonymous mappings (MAP_ANONYMOUS) */
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset) {
-    (void)fd; (void)offset; /* Only support MAP_ANONYMOUS for now */
+    if (!(flags & MAP_ANONYMOUS) || fd != -1 || offset != 0) return MAP_FAILED;
     
-    if (len == 0) return MAP_FAILED;
+    if (len == 0 || len > UINT64_MAX - 4095 ||
+        ((flags & MAP_FIXED) && !addr)) return MAP_FAILED;
     
     /* Align length to page size */
     uint64_t page_len = (len + 4095) & ~4095ULL;
+    if (page_len == 0) return MAP_FAILED;
+
+    task_t* current = task_current();
+    if (!current || !current->page_table) return MAP_FAILED;
+    page_table_t* pt = (page_table_t*)current->page_table;
     
     /* Determine virtual address */
     uint64_t vaddr;
     if (addr && (flags & MAP_FIXED)) {
         vaddr = (uint64_t)addr;
-        if (vaddr >= KERNEL_BASE || vaddr + page_len >= KERNEL_BASE) {
+        if ((vaddr & 4095ULL) != 0 ||
+            vaddr >= 0x0000800000000000ULL ||
+            page_len > 0x0000800000000000ULL - vaddr) {
             return MAP_FAILED;
+        }
+        for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
+            if (vmm_get_physical(pt, v) != 0) return MAP_FAILED;
         }
     } else {
         /* Find free virtual address space in user region (simple bump allocator) */
-        task_t* current = task_current();
-        if (!current || !current->page_table) return MAP_FAILED;
-        
         /* Start searching from a reasonable user-space address */
         static uint64_t mmap_hint = 0x000040000000; /* 4GB */
-        vaddr = mmap_hint;
-        
-        /* Align to page boundary */
-        vaddr = (vaddr + 4095) & ~4095ULL;
-        
-        /* Check if address is available by walking page tables */
-        page_table_t* pt = (page_table_t*)task_current()->page_table;
-        for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
-            if (vmm_get_physical(pt, v) != 0) {
-                /* Address in use, try next region */
-                vaddr = v + 4096;
-                v = vaddr - 4096; /* restart check */
+        uint64_t candidate = (mmap_hint + 4095) & ~4095ULL;
+        for (;;) {
+            if (candidate >= 0x0000800000000000ULL ||
+                page_len > 0x0000800000000000ULL - candidate) {
+                return MAP_FAILED;
             }
+            int available = 1;
+            for (uint64_t offset = 0; offset < page_len; offset += 4096) {
+                if (vmm_get_physical(pt, candidate + offset) != 0) {
+                    candidate += offset + 4096;
+                    available = 0;
+                    break;
+                }
+            }
+            if (available) break;
         }
+        vaddr = candidate;
         mmap_hint = vaddr + page_len;
     }
     
@@ -536,18 +545,21 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t of
         if (!paddr) {
             /* Rollback on failure */
             for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
-                vmm_unmap_page((page_table_t*)task_current()->page_table, rollback);
+                vmm_unmap_page(pt, rollback);
             }
             return MAP_FAILED;
         }
-        if (vmm_map_page((page_table_t*)task_current()->page_table, v, paddr, pte_flags) != 0) {
-            paging_free_frame(paddr);
+        if (vmm_map_page(pt, v, paddr, pte_flags) != 0) {
+            if (paging_free_frame(paddr) != 0) {
+                serial_puts("[syscall] Failed to release unmapped mmap frame\n");
+            }
             /* Rollback */
             for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
-                vmm_unmap_page((page_table_t*)task_current()->page_table, rollback);
+                vmm_unmap_page(pt, rollback);
             }
             return MAP_FAILED;
         }
+        memset((void*)(paddr + KERNEL_BASE), 0, 4096);
     }
     
     return (void*)vaddr;
@@ -557,7 +569,9 @@ int sys_munmap(void* addr, uint64_t len) {
     if (!addr || len == 0) return -1;
     
     uint64_t vaddr = (uint64_t)addr;
-    if (vaddr >= KERNEL_BASE) return -1;
+    if (vaddr >= 0x0000800000000000ULL ||
+        len > 0x0000800000000000ULL - vaddr ||
+        len > UINT64_MAX - vaddr - 4095) return -1;
     
     /* Align to page boundaries */
     uint64_t start = vaddr & ~4095ULL;
@@ -572,7 +586,6 @@ int sys_munmap(void* addr, uint64_t len) {
         uint64_t paddr = vmm_get_physical(pt, v);
         if (paddr) {
             vmm_unmap_page(pt, v);
-            paging_free_frame(paddr);
         }
     }
     
@@ -678,7 +691,9 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
     if (!addr || len == 0) return -1;
     
     uint64_t vaddr = (uint64_t)addr;
-    if (vaddr >= KERNEL_BASE) return -1;
+    if (vaddr >= 0x0000800000000000ULL ||
+        len > 0x0000800000000000ULL - vaddr ||
+        len > UINT64_MAX - vaddr - 4095) return -1;
     
     /* Align to page boundaries */
     uint64_t start = vaddr & ~4095ULL;
@@ -891,13 +906,23 @@ void* sys_brk(void* addr) {
         for (uint64_t v = start; v < end; v += 4096) {
             if (vmm_get_physical(pt, v) != 0) continue;
             uint64_t paddr = paging_alloc_frame();
-            if (!paddr) return (void*)current->brk_current;
-            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
-            if (vmm_map_page(pt, v, paddr, flags) != 0) {
-                paging_free_frame(paddr);
+            if (!paddr) {
+                for (uint64_t rollback = start; rollback < v; rollback += 4096) {
+                    vmm_unmap_page(pt, rollback);
+                }
                 return (void*)current->brk_current;
             }
-            memset((void*)v, 0, 4096);
+            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
+            if (vmm_map_page(pt, v, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[syscall] Failed to release unmapped brk frame\n");
+                }
+                for (uint64_t rollback = start; rollback < v; rollback += 4096) {
+                    vmm_unmap_page(pt, rollback);
+                }
+                return (void*)current->brk_current;
+            }
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
     } else if (req < current->brk_current) {
         /* Shrink: unmap pages above req */
@@ -907,7 +932,6 @@ void* sys_brk(void* addr) {
             uint64_t paddr = vmm_get_physical(pt, v);
             if (paddr) {
                 vmm_unmap_page(pt, v);
-                paging_free_frame(paddr);
             }
         }
     }

@@ -14,7 +14,7 @@ NovaT_OS supports **64-bit user-mode (Ring 3)** execution with:
 - **Signal framework** (20+ signals) delivered via `scheduler_tick()` and syscall return
 - **IPC**: Pipes, message queues, capability-based IPC
 - **Environment variables**: `getenv`/`setenv`/`unsetenv` shell builtins
-- **Filesystem access**: Btrfs (read-only) + MemFS (writable `/mem`) — see [ARCHITECTURE.md §7](ARCHITECTURE.md#7-filesystem-architecture)
+- **Filesystem access**: Btrfs (read-only) + MemFS (writable `/mem`) — see [ARCHITECTURE.md §7](../ARCHITECTURE.md#7-filesystem-architecture)
 
 ---
 

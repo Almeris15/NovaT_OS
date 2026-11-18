@@ -57,6 +57,74 @@ int main(void) {
     }
     WRITE_LITERAL("[FORK] CoW test PASSED: parent data unchanged\n");
 
+    WRITE_LITERAL("[FORK] Repeating child address-space teardown...\n");
+    for (int i = 0; i < 16; i++) {
+        int stress_pid = fork();
+        if (stress_pid == 0) {
+            exit(0);
+        }
+        if (stress_pid < 0) {
+            WRITE_LITERAL("[FORK] Address-space teardown stress FAILED\n");
+            return 1;
+        }
+        status = -1;
+        int waited_stress_pid;
+        do {
+            waited_stress_pid = wait(&status);
+        } while (waited_stress_pid == 0);
+        if (waited_stress_pid != stress_pid || status != 0) {
+            WRITE_LITERAL("[FORK] Address-space teardown stress FAILED\n");
+            return 1;
+        }
+    }
+    WRITE_LITERAL("[FORK] Address-space teardown stress PASSED\n");
+
+    int guard_pid = fork();
+    if (guard_pid == 0) {
+        volatile char* guard_page =
+            (volatile char*)(0x7FFFFFF000ULL - 8ULL * 1024 * 1024);
+        *guard_page = 1;
+        exit(1);
+    }
+    if (guard_pid < 0) {
+        WRITE_LITERAL("[PAGING] Guard page test FAILED\n");
+        return 1;
+    }
+    status = -1;
+    int waited_guard_pid;
+    do {
+        waited_guard_pid = wait(&status);
+    } while (waited_guard_pid == 0);
+    if (waited_guard_pid != guard_pid || status != 139) {
+        WRITE_LITERAL("[PAGING] Guard page test FAILED\n");
+        return 1;
+    }
+    WRITE_LITERAL("[PAGING] Guard page rejection PASSED\n");
+
+    void* mapped_page = mmap((void*)0x5000000000ULL, 4096,
+                             PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                             -1, 0);
+    if (mapped_page != (void*)0x5000000000ULL ||
+        *(volatile uint64_t*)mapped_page != 0) {
+        WRITE_LITERAL("[MMAP] Allocation or zero-fill FAILED\n");
+        return 1;
+    }
+    *(volatile uint64_t*)mapped_page = 0x4D454D;
+    if (*(volatile uint64_t*)mapped_page != 0x4D454D ||
+        munmap(mapped_page, 4096) != 0) {
+        WRITE_LITERAL("[MMAP] Mapping or release FAILED\n");
+        return 1;
+    }
+    if (mmap((void*)0x5000000000ULL, 4096, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 1) != MAP_FAILED ||
+        mmap((void*)0x5000000000ULL, 4096, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0) != MAP_FAILED) {
+        WRITE_LITERAL("[MMAP] File arguments were not rejected\n");
+        return 1;
+    }
+    WRITE_LITERAL("[MMAP] Six-argument mapping and release PASSED\n");
+
     WRITE_LITERAL("[PAGING] Touching pages beyond the initial stack mapping...\n");
     volatile char pages[32 * 1024];
     for (uint64_t offset = 0; offset < sizeof(pages); offset += 4096) {
