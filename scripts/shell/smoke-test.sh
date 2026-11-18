@@ -70,6 +70,7 @@ deadline=$((SECONDS + timeout_seconds))
 # Required markers that must ALL appear for smoke-test to pass
 declare -a required_markers=(
   '[shell] ready'
+  '[fb] console ready'
   '[signal] Initializing signal subsystem'
   '[cow] Copy-on-Write subsystem initialized'
   '[INFO ] [KGDB] GDB stub initialized'

@@ -44,7 +44,7 @@ specific path, not the subsystem as a whole.
 | Test provenance | Yes | N/A | Yes | Every test target writes `build/log/versions.txt` (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
 | 64-bit kernel, GDT and IDT | Yes | Yes | Yes | Normal boot and the user-mode profile run in QEMU. |
 | Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
-| VGA text console | Yes | Yes | Yes | Boot front page and shell output. |
+| VGA text console | Yes | Yes | Yes | Legacy fallback when the framebuffer record is absent or the framebuffer mapping self-test fails. |
 | Paging and physical-frame allocator | Yes | Yes | Partial | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`; reserved-frame and double-free paths are not. |
 | User address-space teardown | Yes | On demand | Partial | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; long-run leak/stress behavior is not established. |
 | Kernel heap | Yes | Yes | Partial | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena. |
@@ -54,7 +54,7 @@ specific path, not the subsystem as a whole.
 | AHCI | No | No | No | ATA/IDE is the only storage path; a `q35` profile is planned. |
 | NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
 | USB (xHCI, HID, mass storage) | No | No | No | No USB host controller or device stack; input is PS/2-only. |
-| GOP framebuffer information | Yes | Yes | Partial | The UEFI loader fills `boot_params_t.fb` from GOP and the kernel validates and reports it (`[boot] framebuffer=...`); the framebuffer console is not initialized and the BIOS path reports the record as unavailable. |
+| Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
 | APIC / I/O APIC | Yes | No | No | MADT parsing exists; LAPIC initialization is deferred and IRQs use the PIC. |
 | Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
 | TPM 2.0 / measured boot | No | No | No | The TPM2 ACPI table is not parsed; no PCR use or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
@@ -120,6 +120,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |
 | 2026-11-17 | Completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |
 | 2026-11-17 | Aligned with the restructured roadmap: added AHCI, NVMe, USB, GOP console, APIC, Secure Boot, TPM/measured boot, hardware matrix, dynamic linking, and Btrfs write-path rows; listed planned release gates and current CI gaps. |

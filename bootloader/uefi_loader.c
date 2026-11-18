@@ -432,7 +432,7 @@ static void fill_framebuffer_info(EFI_BOOT_SERVICES* bs, boot_fb_info_t* fb) {
         return;
     }
 
-    uint64_t pitch = (uint64_t)info->pixels_per_scan_line * (bpp / 8);
+    uint64_t pitch = (uint64_t)info->pixels_per_scan_line * ((bpp + 7U) / 8U);
     uint64_t fb_size = pitch * info->vertical_resolution;
     if (pitch > UINT32_MAX || gop->mode->frame_buffer_base == 0 ||
         gop->mode->frame_buffer_size < fb_size) {
@@ -667,6 +667,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         uint64_t exit_key = map_key;
 #if UEFI_TEST_STALE_KEY
         if (attempt == 0) exit_key ^= 1U;
+#endif
+#if UEFI_TEST_MAP_FAULT == 3
+        /* Mutate the firmware memory map between GetMemoryMap and
+         * ExitBootServices: the pool allocation splits a free descriptor, so
+         * the map key we hold is stale and the first exit must be retried. */
+        if (attempt == 0) {
+            void* churn = 0;
+            status = bs->allocate_pool(EFI_LOADER_DATA, EFI_PAGE_SIZE, &churn);
+            if (status != 0) return fail("cannot allocate map-mutation buffer", status);
+            print_ascii("NovaT UEFI loader: memory map mutated before ExitBootServices\r\n");
+        }
 #endif
         status = bs->exit_boot_services(image_handle, exit_key);
         if (status == 0) {

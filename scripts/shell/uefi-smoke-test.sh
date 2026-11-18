@@ -59,8 +59,9 @@ QEMU_PID=$!
 deadline=$((SECONDS + SMOKE_TIMEOUT))
 while (( SECONDS < deadline )); do
     if grep -Fq "[boot] Validated firmware memory map" "$SERIAL_LOG" &&
+       grep -Fq "[fb] console ready" "$SERIAL_LOG" &&
        grep -Fq "[shell] ready" "$SERIAL_LOG"; then
-        echo "[UEFI-TEST] PASS: firmware-map validation and shell-ready markers observed"
+        echo "[UEFI-TEST] PASS: firmware-map validation, framebuffer-console and shell-ready markers observed"
         exit 0
     fi
     if grep -Eiq "panic|fatal exception|triple fault" "$SERIAL_LOG"; then

@@ -80,10 +80,10 @@ make debug        # Launch paused for GDB (port 1234)
 
 - `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
-- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` marker within 60 seconds
+- `make smoke-test` clean-builds the image and requires the serial `[shell] ready` and `[fb] console ready` markers within 60 seconds
 - `make test` runs the embedded ring-3 integration profile; it does not launch standalone binaries from disk
 - `make bootloader-test` checks stage-1 short reads, undersized disks, invalid kernel signatures, injected malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile
-- `make uefi-map-test` builds two fault-injected UEFI loaders and requires the malformed-map and uncovered-kernel rejection messages
+- `make uefi-map-test` builds three fault-injected UEFI loaders: malformed-map and uncovered-kernel images must be rejected, and a map-mutation image must recover through the `ExitBootServices` retry to `[shell] ready`
 - `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
 - `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, and `make bootloader-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
 - CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, and `make bootloader-test`; each job uploads its logs and provenance
@@ -117,9 +117,12 @@ and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 
 - **Kernel linked at 1 MiB** (`kernel/linker.ld`), user programs at `0x400000`
 - **Boot contract**: version 3 in `kernel/boot/boot_contract.h`; 152 bytes carrying the
-  memory map, image bounds, a GOP-filled framebuffer record, a validated-but-unused kernel
-  signature record, and a TCG2 event-log placeholder. The kernel requires at least 24 MiB
-  of usable RAM and rejects 16 MiB profiles
+  memory map, image bounds, a framebuffer record (VBE on BIOS, GOP on UEFI), a
+  validated-but-unused kernel signature record, and a TCG2 event-log placeholder. The
+  kernel requires at least 24 MiB of usable RAM and rejects 16 MiB profiles
+- **Framebuffer console**: the kernel maps the handed-off range uncached, verifies it
+  with a write/read self-test, and logs `[fb] console ready`; the VGA text console is
+  the legacy fallback when the record is missing or the mapping fails
 - **Syscall ABI**: `RAX` carries the syscall number and return value; arguments use
   `RDI`, `RSI`, `RDX`, `R10`, `R8`, `R9`; the return path is `iretq`. All six
   arguments are exercised through anonymous `mmap`; file-backed `mmap` is unverified
@@ -146,7 +149,7 @@ and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `USERMODE_TEST=1` | 0 | Run the embedded user-mode integration profile |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
-| `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel) |
+| `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
 | `OVMF` | `/usr/share/qemu/OVMF.fd` | OVMF firmware path |
 | `UEFI_IMAGE_BASE` | 0x1000000 | PE load address of the UEFI loader; must stay above `__kernel_end` |
 | `CROSS_COMPILE` | (empty) | Toolchain prefix override |

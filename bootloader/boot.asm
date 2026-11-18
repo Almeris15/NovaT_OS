@@ -9,6 +9,21 @@ E820_MAP_ADDR equ 0x5000
 E820_ENTRY_SIZE equ 24
 E820_MAX_ENTRIES equ 64
 
+; VBE scratch buffers live between the E820 map and the boot sector/stage2.
+VBE_INFO_ADDR equ 0x6000
+VBE_MODE_ADDR equ 0x6200
+VBE_LINEAR_MODE equ 0x4000
+
+; Some VBE BIOSes clobber segment registers; restore the flat real-mode view
+; while preserving AX (which carries the VBE status word).
+%macro VBE_RESET_SEGS 0
+    push ax
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    pop ax
+%endmacro
+
 ; Boot-test injection marker lives in the boot sector padding so the test
 ; harness can patch a case id into a copy of the image.
 BOOT_TEST_MAGIC equ 0x54534554
@@ -137,6 +152,10 @@ stage2_start:
     call validate_disk_capacity
     jc stage2_disk_capacity_error
 
+    ; Select a linear framebuffer mode when VBE is available. Failure leaves
+    ; the v3 framebuffer record zeroed and the kernel keeps the text console.
+    call vbe_configure
+
     ; Enable A20 line
     call stage2_enable_a20
     
@@ -233,19 +252,12 @@ stage2_start:
     mov ds, ax
     mov es, ax
 
-    ; Ensure we're in text mode
-    mov ax, 0x0003
-    int 0x10
-
-    ; Load GDT and enter protected mode
+    ; Enter protected mode
     cli                    ; Disable interrupts
 
-    ; Set GDT descriptor limit and base explicitly
-    mov word [gdt_descriptor], (gdt_end - gdt_start - 1)
-    mov dword [gdt_descriptor + 2], (0x7E00 + (gdt_start - stage2_start))
-    lgdt [gdt_descriptor]
-
-    ; Report GDT loaded
+    ; Report GDT loaded. This must happen before lgdt: the VBE teletype path
+    ; runs BIOS code that leaves its own GDT in GDTR, which would make the
+    ; protected-mode far jump fault on selector 8.
     mov si, msg_gdt_loaded
     call stage2_print
     push cx
@@ -253,14 +265,19 @@ stage2_start:
     call serial_write
     pop cx
 
-    ; Enter protected mode
+    ; Set GDT descriptor limit and base explicitly
+    mov word [gdt_descriptor], (gdt_end - gdt_start - 1)
+    mov dword [gdt_descriptor + 2], (0x7E00 + (gdt_start - stage2_start))
+    lgdt [gdt_descriptor]
+
+    ; Far jump via pointer with absolute 32-bit offset. Prepare the pointer
+    ; while still in real mode so the jump is the first protected-mode action.
+    mov dword [pm_jump_target], (0x7E00 + (protected_mode_start - stage2_start))
+    mov word  [pm_jump_target + 4], CODE_SEG
+
     mov eax, cr0
     or eax, 1
     mov cr0, eax
-
-    ; Far jump via pointer with absolute 32-bit offset
-    mov dword [pm_jump_target], (0x7E00 + (protected_mode_start - stage2_start))
-    mov word  [pm_jump_target + 4], CODE_SEG
     jmp dword far [pm_jump_target]
 
 
@@ -578,12 +595,193 @@ validate_disk_capacity:
     stc
     ret
 
+; ---------------------------------------------------------------------------
+; VBE framebuffer setup
+; ---------------------------------------------------------------------------
+
+; Fill the version-3 framebuffer record with a linear VBE mode. Prefers
+; 1024+ wide 32 bpp, then 800+, then 640+ 32 bpp, then 640+ 24 bpp.
+vbe_configure:
+    pusha
+    push ds
+    push es
+    push fs
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+
+    mov dword [VBE_INFO_ADDR], 'VBE2'
+    mov ax, 0x4F00
+    mov di, VBE_INFO_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .info_ok
+    mov si, msg_vbe_no_info
+    call serial_write
+    jmp .done
+.info_ok:
+    cmp dword [VBE_INFO_ADDR], 'VESA'
+    je .sig_ok
+    mov si, msg_vbe_bad_sig
+    call serial_write
+    jmp .done
+.sig_ok:
+    mov eax, [VBE_INFO_ADDR + 14]
+    mov [vbe_mode_list], eax
+
+    mov word [vbe_min_width], 1024
+    mov byte [vbe_req_bpp], 32
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov word [vbe_min_width], 800
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov word [vbe_min_width], 640
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov byte [vbe_req_bpp], 24
+    call vbe_find_mode
+    cmp cx, 0xFFFF
+    jne .set_mode
+    mov si, msg_vbe_no_mode
+    call serial_write
+    jmp .done
+
+.set_mode:
+    mov [vbe_mode_id], cx
+    mov ax, 0x4F02
+    mov bx, cx
+    or bx, VBE_LINEAR_MODE
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .mode_ok
+    mov si, msg_vbe_set_fail
+    call serial_write
+    jmp .done
+.mode_ok:
+
+    ; Re-read the block: firmware may adjust it when setting the mode.
+    mov ax, 0x4F01
+    mov cx, [vbe_mode_id]
+    mov di, VBE_MODE_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    je .block_ok
+    mov si, msg_vbe_set_fail
+    call serial_write
+    jmp .done
+.block_ok:
+    movzx ebx, word [VBE_MODE_ADDR + 18]   ; XResolution
+    movzx edx, word [VBE_MODE_ADDR + 16]   ; BytesPerScanLine
+    movzx esi, byte [VBE_MODE_ADDR + 25]   ; BitsPerPixel
+    mov eax, ebx
+    imul eax, esi
+    shr eax, 3
+    cmp edx, eax
+    jb .done
+    mov eax, [VBE_MODE_ADDR + 40]          ; PhysBasePtr
+    test eax, eax
+    jz .done
+
+    mov [BOOT_PARAMS_ADDR + 72], eax
+    mov dword [BOOT_PARAMS_ADDR + 76], 0
+    mov [BOOT_PARAMS_ADDR + 80], ebx
+    movzx ecx, word [VBE_MODE_ADDR + 20]   ; YResolution
+    mov [BOOT_PARAMS_ADDR + 84], ecx
+    mov [BOOT_PARAMS_ADDR + 88], edx
+    mov al, [VBE_MODE_ADDR + 25]
+    mov [BOOT_PARAMS_ADDR + 92], al
+    mov byte [BOOT_PARAMS_ADDR + 93], 1
+    mov si, msg_vbe_ok
+    call serial_write
+.done:
+    pop fs
+    pop es
+    pop ds
+    popa
+    ret
+
+; Scan the VBE mode list for the first linear graphics mode that is at least
+; [vbe_min_width] wide, 480 tall, and exactly [vbe_req_bpp] bits per pixel.
+; Returns the mode id in CX, or 0xFFFF.
+vbe_find_mode:
+    pusha
+    mov eax, [vbe_mode_list]
+    mov [vbe_mode_cursor], eax
+.scan:
+    mov ax, [vbe_mode_cursor + 2]
+    mov fs, ax
+    mov si, [vbe_mode_cursor]
+    mov ax, fs:[si]
+    cmp ax, 0xFFFF
+    je .not_found
+    mov [vbe_mode_id], ax
+    add word [vbe_mode_cursor], 2
+    jnc .no_wrap
+    add word [vbe_mode_cursor + 2], 0x1000
+.no_wrap:
+    mov ax, 0x4F01
+    mov cx, [vbe_mode_id]
+    mov di, VBE_MODE_ADDR
+    int 0x10
+    VBE_RESET_SEGS
+    cmp ax, 0x004F
+    jne .next
+
+    ; Require supported + graphics + linear-framebuffer attributes.
+    mov ax, [VBE_MODE_ADDR]
+    and ax, 0x0091
+    cmp ax, 0x0091
+    jne .next
+    mov al, [VBE_MODE_ADDR + 25]
+    cmp al, [vbe_req_bpp]
+    jne .next
+    mov ax, [VBE_MODE_ADDR + 18]
+    cmp ax, [vbe_min_width]
+    jb .next
+    cmp ax, 4096
+    ja .next
+    mov ax, [VBE_MODE_ADDR + 20]
+    cmp ax, 480
+    jb .next
+    mov eax, [VBE_MODE_ADDR + 40]
+    test eax, eax
+    jz .next
+    mov cx, [vbe_mode_id]
+    jmp .done
+.next:
+    jmp .scan
+.not_found:
+    mov cx, 0xFFFF
+.done:
+    mov [vbe_mode_id], cx
+    popa
+    mov cx, [vbe_mode_id]
+    ret
+
 stage2_hang:
     hlt
     jmp stage2_hang
 
 stage2_boot_drive:     db 0
 kernel_sectors:        dd KERNEL_SECTORS
+vbe_mode_list:         dd 0
+vbe_mode_cursor:       dd 0
+vbe_mode_id:           dw 0xFFFF
+vbe_min_width:         dw 640
+vbe_req_bpp:           db 32
+msg_vbe_no_info:       db "[BOOT] VBE controller query failed", 13, 10, 0
+msg_vbe_bad_sig:       db "[BOOT] VBE signature mismatch", 13, 10, 0
+msg_vbe_no_mode:       db "[BOOT] VBE no linear mode", 13, 10, 0
+msg_vbe_set_fail:      db "[BOOT] VBE set mode failed", 13, 10, 0
+msg_vbe_ok:            db "[BOOT] VBE mode set", 13, 10, 0
 msg_injection_unknown: db "[BOOT] Unknown boot test injection", 13, 10, 0
 msg_serial_start:      db "[BOOT] Stage2 starting", 13, 10, 0
 msg_serial_2:          db "[BOOT] After VGA print", 13, 10, 0
@@ -642,20 +840,6 @@ align 4
 edd_parameters:
     dw 0x1E
     times 28 db 0
-
-setup_vesa_mode:
-    ; Simple VESA setup - try basic mode or skip
-    ; Set text mode first to ensure we have a working display
-    mov ax, 0x0003
-    int 0x10
-    
-    ; Try to set a simple VESA mode (optional)
-    mov ax, 0x4F02
-    mov bx, 0x4112         ; Mode 0x112 (640x480x32) with LFB bit
-    int 0x10
-    ; Don't check result - if it fails, we'll use text mode
-    ret
-
 
 ; ========== 32-bit Protected Mode ==========
 BITS 32

@@ -40,6 +40,67 @@ extern char _hello_embed_end[];
 #include <debug/kdump.h>
 #include <string.h>
 
+#define FB_PAGE_SIZE 4096ULL
+
+/* Map the firmware framebuffer into the identity window with caching disabled.
+ * The boot page tables already cover 0-4 GiB, but mapping explicitly replaces
+ * the bootloader's write-back huge pages with 4 KiB entries that set PCD. */
+static int map_boot_framebuffer(const boot_fb_info_t* fb) {
+    page_table_t* current = vmm_get_current_page_table();
+    if (!current) return 0;
+
+    uint64_t start = fb->base & ~(FB_PAGE_SIZE - 1);
+    uint64_t size = (uint64_t)fb->pitch * fb->height;
+    if (size == 0) return 0;
+    uint64_t end = (fb->base + size + FB_PAGE_SIZE - 1) & ~(FB_PAGE_SIZE - 1);
+
+    for (uint64_t address = start; address < end; address += FB_PAGE_SIZE) {
+        if (vmm_map_page(current, address, address,
+                         PTE_PRESENT | PTE_WRITE | PTE_NOCACHE) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Initialize the framebuffer console from the boot handoff. Falls back to the
+ * VGA text console if the record is absent or the mapping does not verify. */
+static void init_boot_framebuffer(const boot_params_t* boot_params) {
+    if (!boot_params) {
+        serial_puts("[fb] no boot parameters; text console only\n");
+        return;
+    }
+    const boot_fb_info_t* fb = &boot_params->fb;
+
+    if (!fb->available) {
+        serial_puts("[fb] no framebuffer handoff; text console only\n");
+        return;
+    }
+    if (!map_boot_framebuffer(fb)) {
+        serial_puts("[fb] failed to map the framebuffer; text console only\n");
+        return;
+    }
+
+    framebuffer_info_t info;
+    info.base = (uint32_t*)(uintptr_t)fb->base;
+    info.width = fb->width;
+    info.height = fb->height;
+    info.pitch = fb->pitch;
+    info.bpp = fb->bpp;
+    framebuffer_init(&info);
+
+    if (!framebuffer_self_test()) {
+        serial_puts("[fb] mapping self-test FAILED; text console only\n");
+        return;
+    }
+
+    console_set_fb_available(1);
+    console_init();
+    console_set_color(VGA_WHITE, VGA_BLACK);
+    serial_printf("[fb] console ready %ux%u %ubpp pitch=%u\n",
+                  fb->width, fb->height, (unsigned)fb->bpp, fb->pitch);
+}
+
 /* Set to 1 from GDB to stop after the front page during boot debugging. */
 volatile int __halt_after_frontpage = 0;
 
@@ -131,6 +192,10 @@ void kmain_init(const boot_params_t* boot_params) {
         }
     }
     vmm_init();
+
+    /* Establish the framebuffer console as soon as the allocator and page-table
+     * helpers are available, so the front page and shell render on GOP/VBE. */
+    init_boot_framebuffer(boot_params);
 
     /* Ensure PIC is masked before we touch IDT to avoid spurious IRQs
      * arriving before the CPU has a valid IDTR. */
@@ -234,19 +299,6 @@ void kmain_init(const boot_params_t* boot_params) {
     idt_install_irq(1, keyboard_handler);
     serial_puts("[init] installed IRQ 1 handler\n");
     keyboard_init();
-
-    /* Framebuffer handoff arrives with contract v3. Initializing the fb console
-     * from it is P2 work, so the text console stays active for now. */
-    if (boot_params && boot_params->fb.available) {
-        serial_printf("[init] framebuffer handoff %lux%lu %u bpp at %lx (fb console deferred to P2)\n",
-                      (unsigned long)boot_params->fb.width,
-                      (unsigned long)boot_params->fb.height,
-                      (unsigned)boot_params->fb.bpp,
-                      (unsigned long)boot_params->fb.base);
-    } else {
-        serial_puts("[init] no framebuffer handoff; text console only\n");
-    }
-    console_set_fb_available(0);  /* Framebuffer console not initialized yet (P2) */
 
     /* Now initialize timer (PIT) */
     serial_puts("[init] about to timer_init\n");

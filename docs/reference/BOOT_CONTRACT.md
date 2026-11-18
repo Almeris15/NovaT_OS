@@ -66,13 +66,30 @@ The UEFI loader fills the record from the current GOP mode through
 depth, and clears `available` when GOP is missing, the mode is BLT-only, or the
 framebuffer range does not cover `pitch * height`. It prints
 `NovaT UEFI loader: framebuffer <w>x<h> <bpp>bpp` on success and a reason on
-failure. The BIOS loader reports `available = 0`; VBE handoff is P2 work.
+failure.
+
+The BIOS loader queries VBE (`INT 10h AX=4F00h/4F01h/4F02h`), prefers a linear
+mode that is at least 1024x480 at 32 bpp, then 800+, then 640+ at 32 bpp, then
+640+ at 24 bpp, and fills the same record. It prints `[BOOT] VBE mode set` on
+success and a reason (`controller query failed`, `signature mismatch`,
+`no linear mode`, `set mode failed`) otherwise, leaving the record zeroed.
 
 The kernel rejects an `available` record with a zero address or size, a depth
 other than 15/16/24/32, a pitch smaller than `width * bpp / 8`, dimensions
 above 16384, or a range that does not fit below 4 GiB. An unavailable record
-must be zeroed. Initializing the framebuffer console from this record is P2
-work; P1 only carries and validates it.
+must be zeroed.
+
+The kernel maps the range into the identity window with `PTE_NOCACHE` (4 KiB
+entries replace the bootloader's write-back huge pages), initializes the
+framebuffer console, and verifies the mapping with a write/read self-test before
+switching away from the VGA text console. Success logs `[fb] console ready
+<w>x<h> <bpp>bpp pitch=<n>`; a missing or failed record logs a reason and keeps
+the text console.
+
+The record does not carry a pixel order: the console packs pixels as little-endian
+BGR (and as 5-6-5 / 5-5-5 for 16/15 bpp), which matches the VBE and OVMF GOP modes
+used by the release tests. Firmware that reports RGB-ordered pixels would render
+swapped colors; adding a pixel-order field is deferred until a machine needs it.
 
 ## Kernel signature record
 
@@ -117,22 +134,24 @@ size. Measuring the boot path arrives with T2.
   insufficient capacity, corrupted signature, malformed E820, no usable
   memory, an oversized kernel image claim, a reserved region overlapping the
   kernel, and a 16 MiB low-memory profile.
-- `make uefi-map-test` boots two fault-injected UEFI loader variants and
-  requires `firmware memory map is malformed` and `kernel range is not covered
-  by the memory map` respectively.
+- `make uefi-map-test` boots three fault-injected UEFI loader variants: two must
+  be rejected (`firmware memory map is malformed`, `kernel range is not covered
+  by the memory map`) and one mutates the firmware map between `GetMemoryMap`
+  and `ExitBootServices` and must recover through the retry path to
+  `[shell] ready`.
 - `make smoke-test` validates the BIOS path. `make uefi-smoke-test` validates
   the FAT removable-media image with QEMU TCG and OVMF, requiring the same
-  kernel memory-map-validation and shell-ready markers. Setting
-  `UEFI_TEST_STALE_KEY=1` in a separate build directory forces a stale first
-  map key and verifies the retry path.
+  kernel memory-map-validation, framebuffer-console, and shell-ready markers.
+  Setting `UEFI_TEST_STALE_KEY=1` in a separate build directory forces a stale
+  first map key and verifies the retry path.
 
 The BIOS fault cases are injected by patching a case id into the boot-sector
 padding at file offset `0x1F4`; the loader reads the marker at `0x7DF4` and
 mutates its own collected map or size claims before validating them.
 Production images carry a zero case id.
 
-These checks do not provide cryptographic integrity. UEFI Secure Boot,
-descriptor-map mutation between reads, and physical-machine boot are not
-verified. Smoke tests validate shell startup and the boot-contract log lines,
-not general subsystem correctness; they do not exercise the event log or
-signature verification, which do not exist yet.
+These checks do not provide cryptographic integrity. UEFI Secure Boot and
+physical-machine boot are not verified. Smoke tests validate shell startup, the
+framebuffer handoff, and the boot-contract log lines, not general subsystem
+correctness; they do not exercise the event log or signature verification,
+which do not exist yet.

@@ -145,9 +145,9 @@ container: `make test`, `make uefi-smoke-test`, `make bootloader-test`, and
 **State:** Complete. Contract version 3 carries the memory map, image bounds,
 framebuffer record, kernel signature record, and TCG2 event-log fields. The UEFI
 loader fills the framebuffer record from the current GOP mode; the BIOS loader
-reports it unavailable until the VBE path lands in P2. Fault-injected map and
-size cases run in CI. Verified 2026-11-18 in the pinned container:
-`make bootloader-test`, `make uefi-map-test`, `make uefi-smoke-test`, and
+leaves it unavailable when no linear VBE mode is found (the VBE path landed in P2).
+Fault-injected map and size cases run in CI. Verified 2026-11-18 in the pinned
+container: `make bootloader-test`, `make uefi-map-test`, `make uefi-smoke-test`, and
 `make smoke-test` pass, and 32/64 MiB profiles still reach the shell.
 
 - [x] Version-2 parameters: memory map, image bounds, entry point, sector count,
@@ -165,22 +165,32 @@ is rejected by the kernel with `[boot] Insufficient usable memory`.
 
 ### P2 — Dual firmware and framebuffer handoff
 
-**State:** Both loader paths reach the shell in QEMU; GOP data is collected by the
-UEFI loader but not consumed by the kernel.
+**State:** Complete. Both loader paths reach the shell in QEMU and drive the same
+framebuffer console: the BIOS loader sets a VBE linear mode (1024x768x32 in QEMU),
+the UEFI loader reports the GOP mode (1280x800x32 under OVMF), and the kernel maps
+the handed-off range uncached, verifies it with a write/read self-test, and falls
+back to the VGA text console if the record is missing or the mapping fails.
+Verified 2026-11-18 in the pinned container: `make smoke-test`,
+`make uefi-smoke-test`, `make uefi-map-test`, `make test`, and
+`make bootloader-test` pass.
 
 - [x] Separate UEFI image and `make uefi-smoke-test`; `UEFI_TEST_STALE_KEY=1`
   exercises the `ExitBootServices` retry.
 - [x] The loader reserves the kernel's full memory image (file plus BSS); the build
   fails with a clear error if `__kernel_end` crosses the loader's PE image base
   (currently 16 MiB), because OVMF will not grant the overlapping range.
-- [ ] Map the framebuffer range from `boot_params_t.fb` in the VMM.
-- [ ] Initialize `fb_console_init()` from the handoff; keep VGA text as legacy.
-- [ ] Implement the BIOS VBE mode setup so the legacy path also reports a
+- [x] Map the framebuffer range from `boot_params_t.fb` in the VMM with caching
+  disabled, replacing the bootloader's write-back huge pages.
+- [x] Initialize `fb_console_init()` from the handoff; keep VGA text as legacy when
+  the record is absent or the mapping self-test fails.
+- [x] Implement the BIOS VBE mode setup so the legacy path also reports a
   framebuffer record.
-- [ ] Test descriptor-map mutation between `GetMemoryMap` and `ExitBootServices`.
+- [x] Test descriptor-map mutation between `GetMemoryMap` and `ExitBootServices`
+  (`UEFI_TEST_MAP_FAULT=3` mutates the map and must recover through the retry).
 
 **Acceptance:** The same kernel boots under SeaBIOS and OVMF; the framebuffer console
-works on OVMF; the stale-key retry passes.
+works on both paths (`[fb] console ready` is a required smoke-test marker); the
+stale-key and map-mutation retries pass.
 
 ### P3 — Platform discovery and console
 
@@ -507,11 +517,14 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-17 | Committed USB classes: xHCI, hubs, HID keyboard (boot and report), mass storage (BOT/SCSI); audio/video/network classes are non-goals. |
 | 2026-11-17 | Secure Boot uses project-owned keys, setup-mode enrollment, documented recovery, no shim; the loader verifies the kernel image. |
 | 2026-11-17 | Measured boot is local (PCR extend/read and event log); remote attestation and TPM 1.2 are out of scope. |
+| 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
+| 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
 | 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
 | 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |
 | 2026-11-17 | Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |

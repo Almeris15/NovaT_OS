@@ -197,7 +197,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 
 **Files:** `rust-toolchain.toml`, `x86_64-novatos.json`, `Cargo.toml` (root + kernel), `kernel/build.rs`, `toolchain.mk`, `kernel/src/` (new), `.cargo/config.toml`
 
-**Phase 0: Toolchain & Infrastructure (Week 1-2) ✅ COMPLETED — Sep 4, 2026**
+#### Phase 0: Toolchain & Infrastructure (Week 1-2) ✅ COMPLETED — Sep 4, 2026
 
 - [x] `rust-toolchain.toml` - pinned nightly (2024-12-15) with `build-std`, `naked_functions`, `abi_x86_interrupt`
 - [x] `x86_64-novatos.json` - custom target spec (no_std, panic=abort, code-model=kernel)
@@ -215,7 +215,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [x] `.cargo/config.toml` - Cargo config with linker flags
 - [x] `docs/PROJECT_STATUS.md` — Phase 7 documentation
 
-**Phase 1: Core Memory Subsystems (Week 3-6)**
+#### Phase 1: Core Memory Subsystems (Week 3-6)
 
 - [ ] `kernel/src/mm/page.rs` - `PhysAddr`, `VirtAddr`, `PhysFrame`, `PhysFrameRange`
 - [ ] `kernel/src/mm/frame.rs` - Bitmap frame allocator (port C version 1:1)
@@ -225,7 +225,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] `kernel/src/paging.rs` - Port `vmm.c`: `vmm_create_page_table`, `vmm_map_page`, `vmm_unmap_page`, `vmm_get_physical`, `vmm_setup_user_stack`, `vmm_destroy_page_table`
 - [ ] A/B test: Boot with Rust paging vs C paging (feature flag)
 
-**Phase 2: Synchronization Primitives (Week 5-6)**
+#### Phase 2: Synchronization Primitives (Week 5-6)
 
 - [ ] `kernel/src/sync/spinlock.rs` - `Spinlock<T>`, `SpinlockGuard<'a, T>` (replace C spinlocks)
 - [ ] `kernel/src/sync/mutex.rs` - `Mutex<T>` for interruptible contexts
@@ -234,7 +234,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] `kernel/src/sync/condvar.rs` - `Condvar`
 - [ ] Integration: Replace `sync.c` spinlocks with `Spinlock<>` for compile-time borrow checking
 
-**Phase 3: Task Management & Scheduler (Week 7-10)**
+#### Phase 3: Task Management & Scheduler (Week 7-10)
 
 - [ ] `kernel/src/task/context.rs` - `Context` struct (matches assembly context switch exactly)
 - [ ] `kernel/src/task/task.rs` - `Task`, `TaskState`, `Pid`, signal handling fields
@@ -243,7 +243,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] Assembly context switch: verify `Context` layout matches `syscall.asm`/`context_switch.asm`
 - [ ] A/B test: Boot with Rust scheduler vs C scheduler
 
-**Phase 4: Device Drivers in Rust (Week 11-16)**
+#### Phase 4: Device Drivers in Rust (Week 11-16)
 
 - [ ] `kernel/src/drivers/ata.rs` - Port `ata.c` first (reference implementation exists)
 - [ ] `kernel/src/drivers/nvme.rs` - PCIe queue pairs, admin/submission queues, TRIM
@@ -252,19 +252,19 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] `kernel/src/drivers/hda.rs` - Intel HD Audio controller + codec
 - [ ] `kernel/src/drivers/acpi.rs` - ACPI/PCIe enumeration, interrupt routing
 
-**Phase 5: Filesystem (Week 17-20)**
+#### Phase 5: Filesystem (Week 17-20)
 
 - [ ] `kernel/src/fs/btrfs.rs` - Read-only BTRFS (superblock, extent tree, chunk tree, block cache)
 - [ ] `kernel/src/fs/btrfs_write.rs` - Write support: WAL, extent allocation, CoW
 - [ ] Consider user-space server migration (Phase 6) after in-kernel works
 
-**Phase 6: Userspace & libc (Week 21-24)**
+#### Phase 6: Userspace & libc (Week 21-24)
 
 - [ ] Port musl libc for NovaT_OS target
 - [ ] `user_prog/libstd/` - Rust std-like API using kernel syscalls
 - [ ] User programs in Rust via `Cargo.toml` in `user_prog/`
 
-**Phase 7: Capability-Based IPC (Week 25+)**
+#### Phase 7: Capability-Based IPC (Week 25+)
 
 - [ ] `kernel/src/ipc/capability.rs` - `Capability`, `Rights`, `ObjectRef`
 - [ ] `kernel/src/ipc/ipc.rs` - `ipc_send`, `ipc_recv`, `ipc_call`
@@ -295,7 +295,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 
 **Files:** `kernel/drivers/acpi.c/.h`, `kernel/drivers/nvme.c/.h`, `kernel/drivers/xhci.c/.h`, `kernel/drivers/i915.c/.h`, `kernel/drivers/hda.c/.h`, `kernel/include/drivers/acpi.h`, `kernel/include/drivers/nvme.h`, `kernel/include/drivers/xhci.h`, `kernel/include/drivers/i915.h`, `kernel/include/drivers/hda.h`
 
-**Sprint 1: Foundation — ACPI + NVMe (P0)**
+#### Sprint 1: Foundation — ACPI + NVMe (P0)
 
 **ACPI (Prerequisite):**
 
@@ -320,7 +320,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] **Driver init**: `nvme_init()` called from `kmain_init()` after `acpi_init()`
 - [x] Add `#include <drivers/nvme.h>` to `kernel/include/kernel.h`
 
-### Sprint 2: USB Host Controller — XHCI (P0)
+#### Sprint 2: USB Host Controller — XHCI (P0)
 
 - [ ] **PCI device discovery**: `pci_find_device(0x0C, 0x30)`
 - [ ] **BAR mapping**: Command/Operational registers via `vmm_map_page()`
@@ -333,7 +333,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] **Driver init**: `xhci_init()` called from `kmain_init()` after `nvme_init()`
 - [ ] Add `#include <drivers/xhci.h>` to `kernel/include/kernel.h`
 
-**Sprint 3: Display — i915 GPU (P1)**
+#### Sprint 3: Display — i915 GPU (P1)
 
 - [ ] **PCI device discovery**: `pci_find_device(0x03, 0x00)` (VGA compatible controller)
 - [ ] **BAR mapping**: Graphics framebuffer + registers via `vmm_map_page()`
@@ -343,7 +343,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [ ] **Driver init**: `i915_init()` called from `kmain_init()`
 - [x] Add `#include <drivers/i915.h>` to `kernel/include/kernel.h`
 
-**Sprint 4: Audio — HDA (P1)**
+#### Sprint 4: Audio — HDA (P1)
 
 - [ ] **PCI device discovery**: `pci_find_device(0x04, 0x03)` (Multimedia Audio)
 - [ ] **BAR mapping**: Controller registers via `vmm_map_page()`
@@ -374,7 +374,7 @@ NovaT_OS is a well-structured 64-bit x86 OS with solid foundations:
 - [x] `kernel/src/drivers/mod.rs` — `extern "C"` FFI shims for pci_find_device, vmm_map_page, block_register, serial_printf
 - [x] `kernel/src/lib.rs` — Crate root with `#![no_std]` and all module declarations
 
-**Phase 1: Rust Driver Implementation (Future)**
+#### Phase 1: Rust Driver Implementation (Future)**
 
 - [ ] Replace C `acpi.c` stubs with Rust implementations
 - [ ] Replace C `nvme.c` stubs with Rust implementations

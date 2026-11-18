@@ -869,7 +869,10 @@ disk I/O, DMA operation, or Btrfs reads.
 ```bash
 ┌───────────────────────────────────────────────┐
 │ framebuffer.c / console.c                     │
-│ VGA text mode 80x25                           │
+│ Linear framebuffer from boot_params_t.fb      │
+│ VBE (BIOS) or GOP (UEFI), 15/16/24/32 bpp     │
+│ Mapped uncached; write/read self-test at boot │
+│ VGA text mode 80x25 remains the fallback      │
 │ Formatted output with 9 format specifiers     │
 │ Front page display with NovaT branding        │
 └───────────────────────────────────────────────┘

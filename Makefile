@@ -51,8 +51,8 @@ UEFI_IMAGE_BASE ?= 0x1000000
 ifneq ($(filter 0 1,$(UEFI_TEST_STALE_KEY)),$(UEFI_TEST_STALE_KEY))
 $(error UEFI_TEST_STALE_KEY must be 0 or 1)
 endif
-ifneq ($(filter 0 1 2,$(UEFI_TEST_MAP_FAULT)),$(UEFI_TEST_MAP_FAULT))
-$(error UEFI_TEST_MAP_FAULT must be 0, 1, or 2)
+ifneq ($(filter 0 1 2 3,$(UEFI_TEST_MAP_FAULT)),$(UEFI_TEST_MAP_FAULT))
+$(error UEFI_TEST_MAP_FAULT must be 0, 1, 2, or 3)
 endif
 UEFI_APP := $(BUILD_DIR)/EFI/BOOT/BOOTX64$(if $(filter 1,$(UEFI_TEST_STALE_KEY)),.stale,).EFI
 IMAGE_SIZE_SECTORS ?= 2880
@@ -420,8 +420,10 @@ $(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/shell/create-uefi-image.py
 	@python3 scripts/shell/create-uefi-image.py \
 	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
 
-# Fault-injected loader variants exercised by `make uefi-map-test`.
-UEFI_MAP_FAULTS := 1 2
+# Fault-injected loader variants exercised by `make uefi-map-test`. Faults 1
+# and 2 must be rejected; fault 3 mutates the map and must recover via the
+# ExitBootServices retry path.
+UEFI_MAP_FAULTS := 1 2 3
 UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
 
 $(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \

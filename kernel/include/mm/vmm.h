@@ -15,6 +15,7 @@
 #define PTE_COW        (1ULL << 9)   /* Software-managed copy-on-write page */
 #define PTE_OWNED      (1ULL << 10)  /* Leaf frame is owned by this address space */
 #define PTE_SHARED     (1ULL << 11)  /* Read-only leaf frame has shared references */
+#define PTE_NOCACHE    (1ULL << 4)   /* PCD: bypass caches for MMIO ranges */
 
 #define USER_STACK_TOP    0x00007FFFFFFFFFFF
 #define USER_STACK_SIZE   (2 * 1024 * 1024)  /* 2MB */

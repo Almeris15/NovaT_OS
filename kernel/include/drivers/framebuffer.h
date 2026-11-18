@@ -43,6 +43,10 @@ void framebuffer_write_string(const char* str, uint32_t x, uint32_t y, color_t f
 int framebuffer_write(const void* buf, uint32_t sz, uint32_t w, uint32_t h, uint32_t p, uint32_t bpp);
 void framebuffer_scroll_up(uint32_t lines);
 
+/* Write a pixel and read it back to prove the handoff mapping works. Returns 1
+ * on success. The original pixel is restored. */
+int framebuffer_self_test(void);
+
 /* Text console emulation */
 void fb_console_init(void);
 void fb_console_clear(void);
