@@ -17,6 +17,9 @@ has not been verified.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
+- CI runs the build, a pinned-toolchain check, `make test`, `make uefi-smoke-test`,
+  `make uefi-map-test`, and `make bootloader-test`; each run records its tool versions
+  and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
 boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
@@ -79,9 +82,12 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, and shell scheduling. |
 | `make user` | Build standalone programs from `user_prog/`; does not package them into the OS image. |
 | `make user_progs` | Build the embedded hello ELF object used by the kernel image. |
-| `make bootloader-test` | Test BIOS loader short reads, undersized disks, and invalid kernel signatures. |
+| `make bootloader-test` | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile. |
 | `make uefi-image` | Build the UEFI removable-media image. |
 | `make uefi-smoke-test` | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed. |
+| `make uefi-map-test` | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages. |
+| `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
+| `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make run` | Run the BIOS image in the configured QEMU profile. |
 | `make run-serial` | Run QEMU with serial logging to `build/log/serial.log`. |
 | `make debug` | Start QEMU paused for GDB on port 1234. |

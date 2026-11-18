@@ -102,7 +102,7 @@ Parallel work:
 | G0 Build | `make all` | Active | Kernel and image artifacts |
 | G1 BIOS boot | `make smoke-test` | Active | SeaBIOS shell within 60 s |
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
-| G3 Loader faults | `make bootloader-test` | Active | Short read, undersized disk, bad signature |
+| G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
 | G5 Storage read | `make storage-test` | Planned | Mount and read a Btrfs fixture through ATA/AHCI |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
@@ -111,41 +111,57 @@ Parallel work:
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
 
-CI today runs only G0 and G1. Adding G2–G4 is a P0 requirement; G5 and the remaining
-gates are added when their targets exist.
+CI runs G0–G4 on every push: build and toolchain-lock check, then one job each for
+`make test`, `make uefi-smoke-test`, `make uefi-map-test`, and
+`make bootloader-test`. G5 and the remaining gates are added when their targets
+exist.
 
 ## P — Platform and boot
 
 ### P0 — Baseline and reproducible profiles
 
-**State:** VM baseline established; CI covers build and BIOS smoke only.
+**State:** Complete. G0–G4 run in CI on a pinned Docker image and toolchain;
+every test run records its provenance. Verified 2026-11-17 in the pinned
+container: `make test`, `make uefi-smoke-test`, `make bootloader-test`, and
+`make toolchain-lock-check` all pass.
 
 - [x] BIOS profile: SeaBIOS, `pc`, TCG, `qemu64`, 128 MiB, IDE raw disk; shell-ready
   serial marker within 60 s.
 - [x] UEFI profile: OVMF, FAT16 removable media, `BOOTX64.EFI` and `kernel.bin` at
   documented paths.
 - [x] Loader fault tests: short reads, undersized disk, invalid kernel signature.
-- [ ] Record QEMU/OVMF binary versions with every test result.
-- [ ] Add `make test`, `make uefi-smoke-test`, and `make bootloader-test` to CI.
-- [ ] Pin the Docker base image and release toolchain versions.
+- [x] Record QEMU/OVMF binary versions with every test result: each test target
+  writes `build/log/versions.txt` with the git commit/dirty state, host kernel,
+  QEMU/OVMF paths and hashes, and toolchain versions.
+- [x] Add `make test`, `make uefi-smoke-test`, and `make bootloader-test` to CI,
+  with logs and provenance uploaded per job.
+- [x] Pin the Docker base image by digest and record the release toolchain in
+  `toolchain.lock`; CI fails on drift (`make toolchain-lock-check`).
 
 **Acceptance:** G0–G4 pass in CI on recorded versions; artifacts are retained.
 
 ### P1 — Boot contract and memory map
 
-**State:** Version-2 contract implemented; no framebuffer, signature, or event-log fields.
+**State:** Complete. Contract version 3 carries the memory map, image bounds,
+framebuffer record, kernel signature record, and TCG2 event-log fields. The UEFI
+loader fills the framebuffer record from the current GOP mode; the BIOS loader
+reports it unavailable until the VBE path lands in P2. Fault-injected map and
+size cases run in CI. Verified 2026-11-18 in the pinned container:
+`make bootloader-test`, `make uefi-map-test`, `make uefi-smoke-test`, and
+`make smoke-test` pass, and 32/64 MiB profiles still reach the shell.
 
 - [x] Version-2 parameters: memory map, image bounds, entry point, sector count,
   drive, source.
 - [x] BIOS E820/EDD/read/signature checks; kernel-side contract validation;
   clean boot at 32, 64, and 128 MiB.
-- [ ] Add framebuffer info to the handoff (`boot_fb_info_t`).
-- [ ] Add a kernel signature record (for T0) and a TCG2 event-log pointer (for T2).
-- [ ] Fault-inject malformed E820/UEFI maps, reserved regions, oversized images, and
+- [x] Add framebuffer info to the handoff (`boot_fb_info_t`).
+- [x] Add a kernel signature record (for T0) and a TCG2 event-log pointer (for T2).
+- [x] Fault-inject malformed E820/UEFI maps, reserved regions, oversized images, and
   low-memory profiles.
 
-**Acceptance:** `make bootloader-test` plus the new map-injection cases pass; unsafe
-images are rejected with a visible error. 16 MiB remains unsupported.
+**Acceptance:** `make bootloader-test` plus the new map-injection cases pass;
+unsafe images are rejected with a visible error. 16 MiB remains unsupported and
+is rejected by the kernel with `[boot] Insufficient usable memory`.
 
 ### P2 — Dual firmware and framebuffer handoff
 
@@ -154,9 +170,14 @@ UEFI loader but not consumed by the kernel.
 
 - [x] Separate UEFI image and `make uefi-smoke-test`; `UEFI_TEST_STALE_KEY=1`
   exercises the `ExitBootServices` retry.
-- [ ] Extend `boot_params_t` with framebuffer information and map it in the VMM.
+- [x] The loader reserves the kernel's full memory image (file plus BSS); the build
+  fails with a clear error if `__kernel_end` crosses the loader's PE image base
+  (currently 16 MiB), because OVMF will not grant the overlapping range.
+- [ ] Map the framebuffer range from `boot_params_t.fb` in the VMM.
 - [ ] Initialize `fb_console_init()` from the handoff; keep VGA text as legacy.
-- [ ] Test descriptor-map mutation and reserved-region edge cases.
+- [ ] Implement the BIOS VBE mode setup so the legacy path also reports a
+  framebuffer record.
+- [ ] Test descriptor-map mutation between `GetMemoryMap` and `ExitBootServices`.
 
 **Acceptance:** The same kernel boots under SeaBIOS and OVMF; the framebuffer console
 works on OVMF; the stale-key retry passes.
@@ -405,10 +426,11 @@ is non-fatal.
 
 ### T2 — Measured boot
 
-**State:** Not started.
+**State:** Not started. Boot-contract v3 reserves validated `tcg2_event_log`,
+`tcg2_event_log_size`, and `tcg2_event_log_format` fields but no loader fills them.
 
 - [ ] Loader measures the kernel handoff; the kernel extends PCRs.
-- [ ] Carry the TCG2 event log through the boot contract.
+- [ ] Populate the TCG2 event-log record from firmware and the loader.
 - [ ] Event-log dump via shell and serial.
 
 **Acceptance:** Planned G9 passes; PCR values reproduce per machine; the event log
@@ -447,10 +469,9 @@ verified.
 Small, well-scoped items that improve correctness or remove documentation drift:
 
 - Deadline-based `task_sleep_ms()` (K1).
-- Framebuffer handoff contract wiring (P1/P2).
+- Map the P1 framebuffer record in the VMM and initialize the framebuffer console
+  (P2).
 - Keyboard release test (P4).
-- Add the existing `make test`, `uefi-smoke-test`, and `bootloader-test` targets to
-  CI (P0).
 - Replace the in-memory Btrfs WAL with a persisted journal before any write claim
   (S1).
 - Keep `docs/archived/` clearly marked as historical; do not cite archived plans as
@@ -491,6 +512,8 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
+| 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |
 | 2026-11-17 | Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |
 | 2026-11-16 | Recorded firmware-backed allocator reservations, stack-bounded demand paging, address-space teardown, and Docker BIOS/user-mode test results for Milestone 5. |
 | 2026-11-15 | Reconciled the starting point and milestone progress with current BIOS/UEFI QEMU tests, timer/scheduler behavior, user-mode integration coverage, the syscall argument-forwarding gap, and the unmounted Btrfs state. |

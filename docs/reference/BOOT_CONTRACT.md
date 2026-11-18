@@ -1,4 +1,4 @@
-# BIOS and UEFI Kernel Boot Contract (Version 2)
+# BIOS and UEFI Kernel Boot Contract (Version 3)
 
 The BIOS and UEFI loaders provide the same normalized `boot_params_t` ABI.
 They remain separate firmware paths with separate images and validation. This
@@ -11,7 +11,7 @@ hardware compatibility.
   with the 32-bit signature `0x41564F4E` and image-format version `1`;
   `_start` follows those eight bytes.
 - The kernel runs in x86-64 long mode with paging enabled and interrupts
-  disabled. `RDI` points to the version-2 boot parameters. The entry assembly
+  disabled. `RDI` points to the version-3 boot parameters. The entry assembly
   establishes its stack, installs the kernel GDT before selecting its data
   segments, clears BSS, and passes the pointer to `kmain_init`.
 - Both loaders map physical memory from 0 to 4 GiB using 2 MiB pages in both
@@ -22,11 +22,11 @@ hardware compatibility.
 
 ## Boot parameters and normalized memory map
 
-The packed 72-byte `boot_params_t` is defined in
-[`../kernel/boot_contract.h`](../kernel/boot_contract.h). Its version is 2.
-Memory-map entries are 24 bytes: 64-bit base, 64-bit length, 32-bit type, and
-32-bit attributes. Type 1 means usable RAM; type 2 means reserved. Enabled
-entries use attribute bit 0.
+The packed 152-byte `boot_params_t` is defined in
+[`../../kernel/boot/boot_contract.h`](../../kernel/boot/boot_contract.h). Its
+version is 3. Memory-map entries are 24 bytes: 64-bit base, 64-bit length,
+32-bit type, and 32-bit attributes. Type 1 means usable RAM; type 2 means
+reserved. Enabled entries use attribute bit 0.
 
 The BIOS loader stores up to 64 E820 entries at physical `0x5000`, with boot
 parameters at `0x4F00`. The kernel requires those exact addresses for the BIOS
@@ -44,7 +44,61 @@ re-reads the memory map and retries `ExitBootServices` with the current key.
 The kernel validates pointer bounds, map dimensions, entry arithmetic, kernel
 coverage, and source-specific constraints before initializing its allocator.
 The allocator manages page-aligned usable RAM in `[1 MiB, 4 GiB)` and marks
-all enabled non-usable map regions reserved.
+all enabled non-usable map regions reserved. It requires at least 24 MiB of
+usable RAM; smaller profiles are rejected with
+`[boot] Insufficient usable memory` instead of booting with a starved heap.
+The tested profiles are 32, 64, and 128 MiB; 16 MiB is unsupported.
+
+## Framebuffer record
+
+`boot_params_t.fb` is a `boot_fb_info_t`:
+
+| Field | Meaning |
+| ----- | ------- |
+| `base` | Physical framebuffer address |
+| `width`, `height` | Resolution in pixels |
+| `pitch` | Bytes per scanline |
+| `bpp` | Pixel depth: 15, 16, 24, or 32 |
+| `available` | 1 when the record is valid |
+
+The UEFI loader fills the record from the current GOP mode through
+`QueryMode`, accepts only linear RGB/BGR or bit-mask modes with 15/16/24/32-bit
+depth, and clears `available` when GOP is missing, the mode is BLT-only, or the
+framebuffer range does not cover `pitch * height`. It prints
+`NovaT UEFI loader: framebuffer <w>x<h> <bpp>bpp` on success and a reason on
+failure. The BIOS loader reports `available = 0`; VBE handoff is P2 work.
+
+The kernel rejects an `available` record with a zero address or size, a depth
+other than 15/16/24/32, a pitch smaller than `width * bpp / 8`, dimensions
+above 16384, or a range that does not fit below 4 GiB. An unavailable record
+must be zeroed. Initializing the framebuffer console from this record is P2
+work; P1 only carries and validates it.
+
+## Kernel signature record
+
+`boot_params_t.signature` is a `boot_signature_info_t` reserved for T0:
+
+| Field | Meaning |
+| ----- | ------- |
+| `present` | 1 when the signature record is valid |
+| `algorithm` | `BOOT_SIG_ALG_PKCS7_SHA256` (1), 0 when absent |
+| `image_base`, `image_size` | Signed image start and byte count |
+| `signature`, `signature_size` | Physical signature blob and size |
+
+Both loaders currently leave `present = 0` and zero the record. The kernel
+requires an absent record to be fully zeroed and a present record to describe
+the loaded kernel image with a signature blob below 4 GiB and at most 1 MiB.
+Signing, verification, and rejection of unsigned images arrive with T0.
+
+## TCG2 event-log record
+
+`tcg2_event_log`, `tcg2_event_log_size`, and `tcg2_event_log_format` carry the
+event log for T2. Format 0 (`BOOT_EVENTLOG_FORMAT_NONE`) means no log and
+requires a zero pointer and size; format 1 is
+`BOOT_EVENTLOG_FORMAT_TCG2_SHA256`. Both loaders currently leave the record
+absent. The kernel rejects an unknown format, an unknown format/pointer
+mismatch, a log that crosses 4 GiB, or a present format with a zero pointer or
+size. Measuring the boot path arrives with T2.
 
 ## Image checks and validation
 
@@ -52,18 +106,33 @@ all enabled non-usable map regions reserved.
   loader also checks its staging window and configured disk capacity.
 - BIOS validates EDD disk geometry, each sector read, and the kernel
   signature/version before transfer.
+- BIOS rejects malformed E820 entries before trusting them: zero-length
+  enabled entries, zero types, and `base + length` overflow all fail with
+  `[BOOT] E820 map unavailable or malformed`.
 - UEFI checks the kernel file size and signature/version before leaving boot
-  services. Loader failures are printed through the firmware console.
-- `make bootloader-test` exercises BIOS short-read, insufficient-capacity,
-  and corrupted-signature rejection.
+  services, rejects a malformed descriptor map, and rejects a map with no
+  usable memory or no coverage for the kernel range. Loader failures are
+  printed through the firmware console.
+- `make bootloader-test` exercises the BIOS fault cases: short read,
+  insufficient capacity, corrupted signature, malformed E820, no usable
+  memory, an oversized kernel image claim, a reserved region overlapping the
+  kernel, and a 16 MiB low-memory profile.
+- `make uefi-map-test` boots two fault-injected UEFI loader variants and
+  requires `firmware memory map is malformed` and `kernel range is not covered
+  by the memory map` respectively.
 - `make smoke-test` validates the BIOS path. `make uefi-smoke-test` validates
   the FAT removable-media image with QEMU TCG and OVMF, requiring the same
   kernel memory-map-validation and shell-ready markers. Setting
   `UEFI_TEST_STALE_KEY=1` in a separate build directory forces a stale first
   map key and verifies the retry path.
 
+The BIOS fault cases are injected by patching a case id into the boot-sector
+padding at file offset `0x1F4`; the loader reads the marker at `0x7DF4` and
+mutates its own collected map or size claims before validating them.
+Production images carry a zero case id.
+
 These checks do not provide cryptographic integrity. UEFI Secure Boot,
-malformed firmware-map injection, descriptor-map mutation between reads, and
-physical-machine boot are not verified.
-Timer IRQ0 remains masked, and smoke tests validate shell startup rather than
-general subsystem correctness.
+descriptor-map mutation between reads, and physical-machine boot are not
+verified. Smoke tests validate shell startup and the boot-contract log lines,
+not general subsystem correctness; they do not exercise the event log or
+signature verification, which do not exist yet.

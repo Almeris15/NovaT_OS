@@ -3,11 +3,17 @@ ORG 0x7C00
 
 BOOT_PARAMS_ADDR equ 0x4F00
 BOOT_PARAMS_MAGIC equ 0x41564F4E
-BOOT_PARAMS_VERSION equ 2
-BOOT_PARAMS_SIZE equ 72
+BOOT_PARAMS_VERSION equ 3
+BOOT_PARAMS_SIZE equ 152
 E820_MAP_ADDR equ 0x5000
 E820_ENTRY_SIZE equ 24
 E820_MAX_ENTRIES equ 64
+
+; Boot-test injection marker lives in the boot sector padding so the test
+; harness can patch a case id into a copy of the image.
+BOOT_TEST_MAGIC equ 0x54534554
+BOOT_TEST_MARKER equ 0x7DF0
+BOOT_TEST_CASE equ 0x7DF4
 
 start:
     ; Setup segments
@@ -81,6 +87,11 @@ msg_stage2_loaded:   db "S2 OK", 13, 10, 0
 msg_disk_error:      db "Disk error!", 13, 10, 0
 boot_drive:          db 0
 
+; Injection marker: the harness rewrites bytes at file offset 0x1F4.
+times 0x1F0-($-$$) db 0
+boot_test_marker_data: dd BOOT_TEST_MAGIC
+boot_test_case_data:   db 0
+
 ; Pad to 510 bytes and add boot signature
 times 510-($-$$) db 0
 dw 0xAA55
@@ -118,6 +129,9 @@ stage2_start:
     
     call collect_e820
     jc stage2_e820_error
+    call apply_boot_test_injection
+    call validate_e820
+    jc stage2_e820_error
     call validate_kernel_memory
     jc stage2_memory_error
     call validate_disk_capacity
@@ -149,18 +163,18 @@ stage2_start:
     mov dword [disk_packet + 8], 10    ; starting LBA low
     mov dword [disk_packet + 12], 0    ; starting LBA high
 
-    mov cx, KERNEL_SECTORS             ; sectors to load
+    mov ecx, [kernel_sectors]          ; sectors to load
 .lba_read_loop:
-    cmp cx, 0
+    cmp ecx, 0
     je .read_ok
     mov word [disk_packet + 2], 1      ; one sector per call
     mov ah, 0x42
     xor al, al
     mov dl, [stage2_boot_drive]
     mov si, disk_packet
-    push cx                ; preserve loop counter (BIOS may clobber)
+    push ecx               ; preserve loop counter (BIOS may clobber)
     int 0x13
-    pop cx
+    pop ecx
     jc .read_fail
     ; advance dest by 512
     add word [disk_packet + 4], 512
@@ -171,7 +185,7 @@ stage2_start:
     mov eax, 1
     add dword [disk_packet + 8], eax
     adc dword [disk_packet + 12], 0
-    dec cx
+    dec ecx
     jmp .lba_read_loop
 
 .read_fail:
@@ -352,6 +366,96 @@ stage2_disk_capacity_error:
     call serial_write
     jmp stage2_hang
 
+; Optional fault injection driven by the test harness. The case id is patched
+; into the boot-sector padding before boot; production images carry zero.
+apply_boot_test_injection:
+    cmp dword [BOOT_TEST_MARKER], BOOT_TEST_MAGIC
+    jne .done
+    mov al, [BOOT_TEST_CASE]
+    test al, al
+    jz .done
+    cmp al, 1
+    je .malformed_e820
+    cmp al, 2
+    je .no_usable_memory
+    cmp al, 3
+    je .oversized_kernel
+    cmp al, 4
+    je .reserved_overlap
+    mov si, msg_injection_unknown
+    call stage2_print
+    mov si, msg_injection_unknown
+    call serial_write
+    jmp stage2_hang
+.malformed_e820:
+    ; Zero the first entry length so map validation rejects it.
+    mov dword [E820_MAP_ADDR + 8], 0
+    mov dword [E820_MAP_ADDR + 12], 0
+    ret
+.no_usable_memory:
+    ; Turn every reported region into reserved memory.
+    mov si, E820_MAP_ADDR
+    mov cx, [BOOT_PARAMS_ADDR + 16]
+.loop_no_usable:
+    mov dword [si + 16], 2
+    add si, E820_ENTRY_SIZE
+    loop .loop_no_usable
+    ret
+.oversized_kernel:
+    ; Claim a kernel image far larger than the disk can hold.
+    mov dword [kernel_sectors], 0x00FFFFFF
+    ret
+.reserved_overlap:
+    ; Append a reserved region that overlaps the kernel staging range.
+    movzx eax, word [BOOT_PARAMS_ADDR + 16]
+    cmp eax, E820_MAX_ENTRIES
+    jae .done
+    imul eax, eax, E820_ENTRY_SIZE
+    add eax, E820_MAP_ADDR
+    mov edi, eax
+    mov dword [edi], 0x00100000
+    mov dword [edi + 4], 0
+    mov dword [edi + 8], 0x00200000
+    mov dword [edi + 12], 0
+    mov dword [edi + 16], 2
+    mov dword [edi + 20], 1
+    inc dword [BOOT_PARAMS_ADDR + 16]
+    ret
+.done:
+    ret
+
+; Reject malformed E820 entries before any of them are trusted.
+validate_e820:
+    mov si, E820_MAP_ADDR
+    mov cx, [BOOT_PARAMS_ADDR + 16]
+    test cx, cx
+    jz .failed
+.check:
+    cmp dword [si + 16], 0
+    je .failed
+    cmp dword [si + 20], 1
+    jne .next
+    mov eax, [si + 8]
+    mov edx, [si + 12]
+    test eax, eax
+    jnz .length_ok
+    test edx, edx
+    jz .failed
+.length_ok:
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .failed
+.next:
+    add si, E820_ENTRY_SIZE
+    loop .check
+    clc
+    ret
+.failed:
+    stc
+    ret
+
 collect_e820:
     mov dword [BOOT_PARAMS_ADDR], BOOT_PARAMS_MAGIC
     mov word [BOOT_PARAMS_ADDR + 4], BOOT_PARAMS_VERSION
@@ -373,6 +477,15 @@ collect_e820:
     mov dword [BOOT_PARAMS_ADDR + 60], 0
     mov dword [BOOT_PARAMS_ADDR + 64], 0
     mov dword [BOOT_PARAMS_ADDR + 68], 0
+
+    ; Version-3 extension: no framebuffer, no signature record, and no TCG2
+    ; event log on the legacy BIOS path yet. The UEFI loader fills the
+    ; framebuffer record from GOP.
+    cld
+    mov di, BOOT_PARAMS_ADDR + 72
+    mov cx, BOOT_PARAMS_SIZE - 72
+    xor al, al
+    rep stosb
 
     mov di, E820_MAP_ADDR
     xor ebx, ebx
@@ -453,7 +566,10 @@ validate_disk_capacity:
     mov edx, [edd_parameters + 20]
     test edx, edx
     jnz .valid
-    cmp eax, 10 + KERNEL_SECTORS
+    mov ecx, [kernel_sectors]
+    add ecx, 10
+    jc .valid
+    cmp eax, ecx
     jb .failed
 .valid:
     clc
@@ -467,6 +583,8 @@ stage2_hang:
     jmp stage2_hang
 
 stage2_boot_drive:     db 0
+kernel_sectors:        dd KERNEL_SECTORS
+msg_injection_unknown: db "[BOOT] Unknown boot test injection", 13, 10, 0
 msg_serial_start:      db "[BOOT] Stage2 starting", 13, 10, 0
 msg_serial_2:          db "[BOOT] After VGA print", 13, 10, 0
 msg_serial_a20:        db "[BOOT] Before A20", 13, 10, 0
@@ -788,3 +906,9 @@ CODE_SEG    equ gdt_code_32 - gdt_start
 DATA_SEG    equ gdt_data_32 - gdt_start
 CODE64_SEG  equ gdt_code_64 - gdt_start
 DATA64_SEG  equ gdt_data_64 - gdt_start
+
+; Stage 1 loads exactly 8 sectors of stage 2. Fail the build rather than boot a
+; truncated stage 2 if the payload outgrows that window.
+%if (($-$$) - 512) > (8 * 512)
+%error "stage 2 exceeds the 8 sectors loaded by stage 1"
+%endif

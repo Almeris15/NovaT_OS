@@ -16,7 +16,9 @@
 #   docker run --rm -v $(pwd):/src novatos-build make uefi-image
 #   docker run --rm -v $(pwd):/src novatos-build make uefi-smoke-test OVMF=/usr/share/qemu/OVMF.fd
 
-FROM ubuntu:26.04
+# Pin the base image by digest so release builds do not silently drift.
+# Update the digest deliberately and regenerate toolchain.lock.
+FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 
 # Prevent interactive prompts during package install
 ENV DEBIAN_FRONTEND=noninteractive
@@ -34,12 +36,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   dosfstools       - mkfs.fat for UEFI ESP partition (uefi-img target)
 #   procps           - ps command used by smoke-test.sh
 #   xorriso          - ISO image creation (make iso)
+#   ovmf             - UEFI firmware for uefi-smoke-test
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     binutils \
     nasm \
     qemu-system-x86 \
     qemu-utils \
+    ovmf \
     git \
     wget \
     ca-certificates \

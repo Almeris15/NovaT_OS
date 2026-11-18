@@ -40,7 +40,7 @@
 #define KDUMP_ALL         0xFFFFFFFF
 
 /* Maximum crash dump size */
-#define KDUMP_MAX_SIZE    (16 * 1024 * 1024)  /* 16MB */
+#define KDUMP_MAX_SIZE    (256 * 1024)  /* 256 KiB; dumps are a few KiB of text */
 
 /* Initialize kdump infrastructure */
 void kdump_init(void);

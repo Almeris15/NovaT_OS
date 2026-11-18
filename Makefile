@@ -19,7 +19,6 @@ BUILD_LOG_DIR := $(BUILD_DIR)/log
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
-SCRIPTS_PS_DIR := scripts/powershell
 
 # Subsystem directories
 MM_DIR := $(KERNEL_DIR)/mm
@@ -42,8 +41,18 @@ KERNEL_BIN := $(BUILD_DIR)/kernel.bin
 OS_IMG ?= $(BUILD_DIR)/os.img
 UEFI_IMG ?= $(BUILD_DIR)/uefi.img
 UEFI_TEST_STALE_KEY ?= 0
+UEFI_TEST_MAP_FAULT ?= 0
+# PE image base for the UEFI loader. OVMF refuses to reserve the kernel range at
+# 1 MiB when that range overlaps the loader's own image, so the make rule fails
+# the build if the kernel grows past this base. Keep the kernel's static
+# footprint small: a 16 MiB kdump buffer previously pushed __kernel_end past
+# 16 MiB and made every UEFI boot fail at "cannot reserve the kernel load range".
+UEFI_IMAGE_BASE ?= 0x1000000
 ifneq ($(filter 0 1,$(UEFI_TEST_STALE_KEY)),$(UEFI_TEST_STALE_KEY))
 $(error UEFI_TEST_STALE_KEY must be 0 or 1)
+endif
+ifneq ($(filter 0 1 2,$(UEFI_TEST_MAP_FAULT)),$(UEFI_TEST_MAP_FAULT))
+$(error UEFI_TEST_MAP_FAULT must be 0, 1, or 2)
 endif
 UEFI_APP := $(BUILD_DIR)/EFI/BOOT/BOOTX64$(if $(filter 1,$(UEFI_TEST_STALE_KEY)),.stale,).EFI
 IMAGE_SIZE_SECTORS ?= 2880
@@ -143,6 +152,11 @@ QEMU ?= $(if $(wildcard $(CURDIR)/../qemu/build/qemu-system-x86_64),$(CURDIR)/..
 QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 SMOKE_MEMORY ?= 128M
+
+# Record the environment and toolchain used by each test run.
+RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' QEMU='$(QEMU)' OVMF='$(OVMF)' \
+	CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
 .PHONY: all
@@ -347,48 +361,90 @@ run-serial: $(OS_IMG)
 smoke-test:
 	@$(MAKE) clean
 	@$(MAKE) all
+	@TEST_TARGET='$(if $(TEST_TARGET),$(TEST_TARGET),smoke-test)' $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
 
 bootloader-test: $(OS_IMG)
+	@TEST_TARGET=bootloader-test $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' KERNEL_BIN='$(KERNEL_BIN)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/bootloader-test.sh
 
-$(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot_contract.h \
+# Build the EFI application. The loader is compiled as an ELF object and converted
+# to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
+# relocations and addends that objcopy drops. `-x` is required: without it,
+# binutils >= 2.45 rejects section-symbol relocations with
+# "reloc against a non-existent symbol index". The global transition symbols the
+# fixer needs survive `-x`.
+#
+# $(1) = output .efi path
+# $(2) = UEFI_TEST_MAP_FAULT id, also used to keep intermediate files apart
+define BUILD_UEFI_APP
+set -e; \
+ kernel_bytes=$$(wc -c < '$(KERNEL_BIN)'); \
+ kernel_memory_end=$$($(NM) -n '$(KERNEL_ELF)' | awk '$$3 == "__kernel_end" { print $$1; exit }'); \
+ kernel_entry=$$($(NM) -n '$(KERNEL_ELF)' | awk '$$3 == "_start" { print $$1; exit }'); \
+ test -n "$$kernel_memory_end" && test -n "$$kernel_entry"; \
+ if [ "$$((0x$$kernel_memory_end))" -gt "$$(($(UEFI_IMAGE_BASE)))" ]; then \
+   echo "[UEFI] ERROR: kernel ends at 0x$$kernel_memory_end, above the loader image base $(UEFI_IMAGE_BASE)"; \
+   echo "[UEFI] Raise UEFI_IMAGE_BASE so the loader does not overlap the kernel."; \
+   exit 1; \
+ fi; \
+ mkdir -p '$(dir $(1))'; \
+ echo "[UEFI] Compiling x86-64 EFI application ($(1))"; \
+ $(HOST_CC) -m64 -mabi=ms -mno-red-zone -ffreestanding -fshort-wchar \
+   -fno-stack-protector -fno-builtin -fpie \
+   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. \
+   -DKERNEL_IMAGE_SIZE=$$kernel_bytes \
+   -DKERNEL_MEMORY_END=0x$$kernel_memory_end \
+   -DKERNEL_ENTRY=0x$$kernel_entry \
+   -DUEFI_TEST_STALE_KEY=$(UEFI_TEST_STALE_KEY) \
+   -DUEFI_TEST_MAP_FAULT=$(2) \
+   -c bootloader/uefi_loader.c -o '$(BUILD_DIR)/uefi_loader_$(2).elfobj'; \
+ $(HOST_OBJCOPY) -x -O pe-x86-64 --remove-section=.comment \
+   --remove-section=.note.GNU-stack --remove-section=.note.gnu.property \
+   '$(BUILD_DIR)/uefi_loader_$(2).elfobj' \
+   '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
+ python3 scripts/shell/fix-efi-object-relocs.py \
+   '$(BUILD_DIR)/uefi_loader_$(2).elfobj' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
+ $(HOST_LD) -mi386pep --subsystem 10 --image-base $(UEFI_IMAGE_BASE) -e efi_main \
+   -o '$(1)' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
+ python3 scripts/shell/finalize-efi-image.py '$(1)'
+endef
+
+$(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot/boot_contract.h \
 	scripts/shell/fix-efi-object-relocs.py scripts/shell/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
-	@set -e; \
-	 kernel_bytes=$$(wc -c < '$(KERNEL_BIN)'); \
-	 kernel_memory_end=$$($(NM) -n '$(KERNEL_ELF)' | awk '$$3 == "__kernel_end" { print $$1; exit }'); \
-	 kernel_entry=$$($(NM) -n '$(KERNEL_ELF)' | awk '$$3 == "_start" { print $$1; exit }'); \
-	 test -n "$$kernel_memory_end" && test -n "$$kernel_entry"; \
-	 mkdir -p '$(dir $@)'; \
-	 echo "[UEFI] Compiling x86-64 EFI application"; \
-	 $(HOST_CC) -m64 -mabi=ms -mno-red-zone -ffreestanding -fshort-wchar \
-	   -fno-stack-protector -fno-builtin -fpie \
-	   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. \
-	   -DKERNEL_IMAGE_SIZE=$$kernel_bytes \
-	   -DKERNEL_MEMORY_END=0x$$kernel_memory_end \
-	   -DKERNEL_ENTRY=0x$$kernel_entry \
-	   -DUEFI_TEST_STALE_KEY=$(UEFI_TEST_STALE_KEY) \
-	   -c bootloader/uefi_loader.c -o '$(BUILD_DIR)/uefi_loader.elfobj'; \
-	 $(HOST_OBJCOPY) -O pe-x86-64 --remove-section=.comment \
-	   --remove-section=.note.GNU-stack --remove-section=.note.gnu.property \
-	   '$(BUILD_DIR)/uefi_loader.elfobj' \
-	   '$(BUILD_DIR)/uefi_loader.obj'; \
-	 python3 scripts/shell/fix-efi-object-relocs.py \
-	   '$(BUILD_DIR)/uefi_loader.elfobj' '$(BUILD_DIR)/uefi_loader.obj'; \
-	 $(HOST_LD) -mi386pep --subsystem 10 --image-base 0x1000000 -e efi_main \
-	   -o '$@' '$(BUILD_DIR)/uefi_loader.obj'; \
-	 python3 scripts/shell/finalize-efi-image.py '$@'
+	@$(call BUILD_UEFI_APP,$@,0)
 
 $(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/shell/create-uefi-image.py
 	@echo "[UEFI] Creating FAT removable-media image: $@"
 	@python3 scripts/shell/create-uefi-image.py \
 	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
 
+# Fault-injected loader variants exercised by `make uefi-map-test`.
+UEFI_MAP_FAULTS := 1 2
+UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
+
+$(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \
+	kernel/boot/boot_contract.h scripts/shell/fix-efi-object-relocs.py \
+	scripts/shell/finalize-efi-image.py scripts/shell/create-uefi-image.py \
+	Makefile | $(BUILD_DIR)
+	@echo "[UEFI] Building map-fault loader variant $*"
+	@$(call BUILD_UEFI_APP,$(BUILD_DIR)/uefi-mapfault-$*.efi,$*)
+	@python3 scripts/shell/create-uefi-image.py \
+	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$@'
+
+.PHONY: uefi-map-test
+uefi-map-test: $(UEFI_MAP_FAULT_IMAGES)
+	@TEST_TARGET=uefi-map-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' QEMU='$(QEMU)' OVMF='$(OVMF)' \
+	  SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/uefi-map-test.sh
+
 .PHONY: uefi-image uefi-smoke-test
 uefi-image: $(UEFI_IMG)
 
 uefi-smoke-test: $(UEFI_IMG)
+	@TEST_TARGET=uefi-smoke-test $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(UEFI_IMG)' QEMU='$(QEMU)' \
 	  OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/uefi-smoke-test.sh
@@ -398,6 +454,24 @@ build-log:
 	@mkdir -p $(BUILD_DIR)/log
 	@echo "[BUILD-LOG] Running build and writing log to $(BUILD_DIR)/log/build.log"
 	@$(MAKE) all 2>&1 | tee $(BUILD_DIR)/log/build.log
+
+# Record build provenance (QEMU/OVMF/toolchain versions) in build/log/versions.txt.
+.PHONY: versions
+versions:
+	@TEST_TARGET='$(if $(TEST_TARGET),$(TEST_TARGET),manual)' $(RECORD_VERSIONS)
+
+# Regenerate the release toolchain lock. Run only inside the pinned build image.
+.PHONY: toolchain-lock
+toolchain-lock:
+	@QEMU='$(QEMU)' OVMF='$(OVMF)' CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
+	  bash $(SCRIPTS_SH_DIR)/tool-versions.sh > toolchain.lock
+	@echo "[toolchain] Wrote toolchain.lock"
+
+# Fail if the current toolchain differs from toolchain.lock.
+.PHONY: toolchain-lock-check
+toolchain-lock-check:
+	@QEMU='$(QEMU)' OVMF='$(OVMF)' CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
+	  bash $(SCRIPTS_SH_DIR)/check-toolchain-lock.sh toolchain.lock
 
 # Run in QEMU with debugging
 .PHONY: debug
@@ -454,7 +528,8 @@ bootable: $(OS_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' bash $(SCRIPTS_SH_DIR)/make-bootable.sh
 
 # Include toolchain.mk targets (info, toolchain-check, help)
-.PHONY: toolchain-check user test rust rust-clean cargo-check rust-info
+.PHONY: toolchain-check user test rust rust-clean cargo-check rust-info \
+	versions toolchain-lock toolchain-lock-check
 
 info:
 info:
@@ -493,7 +568,7 @@ user:
 # Test user-mode fork/CoW, demand paging, pipes, signals, and shell scheduling.
 .PHONY: test
 test:
-	@$(MAKE) USERMODE_TEST=1 smoke-test
+	@$(MAKE) USERMODE_TEST=1 TEST_TARGET=user-mode-test smoke-test
 
 # Run in QEMU headless (foreground) - suitable for Docker/CI
 # Serial output is written to $(BUILD_DIR)/log/serial.log

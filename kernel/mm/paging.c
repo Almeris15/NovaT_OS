@@ -65,6 +65,65 @@ static void reserve_frame_range(uint64_t start, uint64_t end) {
     set_reserved_range(start, end, 1);
 }
 
+/* Minimum usable RAM the allocator needs: QEMU profiles below 32 MiB do not
+ * leave enough room for the kernel heap, page tables, and scheduler stacks. */
+#define BOOT_MIN_USABLE_MEMORY (24ULL * 1024ULL * 1024ULL)
+
+static int validate_framebuffer(const boot_fb_info_t* fb) {
+    if (fb->available > 1U) return 0;
+    if (!fb->available) {
+        return fb->base == 0 && fb->width == 0 && fb->height == 0 &&
+               fb->pitch == 0 && fb->bpp == 0;
+    }
+    if (fb->base == 0 || fb->width == 0 || fb->height == 0 ||
+        fb->width > BOOT_FB_MAX_DIMENSION ||
+        fb->height > BOOT_FB_MAX_DIMENSION) {
+        return 0;
+    }
+    if (fb->bpp != 15U && fb->bpp != 16U && fb->bpp != 24U && fb->bpp != 32U) {
+        return 0;
+    }
+    uint64_t min_pitch = ((uint64_t)fb->width * fb->bpp + 7U) / 8U;
+    if ((uint64_t)fb->pitch < min_pitch) return 0;
+    uint64_t fb_size = (uint64_t)fb->pitch * fb->height;
+    if (fb_size == 0 || fb->base >= PHYS_MEMORY_END ||
+        fb->base > PHYS_MEMORY_END - fb_size) {
+        return 0;
+    }
+    return 1;
+}
+
+static int validate_signature(const boot_params_t* boot_params) {
+    const boot_signature_info_t* sig = &boot_params->signature;
+    if (sig->present > 1U || sig->algorithm > BOOT_SIG_ALG_MAX) return 0;
+    if (!sig->present) {
+        return sig->algorithm == BOOT_SIG_ALG_NONE && sig->signature == 0 &&
+               sig->signature_size == 0 && sig->image_base == 0 &&
+               sig->image_size == 0;
+    }
+    if (sig->algorithm == BOOT_SIG_ALG_NONE || sig->signature_size == 0 ||
+        sig->signature_size > BOOT_SIG_MAX_SIZE || sig->signature == 0 ||
+        sig->signature >= PHYS_MEMORY_END ||
+        sig->signature > PHYS_MEMORY_END - sig->signature_size) {
+        return 0;
+    }
+    return sig->image_base == boot_params->kernel_phys_start &&
+           sig->image_size == boot_params->kernel_image_size;
+}
+
+static int validate_event_log(const boot_params_t* boot_params) {
+    if (boot_params->tcg2_event_log_format > BOOT_EVENTLOG_FORMAT_MAX) return 0;
+    if (boot_params->tcg2_event_log_format == BOOT_EVENTLOG_FORMAT_NONE) {
+        return boot_params->tcg2_event_log == 0 &&
+               boot_params->tcg2_event_log_size == 0;
+    }
+    return boot_params->tcg2_event_log != 0 &&
+           boot_params->tcg2_event_log_size != 0 &&
+           boot_params->tcg2_event_log < PHYS_MEMORY_END &&
+           boot_params->tcg2_event_log_size <=
+               PHYS_MEMORY_END - boot_params->tcg2_event_log;
+}
+
 static int validate_boot_params(const boot_params_t* boot_params,
                                 const boot_memory_region_t** regions_out) {
     uintptr_t params_address = (uintptr_t)boot_params;
@@ -88,6 +147,11 @@ static int validate_boot_params(const boot_params_t* boot_params,
           boot_params->memory_map != BOOT_E820_MAP_PHYS_ADDR)) ||
         (boot_params->boot_source == BOOT_SOURCE_UEFI &&
          boot_params->boot_drive != UINT32_MAX)) {
+        return 0;
+    }
+    if (!validate_framebuffer(&boot_params->fb) ||
+        !validate_signature(boot_params) ||
+        !validate_event_log(boot_params)) {
         return 0;
     }
 
@@ -228,6 +292,27 @@ int paging_init_allocator(const boot_params_t* boot_params) {
         return 0;
     }
 
+    uint64_t usable_bytes = 0;
+    for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
+        const boot_memory_region_t* region = &regions[i];
+        uint64_t base, end;
+        if (!(region->attributes & 1U) ||
+            region->type != BOOT_MEMORY_USABLE) {
+            continue;
+        }
+        base = region->base;
+        end = base + region->length;
+        if (base < PHYS_MEMORY_START) base = PHYS_MEMORY_START;
+        if (end > PHYS_MEMORY_END) end = PHYS_MEMORY_END;
+        if (base < end) usable_bytes += end - base;
+    }
+    if (usable_bytes < BOOT_MIN_USABLE_MEMORY) {
+        serial_printf("[boot] Insufficient usable memory: %lu KiB found, at least %lu KiB required\n",
+                      (unsigned long)(usable_bytes / 1024ULL),
+                      (unsigned long)(BOOT_MIN_USABLE_MEMORY / 1024ULL));
+        return 0;
+    }
+
     memset(frame_bitmap, 0xFF, sizeof(frame_bitmap));
     memset(reserved_bitmap, 0xFF, sizeof(reserved_bitmap));
     for (uint32_t i = 0; i < boot_params->memory_map_count; ++i) {
@@ -274,6 +359,24 @@ int paging_init_allocator(const boot_params_t* boot_params) {
     serial_puts("..");
     paging_puthex64(PHYS_MEMORY_END);
     serial_puts("\n");
+    serial_printf("[boot] contract v%u source=%s\n",
+                  (unsigned)boot_params->version,
+                  boot_params->boot_source == BOOT_SOURCE_UEFI ? "UEFI" : "BIOS");
+    if (boot_params->fb.available) {
+        serial_printf("[boot] framebuffer=%lux%lu bpp=%u pitch=%lu base=%lx\n",
+                      (unsigned long)boot_params->fb.width,
+                      (unsigned long)boot_params->fb.height,
+                      (unsigned)boot_params->fb.bpp,
+                      (unsigned long)boot_params->fb.pitch,
+                      (unsigned long)boot_params->fb.base);
+    } else {
+        serial_puts("[boot] framebuffer=unavailable (legacy text console)\n");
+    }
+    serial_printf("[boot] kernel signature=%s tcg2 event log=%s\n",
+                  boot_params->signature.present ? "present" : "absent",
+                  boot_params->tcg2_event_log_format == BOOT_EVENTLOG_FORMAT_NONE
+                      ? "absent"
+                      : "present");
     return 1;
 }
 

@@ -235,14 +235,18 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] installed IRQ 1 handler\n");
     keyboard_init();
 
-    /* Initialize framebuffer console from boot params if available (Milestone 3) */
-    if (boot_params && boot_params->version >= 2) {
-        /* The boot contract v2 doesn't have a separate fb_info field yet.
-         * Framebuffer info would be passed via an extended boot params struct
-         * or via UEFI GOP. For now, serial console is always available as fallback. */
-        serial_puts("[init] boot params v2 detected - framebuffer via GOP pending\n");
+    /* Framebuffer handoff arrives with contract v3. Initializing the fb console
+     * from it is P2 work, so the text console stays active for now. */
+    if (boot_params && boot_params->fb.available) {
+        serial_printf("[init] framebuffer handoff %lux%lu %u bpp at %lx (fb console deferred to P2)\n",
+                      (unsigned long)boot_params->fb.width,
+                      (unsigned long)boot_params->fb.height,
+                      (unsigned)boot_params->fb.bpp,
+                      (unsigned long)boot_params->fb.base);
+    } else {
+        serial_puts("[init] no framebuffer handoff; text console only\n");
     }
-    console_set_fb_available(0);  /* Framebuffer not yet available from bootloader */
+    console_set_fb_available(0);  /* Framebuffer console not initialized yet (P2) */
 
     /* Now initialize timer (PIT) */
     serial_puts("[init] about to timer_init\n");
