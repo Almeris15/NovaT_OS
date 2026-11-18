@@ -95,10 +95,9 @@ typedef struct {
 /* Read PCI config dword */
 static inline uint32_t pci_read_dword(uint8_t bus, uint8_t device, uint8_t func, uint8_t offset) {
     uint32_t address = (1U << 31) | ((uint32_t)bus << 16) | ((uint32_t)device << 11) | ((uint32_t)func << 8) | (offset & 0xFC);
-    uint16_t port = PCI_CONFIG_ADDRESS;
-    __asm__ __volatile__("outl %0, %1" : : "a"(address), "d"(port));
+    __asm__ __volatile__("outl %0, %1" : : "a"(address), "Nd"((uint16_t)PCI_CONFIG_ADDRESS));
     uint32_t data;
-    __asm__ __volatile__("inl %1, %0" : "=a"(data) : "d"(port));
+    __asm__ __volatile__("inl %1, %0" : "=a"(data) : "Nd"((uint16_t)PCI_CONFIG_DATA));
     return data;
 }
 

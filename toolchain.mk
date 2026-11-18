@@ -14,13 +14,17 @@
 # 2. x86_64-elf-gcc in PATH -> directory containing it
 # 3. x86_64-linux-gcc in PATH -> directory containing it
 # 4. Hardcoded fallback paths
+# CROSS_COMPILE is the directory+filename prefix, e.g. /opt/cross/bin/x86_64-elf-.
+# When no dedicated OS-development cross toolchain is found we leave this empty;
+# the root Makefile then uses the host gcc/binutils, which is the documented
+# default. Do not fall back to a random nolibc tree: its headers are incomplete
+# for the kernel sources (several include <stdlib.h>).
 CROSS_COMPILE ?= $(shell if [ -n "$$CROSS_COMPILE" ]; then echo "$$CROSS_COMPILE"; \
-	elif command -v x86_64-elf-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-elf-gcc))/"; \
-	elif command -v x86_64-linux-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-linux-gcc))/"; \
-	elif [ -d "/home/user/gcc-15.2.0-nolibc/x86_64-linux" ]; then echo "/home/user/gcc-15.2.0-nolibc/x86_64-linux/"; \
-	elif [ -d "/opt/cross/x86_64-elf" ]; then echo "/opt/cross/x86_64-elf/"; \
-	elif [ -d "$$HOME/cross/x86_64-elf" ]; then echo "$$HOME/cross/x86_64-elf/"; \
-	elif [ -d "/usr/local/cross/x86_64-elf" ]; then echo "/usr/local/cross/x86_64-elf/"; \
+	elif command -v x86_64-elf-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-elf-gcc))/x86_64-elf-"; \
+	elif command -v x86_64-linux-gcc >/dev/null 2>&1; then echo "$$(dirname $$(command -v x86_64-linux-gcc))/x86_64-linux-"; \
+	elif [ -x "/opt/cross/x86_64-elf/bin/x86_64-elf-gcc" ]; then echo "/opt/cross/x86_64-elf/bin/x86_64-elf-"; \
+	elif [ -x "$$HOME/cross/x86_64-elf/bin/x86_64-elf-gcc" ]; then echo "$$HOME/cross/x86_64-elf/bin/x86_64-elf-"; \
+	elif [ -x "/usr/local/cross/x86_64-elf/bin/x86_64-elf-gcc" ]; then echo "/usr/local/cross/x86_64-elf/bin/x86_64-elf-"; \
 	else echo ""; fi)
 
 # Toolchain binaries
@@ -38,8 +42,8 @@ endif
 # Assembler (NASM) - try to find in PATH
 AS := $(shell command -v nasm 2>/dev/null || echo "/usr/bin/nasm")
 
-# QEMU - try to find in PATH
-QEMU := $(shell command -v qemu-system-x86_64 2>/dev/null || echo "/usr/bin/qemu-system-x86_64")
+# QEMU - prefer a sibling qemu build tree, then PATH
+QEMU ?= $(if $(wildcard $(CURDIR)/../qemu/build/qemu-system-x86_64),$(CURDIR)/../qemu/build/qemu-system-x86_64,$(shell command -v qemu-system-x86_64 2>/dev/null))
 
 # Build flags
 # Optimization level (override by setting DEBUG=1 when invoking make)
@@ -72,8 +76,15 @@ KERNEL_CFLAGS := -m64 -ffreestanding -fno-pic -fno-builtin -nostdlib \
 USER_CFLAGS := -fno-builtin -ffreestanding -mcmodel=large -fPIE -c -I../libc
 
 # Linker flags
+# BUILD_DIR is normally set by the including Makefile after this file is
+# included; default it here so the kernel map path is never expanded to "/".
+BUILD_DIR ?= build
 LDFLAGS_KERNEL := -n -T kernel/linker.ld -nostdlib -Map=$(BUILD_DIR)/kernel.map
-LDFLAGS_USER := -nostdlib -Ttext=0x400000
+# `-Ttext-segment` (rather than `-Ttext`) keeps the compiler's read-only
+# .note.gnu.property section ahead of .text. With binutils >= 2.45 and no
+# linker script, `-Ttext` places that note inside the .text LMA and the link
+# fails with "section .note.gnu.property LMA overlaps section .text LMA".
+LDFLAGS_USER := -nostdlib -Ttext-segment=0x400000
 
 # Toolchain validation
 define CHECK_TOOLCHAIN

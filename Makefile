@@ -368,6 +368,20 @@ bootloader-test: $(OS_IMG)
 	@TEST_TARGET=bootloader-test $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' KERNEL_BIN='$(KERNEL_BIN)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/bootloader-test.sh
 
+# Host-side ACPI fixture test: validates the RSDP/RSDT/XSDT/MADT/TPM2/HPET
+# parser and requires malformed tables to be rejected.
+.PHONY: acpi-test
+acpi-test:
+	@TEST_TARGET=acpi-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' CC='$(CC)' bash $(SCRIPTS_SH_DIR)/acpi-test.sh
+
+# Boot the same image on the SeaBIOS pc and q35 machine types and require ACPI
+# platform discovery plus a complete PCI listing (including pci-testdev).
+.PHONY: platform-test
+platform-test: $(OS_IMG)
+	@TEST_TARGET=platform-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/platform-test.sh
+
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
 # relocations and addends that objcopy drops. `-x` is required: without it,

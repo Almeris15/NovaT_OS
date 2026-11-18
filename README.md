@@ -18,7 +18,8 @@ has not been verified.
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
 - CI runs the build, a pinned-toolchain check, `make test`, `make uefi-smoke-test`,
-  `make uefi-map-test`, and `make bootloader-test`; each run records its tool versions
+  `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, and
+  `make platform-test`; each run records its tool versions
   and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
@@ -86,6 +87,8 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make uefi-image` | Build the UEFI removable-media image. |
 | `make uefi-smoke-test` | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed. |
 | `make uefi-map-test` | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages. |
+| `make acpi-test` | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET). |
+| `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make run` | Run the BIOS image in the configured QEMU profile. |

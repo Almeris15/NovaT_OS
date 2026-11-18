@@ -17,6 +17,11 @@ Active gates:
   regions overlapping the kernel, and the 16 MiB low-memory profile.
 - `make uefi-map-test` boots fault-injected UEFI loaders and requires the malformed
   descriptor and uncovered-kernel rejection messages.
+- `make acpi-test` compiles the ACPI parser for the host and requires valid
+  RSDT/XSDT fixtures to parse while malformed RSDP/table/MADT fixtures are rejected.
+- `make platform-test` boots the same image on SeaBIOS `pc` and `q35`, requires
+  LAPIC/I/O APIC reporting plus the PIC-fallback marker, and asserts that PCI
+  enumeration finds the host bridge, VGA and an injected `pci-testdev`.
 
 Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 
@@ -27,8 +32,9 @@ Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 - `make usb-test` — xHCI keyboard and mass storage.
 
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
-`make uefi-map-test`, and `make bootloader-test` in parallel jobs. Each job uploads
-its logs and `build/log/versions.txt`.
+`make uefi-map-test`, `make bootloader-test`, `make acpi-test`, and
+`make platform-test` in parallel jobs. Each job uploads its logs and
+`build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
 normal boot path calls its initializer or registration routine; **Tested end-to-end**
@@ -55,9 +61,11 @@ specific path, not the subsystem as a whole.
 | NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
 | USB (xHCI, HID, mass storage) | No | No | No | No USB host controller or device stack; input is PS/2-only. |
 | Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
-| APIC / I/O APIC | Yes | No | No | MADT parsing exists; LAPIC initialization is deferred and IRQs use the PIC. |
+| APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. LAPIC initialization and interrupt delivery are still deferred to the PIC. |
+| ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
+| PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
 | Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
-| TPM 2.0 / measured boot | No | No | No | The TPM2 ACPI table is not parsed; no PCR use or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
+| TPM 2.0 / measured boot | Partial | No | No | The TPM2 ACPI table is parsed into a discovery record (platform class, control area, start method) by `make acpi-test`; there is no TPM driver, PCR use, or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
 | Hardware support matrix | No | N/A | No | No physical machine selected; `docs/reference/HARDWARE_MATRIX.md` is a template only. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
 | Btrfs | Yes | Yes | No | Registered with VFS but not mounted as root or exercised against an image; tree operations are read-only. |
@@ -100,12 +108,12 @@ specific path, not the subsystem as a whole.
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
 | Secure Boot | No signing tooling or enrollment procedure exists; an unsigned image is the only tested path. The signature record is validated but never populated. |
-| TPM and measured boot | No TPM driver or PCR use exists; the event-log field is validated but never populated. |
+| TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
 | USB | No xHCI, HID, or mass-storage support; USB input and storage are untested. |
 | AHCI and NVMe | Storage is ATA/IDE only; AHCI is absent and NVMe is a PCI probe stub. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| q35, KVM, and swtpm | Only the SeaBIOS `pc` and OVMF profiles are exercised. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) under TCG only. `/dev/kvm`, `q35`, `swtpm`, and physical machines are not exercised in CI. |
+| q35, KVM, and swtpm | SeaBIOS `pc` and `q35` are exercised by `make platform-test`/`make smoke-test`; KVM and `swtpm` profiles remain unexercised. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test` and `make platform-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification
@@ -120,6 +128,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
 | 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |
 | 2026-11-17 | Completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |

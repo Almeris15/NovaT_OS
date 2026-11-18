@@ -78,6 +78,12 @@ jobs:
           - name: Bootloader faults (make bootloader-test)
             target: bootloader-test
             timeout: 15
+          - name: ACPI fixtures (make acpi-test)
+            target: acpi-test
+            timeout: 10
+          - name: Platform discovery (make platform-test)
+            target: platform-test
+            timeout: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

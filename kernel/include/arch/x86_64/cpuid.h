@@ -103,7 +103,7 @@ static inline void cpuid_ex(uint32_t leaf, uint32_t subleaf, cpuid_regs_t* out) 
 static inline int cpuid_has_feature(uint32_t leaf, uint32_t bit) {
     cpuid_regs_t regs;
     cpuid(leaf, &regs);
-    if (leaf == 1) return (regs.edx & bit) || (regs.ecx & (bit >> 32));
+    if (leaf == 1) return (regs.edx & bit) || (regs.ecx & bit);
     if (leaf == 7) return (regs.ebx & bit);
     return 0;
 }

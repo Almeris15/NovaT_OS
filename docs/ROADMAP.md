@@ -101,6 +101,7 @@ Parallel work:
 | ---- | ---------------- | ------ | ------ |
 | G0 Build | `make all` | Active | Kernel and image artifacts |
 | G1 BIOS boot | `make smoke-test` | Active | SeaBIOS shell within 60 s |
+| G1b Platform discovery | `make acpi-test`, `make platform-test` | Active | ACPI table validation and rejection diagnostics, LAPIC/I/O APIC reporting on the PIC fallback, PCI completeness on `pc` and `q35` |
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
@@ -111,10 +112,10 @@ Parallel work:
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
 
-CI runs G0–G4 on every push: build and toolchain-lock check, then one job each for
-`make test`, `make uefi-smoke-test`, `make uefi-map-test`, and
-`make bootloader-test`. G5 and the remaining gates are added when their targets
-exist.
+CI runs G0–G4 and G1b on every push: build and toolchain-lock check, then one job
+each for `make test`, `make uefi-smoke-test`, `make uefi-map-test`,
+`make bootloader-test`, `make acpi-test`, and `make platform-test`. G5 and the
+remaining gates are added when their targets exist.
 
 ## P — Platform and boot
 
@@ -194,14 +195,15 @@ stale-key and map-mutation retries pass.
 
 ### P3 — Platform discovery and console
 
-**State:** RSDP/FADT/MADT parsing and PCI enumeration exist on the boot path; LAPIC
-and I/O APIC are not used yet.
+**State:** RSDP/FADT/MADT parsing, PCI enumeration, ACPI table validation, interrupt
+source overrides, TPM2/HPET discovery, and LAPIC/I/O APIC reporting are on the boot
+path. Interrupt delivery still uses the PIC fallback.
 
 - [x] RSDP/FADT/MADT lookup, MADT entry parsing, and PCI enumeration reporting.
-- [ ] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
-- [ ] Parse interrupt-source overrides and the TPM2 table.
-- [ ] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
-- [ ] Start the hardware support list from H0 evidence.
+- [x] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
+- [x] Parse interrupt-source overrides and the TPM2 table.
+- [x] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
+- [ ] Start the hardware support list from H0 evidence (blocked on H0).
 
 **Acceptance:** Malformed ACPI fixtures are rejected without hanging boot; the PCI
 list is complete on `pc` and `q35`; LAPIC/I/O APIC addresses are reported.
@@ -518,12 +520,14 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-17 | Secure Boot uses project-owned keys, setup-mode enrollment, documented recovery, no shim; the loader verifies the kernel image. |
 | 2026-11-17 | Measured boot is local (PCR extend/read and event log); remote attestation and TPM 1.2 are out of scope. |
 | 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
+| 2026-11-18 | ACPI discovery validates RSDP/RSDT/XSDT checksums and lengths, rejects malformed MADT entries without looping, stores interrupt-source overrides, and parses TPM2/HPET for reporting only; interrupt delivery remains on the PIC until P4. |
 | 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
 | 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
 | 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
 | 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |
