@@ -486,7 +486,13 @@ int sys_pipe(int* fds) {
 /* mmap implementation - simplified for anonymous mappings (MAP_ANONYMOUS) */
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset) {
     if (!(flags & MAP_ANONYMOUS) || fd != -1 || offset != 0) return MAP_FAILED;
-    
+
+    /* Enforce user W^X: a writable page must not also be executable. */
+    if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) {
+        serial_puts("[mmap] Rejecting writable+executable mapping (W^X)\n");
+        return MAP_FAILED;
+    }
+
     if (len == 0 || len > UINT64_MAX - 4095 ||
         ((flags & MAP_FIXED) && !addr)) return MAP_FAILED;
     
@@ -689,7 +695,14 @@ int sys_tcsetpgrp(int fd, uint32_t pgid) {
 
 int sys_mprotect(void* addr, uint64_t len, int prot) {
     if (!addr || len == 0) return -1;
-    
+
+    /* Enforce user W^X: reject requests that make a range writable and
+     * executable at the same time. */
+    if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) {
+        serial_puts("[mprotect] Rejecting writable+executable request (W^X)\n");
+        return -1;
+    }
+
     uint64_t vaddr = (uint64_t)addr;
     if (vaddr >= 0x0000800000000000ULL ||
         len > 0x0000800000000000ULL - vaddr ||
@@ -912,7 +925,7 @@ void* sys_brk(void* addr) {
                 }
                 return (void*)current->brk_current;
             }
-            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
+            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
             if (vmm_map_page(pt, v, paddr, flags) != 0) {
                 if (paging_free_frame(paddr) != 0) {
                     serial_puts("[syscall] Failed to release unmapped brk frame\n");

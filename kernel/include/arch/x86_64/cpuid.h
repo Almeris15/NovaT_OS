@@ -98,6 +98,8 @@ static inline void cpuid_ex(uint32_t leaf, uint32_t subleaf, cpuid_regs_t* out) 
 #define CPUID_INVPCID   (1 << 10)
 #define CPUID_RTM       (1 << 11)
 #define CPUID_AVX512F   (1 << 16)
+#define CPUID_SMEP      (1 << 7)    /* leaf 7, EBX */
+#define CPUID_SMAP      (1 << 20)   /* leaf 7, EBX */
 
 /* Check if feature is available */
 static inline int cpuid_has_feature(uint32_t leaf, uint32_t bit) {

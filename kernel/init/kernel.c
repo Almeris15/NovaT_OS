@@ -16,6 +16,7 @@
 #include <panic.h>
 #include <arch/x86_64/syscall.h>
 #include <mm/vmm.h>
+#include <mm/memtest.h>
 #include <drivers/ata.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
@@ -29,9 +30,14 @@
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
 
-/* Embedded user program (hello) - linked into the kernel image by the Makefile */
+/* Embedded user program selected by the Makefile profile. */
+#if MEMORY_TEST
+extern char _mtest_embed_start[];
+extern char _mtest_embed_end[];
+#else
 extern char _hello_embed_start[];
 extern char _hello_embed_end[];
+#endif
 #include "shell.h"
 #include <task/signal.h>
 #include <fs/devfs.h>
@@ -57,7 +63,7 @@ static int map_boot_framebuffer(const boot_fb_info_t* fb) {
 
     for (uint64_t address = start; address < end; address += FB_PAGE_SIZE) {
         if (vmm_map_page(current, address, address,
-                         PTE_PRESENT | PTE_WRITE | PTE_NOCACHE) != 0) {
+                         PTE_PRESENT | PTE_WRITE | PTE_NOCACHE | PAGE_NX) != 0) {
             return 0;
         }
     }
@@ -242,14 +248,15 @@ void kmain_init(const boot_params_t* boot_params) {
             PANIC("Unable to get kernel page table for heap mapping");
         }
 
-        const uint64_t heap_start = 0xFFFF800001000000ULL;
+        const uint64_t heap_start = 0xFFFF800100000000ULL; /* KERNEL_BASE + 4 GiB, past the direct map */
         const uint64_t heap_size = 4 * 1024 * 1024ULL;
         for (uint64_t off = 0; off < heap_size; off += 4096) {
             uint64_t paddr = paging_alloc_frame();
             if (!paddr) {
                 PANIC("Out of memory while mapping kernel heap");
             }
-            if (vmm_map_page(cur, heap_start + off, paddr, PTE_PRESENT | PTE_WRITE) != 0) {
+            if (vmm_map_page(cur, heap_start + off, paddr,
+                             PTE_PRESENT | PTE_WRITE | PAGE_NX) != 0) {
                 if (paging_free_frame(paddr) != 0) {
                     serial_puts("[init] Failed to release frame after kernel heap map failure\n");
                 }
@@ -261,6 +268,10 @@ void kmain_init(const boot_params_t* boot_params) {
     heap_init();
     debug_phase("after_heap_init");
     serial_puts("[init] heap_init complete\n");
+
+#if MEMORY_TEST
+    memory_selftest();
+#endif
 
     /* Initialize ACPI platform discovery (Milestone 3) */
     serial_puts("[init] about to acpi_init\n");
@@ -280,7 +291,7 @@ void kmain_init(const boot_params_t* boot_params) {
     if (platform_wants_lapic_timer()) {
         page_table_t* cur = vmm_get_current_page_table();
         if (cur && vmm_map_page(cur, APIC_BASE_DEFAULT, APIC_BASE_DEFAULT,
-                                PTE_PRESENT | PTE_WRITE | PTE_NOCACHE) == 0) {
+                                PTE_PRESENT | PTE_WRITE | PTE_NOCACHE | PAGE_NX) == 0) {
             lapic_ready = (lapic_init() == 0);
         } else {
             serial_puts("[apic] failed to map the local APIC page\n");
@@ -382,6 +393,52 @@ void kmain_init(const boot_params_t* boot_params) {
     /* scheduler_bootstrap() does not return once the first task runs. */
 }
 
+static task_t* load_embedded_user_task(const char* name,
+                                       const char* image_start,
+                                       const char* image_end,
+                                       int priority) {
+    task_t* task = task_create(name);
+    if (!task || task_set_usermode(task) != 0) {
+        serial_printf("[kernel] Unable to create %s user address space\n", name);
+        if (task) task_delete(task->pid);
+        return NULL;
+    }
+
+    uint64_t entry = 0;
+    size_t image_size = (size_t)(image_end - image_start);
+    if (elf_load_from_memory(image_start, image_size, task, &entry) != 0) {
+        serial_printf("[kernel] %s: failed to load from memory\n", name);
+        task_delete(task->pid);
+        return NULL;
+    }
+
+    task->priority = priority;
+    task->context.rsp = 0x7FFFFFF000ULL;
+    task->user_stack_top = 0x7FFFFFF000ULL;
+    task->user_stack_base = 0x7FFFFFE000ULL;
+    for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
+        uint64_t paddr = paging_alloc_frame();
+        if (!paddr) {
+            serial_printf("[kernel] Failed to allocate %s user stack\n", name);
+            task_delete(task->pid);
+            return NULL;
+        }
+        if (vmm_map_page((page_table_t*)task->page_table, va, paddr,
+                         PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX) != 0) {
+            if (paging_free_frame(paddr) != 0) {
+                serial_puts("[kernel] Failed to release unmapped user stack frame\n");
+            }
+            serial_printf("[kernel] Failed to map %s user stack\n", name);
+            task_delete(task->pid);
+            return NULL;
+        }
+        memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+    }
+
+    serial_printf("[kernel] %s user program loaded (ring 3)\n", name);
+    return task;
+}
+
 void scheduler_bootstrap(void) {
     signal_init();
     cow_init();
@@ -409,54 +466,18 @@ void scheduler_bootstrap(void) {
     task_set_entry(sh, shell_run);
     sh->priority = 30;
 
-    /* Embedded user program: hello (runs in user mode / ring 3). */
-    task_t* hello = task_create("hello");
-    if (!hello || task_set_usermode(hello) != 0) {
-        serial_puts("[kernel] Unable to create hello user address space\n");
-        if (hello) task_delete(hello->pid);
-        hello = NULL;
-    } else {
-        uint64_t hello_entry = 0;
-        size_t hello_size = (size_t)(_hello_embed_end - _hello_embed_start);
-        if (elf_load_from_memory(_hello_embed_start, hello_size, hello, &hello_entry) == 0) {
-#if USERMODE_TEST
-            hello->priority = 40;  /* Higher than shell (30) so hello runs to completion first */
+    /* Embedded user program (ring 3). The memory-hardening image swaps the
+     * hello integration program for the fault-injection suite. */
+#if MEMORY_TEST
+    task_t* user_task = load_embedded_user_task("mtest", _mtest_embed_start,
+                                                _mtest_embed_end, 40);
+#elif USERMODE_TEST
+    task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
+                                                _hello_embed_end, 40);
 #else
-            hello->priority = 5;
+    task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
+                                                _hello_embed_end, 5);
 #endif
-            serial_puts("[kernel] hello user program loaded (ring 3)\n");
-            /* Set up user stack */
-            hello->context.rsp = 0x7FFFFFF000ULL;
-            hello->user_stack_top = 0x7FFFFFF000ULL;
-            hello->user_stack_base = 0x7FFFFFE000ULL;
-            int stack_ready = 1;
-            for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
-                uint64_t paddr = paging_alloc_frame();
-                if (!paddr) {
-                    stack_ready = 0;
-                    break;
-                }
-                if (vmm_map_page((page_table_t*)hello->page_table, va, paddr,
-                                 PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX) != 0) {
-                    if (paging_free_frame(paddr) != 0) {
-                        serial_puts("[kernel] Failed to release unmapped hello stack frame\n");
-                    }
-                    stack_ready = 0;
-                    break;
-                }
-                memset((void*)(paddr + KERNEL_BASE), 0, 4096);
-            }
-            if (!stack_ready) {
-                serial_puts("[kernel] Failed to allocate hello user stack\n");
-                task_delete(hello->pid);
-                hello = NULL;
-            }
-        } else {
-            serial_puts("[kernel] hello: failed to load from memory\n");
-            task_delete(hello->pid);
-            hello = NULL;
-        }
-    }
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
     /* Unmask IRQ0 (timer) and IRQ1 (keyboard) after their handlers are ready.
@@ -466,10 +487,14 @@ void scheduler_bootstrap(void) {
     pic_set_masks(timer_uses_lapic() ? 0xFD : 0xFC, 0xFF);
 
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
-#if USERMODE_TEST
+#if MEMORY_TEST
+    serial_puts("[test] starting embedded mtest in ring 3\n");
+    scheduler_start(user_task ? user_task : sh);
+#elif USERMODE_TEST
     serial_puts("[test] starting embedded hello in ring 3\n");
-    scheduler_start(hello ? hello : sh);
+    scheduler_start(user_task ? user_task : sh);
 #else
+    (void)user_task;
     scheduler_start(sh);
 #endif
 }

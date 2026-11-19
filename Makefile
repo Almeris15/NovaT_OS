@@ -24,6 +24,8 @@ BUILD_LOG_DIR := $(BUILD_DIR)/log
 # separate prevents the INTERRUPT_TEST=1 objects from leaking into a normal
 # build, since Make does not track CFLAGS changes as dependencies.
 INTERRUPT_BUILD_DIR ?= $(BUILD_DIR)/interrupt
+# Dedicated output tree for the memory-hardening fault-injection profile.
+MEMORY_BUILD_DIR ?= $(BUILD_DIR)/memory
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -72,6 +74,10 @@ INTERRUPT_TEST ?= 0
 ifneq ($(filter 0 1,$(INTERRUPT_TEST)),$(INTERRUPT_TEST))
 $(error INTERRUPT_TEST must be 0 or 1)
 endif
+MEMORY_TEST ?= 0
+ifneq ($(filter 0 1,$(MEMORY_TEST)),$(MEMORY_TEST))
+$(error MEMORY_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -91,6 +97,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
 CFLAGS += -DUSERMODE_TEST=$(USERMODE_TEST)
 CFLAGS += -DINTERRUPT_TEST=$(INTERRUPT_TEST)
+CFLAGS += -DMEMORY_TEST=$(MEMORY_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -106,7 +113,8 @@ endif
 ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 
 # C source files organized by subsystem
-MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c
+MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
+	$(MM_DIR)/memtest.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
@@ -139,17 +147,28 @@ endif
 USER_PROG_DIR := user_prog
 HELLO_ELF := $(BUILD_DIR)/hello
 HELLO_EMBED_O := $(BUILD_DIR)/hello_embed.o
+MTEST_ELF := $(BUILD_DIR)/mtest
+MTEST_EMBED_O := $(BUILD_DIR)/mtest_embed.o
 # ld -r -b binary derives symbols from the full input path, so the objcopy
 # renames must follow BUILD_DIR (the default 'build' and the interrupt
 # profile's 'build/interrupt' produce different symbol names).
 HELLO_EMBED_SYMS := $(subst /,_,$(HELLO_ELF))
+MTEST_EMBED_SYMS := $(subst /,_,$(MTEST_ELF))
+
+# The normal image embeds hello; the memory-hardening profile embeds the
+# fault-injection program instead so the kernel has no unused user image.
+ifeq ($(MEMORY_TEST),1)
+EMBED_OBJECTS := $(MTEST_EMBED_O)
+else
+EMBED_OBJECTS := $(HELLO_EMBED_O)
+endif
 
 .PHONY: user_progs
-user_progs: $(HELLO_EMBED_O)
+user_progs: $(EMBED_OBJECTS)
 
 $(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
 	@echo "[USER] Building user program: hello"
-	@$(MAKE) -C $(USER_PROG_DIR) hello
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR=build hello
 	@cp $(USER_PROG_DIR)/build/hello $@
 
 $(HELLO_EMBED_O): $(HELLO_ELF) | $(BUILD_DIR)
@@ -158,11 +177,22 @@ $(HELLO_EMBED_O): $(HELLO_ELF) | $(BUILD_DIR)
 	@objcopy --redefine-sym _binary_$(HELLO_EMBED_SYMS)_start=_hello_embed_start --redefine-sym _binary_$(HELLO_EMBED_SYMS)_end=_hello_embed_end $@
 	@echo "[EMBED] ✓ hello embedded (_hello_embed_start.._hello_embed_end)"
 
+$(MTEST_ELF): $(USER_PROG_DIR)/mtest.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
+	@echo "[USER] Building user program: mtest"
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR=build mtest
+	@cp $(USER_PROG_DIR)/build/mtest $@
+
+$(MTEST_EMBED_O): $(MTEST_ELF) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding mtest ELF into kernel image"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_$(MTEST_EMBED_SYMS)_start=_mtest_embed_start --redefine-sym _binary_$(MTEST_EMBED_SYMS)_end=_mtest_embed_end $@
+	@echo "[EMBED] ✓ mtest embedded (_mtest_embed_start.._mtest_embed_end)"
+
 # Object files - flatten names (like asm objects) to keep pattern rules simple
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
-# All object files (includes embedded user program)
-ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(HELLO_EMBED_O)
+# All object files (includes the selected embedded user program)
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS)
 
 # QEMU configuration (from toolchain.mk)
 # Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
@@ -170,6 +200,7 @@ QEMU ?= $(if $(wildcard $(CURDIR)/../qemu/build/qemu-system-x86_64),$(CURDIR)/..
 QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 SMOKE_MEMORY ?= 128M
+MEMORY_TEST_MEMORY ?= 64M
 
 # Record the environment and toolchain used by each test run.
 RECORD_VERSIONS_ENV = QEMU='$(QEMU)' OVMF='$(OVMF)' \
@@ -177,6 +208,8 @@ RECORD_VERSIONS_ENV = QEMU='$(QEMU)' OVMF='$(OVMF)' \
 RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_INTERRUPT = BUILD_DIR='$(INTERRUPT_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_MEMORY = BUILD_DIR='$(MEMORY_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -412,6 +445,16 @@ interrupt-test:
 	@$(MAKE) BUILD_DIR='$(INTERRUPT_BUILD_DIR)' INTERRUPT_TEST=1 all
 	@TEST_TARGET=interrupt-test $(RECORD_VERSIONS_INTERRUPT)
 	@BUILD_DIR='$(INTERRUPT_BUILD_DIR)' OS_IMG='$(INTERRUPT_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' INTERRUPT_STRESS_SECONDS='$(INTERRUPT_STRESS_SECONDS)' bash $(SCRIPTS_SH_DIR)/interrupt-test.sh
+
+# K0 memory-hardening fault-injection test. Rebuilds in a dedicated tree with
+# MEMORY_TEST=1, runs the kernel allocator self-test, then boots the embedded
+# ring-3 mtest program and requires invalid-fault, NX/W^X, duplicate-release,
+# and controlled-OOM markers with no panic.
+.PHONY: memory-test
+memory-test:
+	@$(MAKE) BUILD_DIR='$(MEMORY_BUILD_DIR)' MEMORY_TEST=1 all
+	@TEST_TARGET=memory-test $(RECORD_VERSIONS_MEMORY)
+	@BUILD_DIR='$(MEMORY_BUILD_DIR)' OS_IMG='$(MEMORY_BUILD_DIR)/os.img' QEMU='$(QEMU)' MEMORY_TEST_MEMORY='$(MEMORY_TEST_MEMORY)' bash $(SCRIPTS_SH_DIR)/memory-test.sh
 
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section

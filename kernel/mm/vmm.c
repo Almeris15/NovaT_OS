@@ -6,6 +6,8 @@
 #include <drivers/serial.h>
 #include <task/task.h>
 #include <task/signal.h>
+#include <arch/x86_64/cpuid.h>
+#include <arch/x86_64/msr.h>
 #include <string.h>
 
 static page_table_t* kernel_page_table = NULL;
@@ -38,8 +40,6 @@ void vmm_init(void) {
     current_page_table_storage.pml4 = kernel_page_table->pml4;
     
     /* Enable NX (No-Execute) if supported: set EFER.NXE */
-    const uint32_t MSR_EFER = 0xC0000080;
-    const uint64_t EFER_NXE = (1ULL << 11);
     uint64_t efer_low, efer_high;
     uint64_t efer;
     __asm__ __volatile__("rdmsr" : "=a"(efer_low), "=d"(efer_high) : "c"(MSR_EFER));
@@ -49,7 +49,45 @@ void vmm_init(void) {
         __asm__ __volatile__("wrmsr" : : "c"(MSR_EFER), "a"((uint32_t)efer), "d"((uint32_t)(efer >> 32)));
         serial_puts("[vmm] Enabled EFER.NXE for DEP\n");
     }
-    
+
+    /* Supervisor execution/access prevention audit:
+     * - SMEP is safe to enable because no kernel path intentionally executes
+     *   from a user page and all user mappings are below the kernel half.
+     * - SMAP is not enabled yet: syscall and VFS paths dereference validated
+     *   user pointers directly instead of going through copy_from_user-style
+     *   helpers with STAC/CLAC. Enabling SMAP now would fault on every user
+     *   buffer access. Keep it as an explicit K0 decision for the user-copy
+     *   layer rather than a silent omission.
+     * - User mappings follow W^X: writable mappings are NX, and W+X requests
+     *   are rejected by mmap/mprotect and the ELF loader. The kernel's
+     *   bootloader direct map is still RWX; see the status matrix note. */
+    {
+        cpuid_regs_t regs;
+        cpuid(0, &regs);
+        uint32_t max_leaf = regs.eax;
+        int smep_supported = 0;
+        int smap_supported = 0;
+        if (max_leaf >= 7) {
+            cpuid_ex(7, 0, &regs);
+            smep_supported = (regs.ebx & CPUID_SMEP) != 0;
+            smap_supported = (regs.ebx & CPUID_SMAP) != 0;
+        }
+
+        uint64_t cr4 = read_cr4();
+        if (smep_supported) {
+            write_cr4(cr4 | CR4_SMEP);
+            serial_puts("[vmm] SMEP enabled\n");
+        } else {
+            serial_puts("[vmm] SMEP unavailable on this CPU\n");
+        }
+        if (smap_supported) {
+            serial_puts("[vmm] SMAP deferred: user-copy stac/clac layer not implemented\n");
+        } else {
+            serial_puts("[vmm] SMAP unavailable on this CPU\n");
+        }
+    }
+    serial_puts("[vmm] user W^X enforced for writable mappings\n");
+
     serial_puts("[vmm] Initialized virtual memory manager\n");
     /* Print configured physical bounds for sanity checks */
     serial_puts("[vmm] PHYS_MEMORY_START="); serial_puthex64(PHYS_MEMORY_START);
@@ -709,9 +747,12 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
         }
     }
 
-    /* Invalid page fault - send SIGSEGV/SIGBUS to userspace instead of panic */
-    if ((error_code & 0x4) &&
-        faulting_addr < 0x0000800000000000ULL) {
+    /* Invalid page fault - send SIGSEGV/SIGBUS to userspace instead of panic.
+     * The U/S bit describes the privilege level of the access, so it is the
+     * authoritative user-fault signal even when the address itself is in the
+     * kernel half (for example, a user passing a kernel pointer to a load).
+     * Panicking here would let ring 3 crash the kernel with a bad address. */
+    if (error_code & 0x4) {
         terminate_user_memory_fault(SIGSEGV, "[vmm] Invalid user memory access\n");
     }
     
