@@ -12,6 +12,7 @@ uint64_t scheduler_tick(irq_frame_t* frame);
 /* Timer state */
 static volatile uint64_t ticks = 0;
 static volatile uint32_t seconds = 0;
+static volatile int source_lapic = 0;
 
 /* PIT (Programmable Interval Timer) Constants */
 #define PIT_CHANNEL0        0x40
@@ -19,26 +20,39 @@ static volatile uint32_t seconds = 0;
 #define PIT_FREQUENCY       1193182  /* PIT oscillator frequency */
 #define PIT_DIVISOR         11932    /* ~100 Hz = 100 ticks/sec */
 
+#define TIMER_HEARTBEAT_TICKS 1000   /* report every 10 s at 100 Hz */
+
 /* I/O Port helpers */
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ __volatile__("outb %0, %1" : : "a" (value), "Nd" (port));
 }
 
-/* IRQ0 (Timer) handler - calls scheduler for preemptive multitasking */
+/* IRQ0 / LAPIC timer handler - calls the scheduler for preemptive
+ * multitasking. The PIC or local APIC EOI is sent by irq_dispatch() after
+ * this returns, so both delivery paths share one tick routine. */
 uint64_t timer_handler(void* frame_ptr) {
-    static volatile uint32_t call_count = 0;
-    call_count++;
-    outb(0x20, 0x20);  /* Send EOI to PIC master */
     ticks++;
-    if (ticks % 100 == 0) {
+
+    if ((ticks % 100) == 0) {
         seconds++;
-#ifdef DEBUG_BUILD
-        serial_printf("[timer] heartbeat tick=%llu\n", ticks);
-#endif
     }
+
+    if ((ticks % TIMER_HEARTBEAT_TICKS) == 0) {
+        serial_printf("[timer] tick=%llu source=%s\n",
+                      (unsigned long long)ticks,
+                      source_lapic ? "LAPIC" : "PIT");
+    }
+
     /* Collect timer entropy for /dev/random */
     devfs_collect_timer_entropy();
     /* Call scheduler tick if scheduler is running */
+    return scheduler_tick((irq_frame_t*)frame_ptr);
+}
+
+/* Software `int $0x20` from sys_yield(): reschedule without advancing the
+ * wall-clock tick counter, so `ticks`/`seconds` only reflect real timer
+ * interrupt delivery. */
+uint64_t timer_yield(void* frame_ptr) {
     return scheduler_tick((irq_frame_t*)frame_ptr);
 }
 
@@ -46,11 +60,24 @@ uint64_t timer_handler(void* frame_ptr) {
 void timer_init(void) {
     /* Send command to PIT: channel 0, lobyte/hibyte, mode 2 (rate generator), binary */
     outb(PIT_COMMAND, 0x34);
-    
+
     /* Send divisor (low byte, then high byte) */
     outb(PIT_CHANNEL0, (uint8_t)(PIT_DIVISOR & 0xFF));
     outb(PIT_CHANNEL0, (uint8_t)((PIT_DIVISOR >> 8) & 0xFF));
-    
+
+    source_lapic = 0;
+    serial_printf("[timer] source=PIT rate=%d Hz\n", 100);
+}
+
+void timer_set_lapic_source(int enabled) {
+    source_lapic = enabled ? 1 : 0;
+    if (source_lapic) {
+        serial_printf("[timer] source=LAPIC rate=%d Hz\n", 100);
+    }
+}
+
+int timer_uses_lapic(void) {
+    return source_lapic;
 }
 
 /* Get current ticks */
@@ -83,13 +110,12 @@ void timer_print_uptime(void) {
     console_set_color(VGA_LIGHTCYAN, VGA_BLACK);
     console_write("Uptime: ");
     console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
-    
-    /* Simple number-to-string conversion */
+
     if (seconds < 60) {
         char buf[32];
         int len = 0;
         uint32_t val = seconds;
-        
+
         if (val == 0) {
             console_write("0s");
         } else {
@@ -109,6 +135,6 @@ void timer_print_uptime(void) {
             console_write("s");
         }
     }
-    
+
     console_write("\n");
 }

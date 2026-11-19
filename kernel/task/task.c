@@ -1,6 +1,7 @@
 /* Task management: task creation, scheduler, and task lifecycle. */
 
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
 #include <drivers/serial.h>
@@ -232,7 +233,7 @@ void scheduler_start(task_t* first_task) {
         for (;;) __asm__ __volatile__("hlt");
     } else {
         /* Kernel-mode task */
-        __asm__ __volatile__("mov $0x3F8, %%dx; mov $'K', %%al; out %%al, %%dx" ::: "dx", "al");
+        serial_printf("[sched] starting kernel task '%s'\n", current_task->name);
         __asm__ __volatile__(
                 "mov %0, %%rsp\n"
                 "mov %1, %%rbp\n"
@@ -271,11 +272,18 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     current_task->context.rax = frame->rax;
     current_task->context.rip = frame->rip;
     current_task->context.rflags = frame->rflags;
-    current_task->context.rsp = frame->rsp;
+    /* The CPU pushes RSP and SS only on a privilege change. For a kernel
+     * interrupt the interrupted stack pointer is the address just above
+     * RFLAGS; reading frame->rsp would pick up unrelated caller data. */
+    if ((frame->cs & 3) == 3) {
+        current_task->context.rsp = frame->rsp;
+    } else {
+        current_task->context.rsp = (uint64_t)frame + offsetof(irq_frame_t, rsp);
+    }
     current_task->time_used++;
 
     task_t* next = task_next_ready();
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'N', %%al; out %%al, %%dx" ::: "dx", "al");
+
     if (!next) {
         current_task->state = TASK_RUNNING;
         return 0;
@@ -310,7 +318,10 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
         next_frame = (irq_frame_t*)((uint64_t)next_task->stack +
                                     next_task->stack_size - sizeof(irq_frame_t));
     } else {
-        next_frame = (irq_frame_t*)(next_task->context.rsp - sizeof(irq_frame_t));
+        /* A same-privilege iretq pops only RIP/CS/RFLAGS, so build the frame
+         * such that RSP after iretq lands exactly on the saved context RSP. */
+        next_frame = (irq_frame_t*)(next_task->context.rsp -
+                                    offsetof(irq_frame_t, rsp));
     }
     next_frame->r15 = next_task->context.r15;
     next_frame->r14 = next_task->context.r14;

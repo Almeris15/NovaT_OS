@@ -950,11 +950,5 @@ int vmm_setup_user_stack(page_table_t* pt, uint64_t* stack_top_out) {
     /* Pages will be allocated on-demand via page faults */
     
     *stack_top_out = USER_STACK_TOP;
-    /* Emit a compact COM1 breadcrumb instead of a formatted hex print
-     * here — formatted output in this hot early path has previously
-     * caused truncation during debugging. Use the breadcrumb to confirm
-     * we reached this point. */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'U', %%al; out %%al, %%dx" ::: "dx", "al");
-    
     return 0;
 }

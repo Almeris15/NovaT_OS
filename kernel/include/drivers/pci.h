@@ -147,4 +147,8 @@ void pci_print_device(const pci_device_t* dev);
 /* Enumerate all PCI devices and report them to serial. */
 void pci_enumerate_and_report(void);
 
+/* QEMU machine profile detection: the q35 host bridge is Intel 8086:29c0,
+ * while i440FX (pc) is 8086:1237. Used to select the LAPIC timer profile. */
+int pci_host_bridge_is_q35(void);
+
 #endif

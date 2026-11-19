@@ -150,3 +150,9 @@ void pci_enumerate_and_report(void) {
         pci_print_device(&devices[i]);
     }
 }
+
+int pci_host_bridge_is_q35(void) {
+    uint16_t vendor = pci_read_word(0, 0, 0, PCI_VENDOR_ID);
+    uint16_t device = pci_read_word(0, 0, 0, PCI_DEVICE_ID);
+    return vendor == 0x8086 && device == 0x29C0;
+}

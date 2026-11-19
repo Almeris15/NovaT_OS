@@ -43,6 +43,9 @@ make acpi-test
 # Boot the image on SeaBIOS pc and q35 and require ACPI/PCI discovery markers
 make platform-test
 
+# Interrupt/exception/timer/keyboard release test (PIT on pc, LAPIC on q35)
+make interrupt-test
+
 # User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
 make test
 
@@ -93,8 +96,9 @@ make debug        # Launch paused for GDB (port 1234)
 - `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
 - `make acpi-test` compiles the kernel ACPI parser for the host with synthetic RSDP/RSDT/XSDT/MADT/TPM2/HPET fixtures; malformed checksums, lengths, and MADT entries must be rejected with diagnostics
 - `make platform-test` boots the image on SeaBIOS `pc` and `q35`, requires LAPIC/I/O APIC reporting and the PIC-fallback marker, and asserts that PCI enumeration finds the host bridge, VGA, and an injected `pci-testdev` (1b36:0005)
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, and `make platform-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, and `make platform-test`; each job uploads its logs and provenance
+- `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
+- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, and `make interrupt-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, and `make interrupt-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -155,6 +159,8 @@ and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `DEBUG=1` | 0 | Use `-Og -g` instead of `-O2` |
 | `VMM_DEBUG=1` | 0 | Enable VMM debug prints |
 | `USERMODE_TEST=1` | 0 | Run the embedded user-mode integration profile |
+| `INTERRUPT_TEST=1` | 0 | Add boot-time exception/spurious-IRQ self-tests |
+| `INTERRUPT_STRESS_SECONDS` | 60 | Timer-stress window for `make interrupt-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -168,20 +174,20 @@ and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - Btrfs is registered with VFS but not mounted; reads are unverified and tree
   operations are read-only. Writes use an in-memory Phase 1 CoW path that never
   reaches disk.
-- IRQ0 drives scheduling in QEMU, but fairness, general kernel-task context
-  switching, and timer-based sleep/wakeup are not established. `task_sleep_ms()`
-  ignores its duration.
+- IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
+  but fairness, general kernel-task context switching, and timer-based sleep/wakeup
+  are not established. `task_sleep_ms()` ignores its duration.
 - No AHCI, xHCI/USB, or functional NVMe driver; the NVMe source is a PCI probe stub.
   ATA is initialized but disk I/O and DMA are not release-tested.
-- Keyboard IRQ1 is unmasked at scheduler start, but keyboard input is not covered by
-  a release test.
+- Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
+  QEMU-injected PS/2 scancodes end-to-end; physical keyboards are untested.
 - No Secure Boot signing, TPM driver, or measured boot.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.
 - No verified OOM recovery; some user page faults still panic.
-- Physical machines, `q35`, KVM, and `swtpm` profiles are untested.
-- CI runs G0–G4 under TCG only; `q35`, KVM, `swtpm`, and physical machines are not
-  exercised in CI.
+- Physical machines, KVM, and `swtpm` profiles are untested.
+- CI runs G0–G4 and the platform/interrupt gates under TCG only; `/dev/kvm`,
+  `swtpm`, and physical machines are not exercised in CI.
 - The UEFI loader reserves the kernel image plus BSS at 1 MiB and is linked at
   `UEFI_IMAGE_BASE` (16 MiB). `__kernel_end` must stay below that base or the UEFI
   build fails; keep large static buffers out of the kernel.

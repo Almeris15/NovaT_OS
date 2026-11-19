@@ -7,6 +7,7 @@
 #include <fs/vfs.h>
 #include "btrfs.h"
 #include <arch/x86_64/syscall.h>
+#include <arch/x86_64/idt.h>
 #include <mm/paging.h>
 #include <task/task.h>
 
@@ -104,6 +105,7 @@ static void cmd_help(void) {
     console_write("  testpipe        - Test pipe functionality\n");
     console_write("  testdev         - Test /dev/ device files\n");
     console_write("  top             - Show running tasks and memory\n");
+    console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
     console_write("  date            - Show system uptime\n");
 }
 
@@ -114,6 +116,10 @@ static void cmd_clear(void) {
 static void cmd_mem(void) {
     uint32_t free = paging_free_frames();
     console_printf("Free frames: %d\n", free);
+}
+
+static void cmd_irqs(void) {
+    irq_print_stats();
 }
 
 static void cmd_ps(void) {
@@ -532,6 +538,7 @@ void shell_run(void) {
         if (strcmp(argv[0], "help") == 0) { cmd_help(); continue; }
         if (strcmp(argv[0], "clear") == 0) { cmd_clear(); continue; }
         if (strcmp(argv[0], "mem") == 0) { cmd_mem(); continue; }
+        if (strcmp(argv[0], "irqs") == 0) { cmd_irqs(); continue; }
         if (strcmp(argv[0], "ps") == 0) { cmd_ps(); continue; }
         if (strcmp(argv[0], "ls") == 0) { cmd_ls(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "pwd") == 0) { cmd_pwd(); continue; }

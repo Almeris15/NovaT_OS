@@ -24,6 +24,7 @@
 #include "boot_contract.h"
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
+#include <arch/x86_64/cpuid.h>
 
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
@@ -160,6 +161,23 @@ void display_front_page(void) {
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
 
+/* The APIC timer profile is selected on q35 only; the SeaBIOS pc profile
+ * keeps the PIT path. A CPU without a local APIC, or a failed calibration,
+ * also falls back to the PIT. */
+static int platform_wants_lapic_timer(void) {
+    cpuid_regs_t regs;
+    cpuid(1, &regs);
+    if (!(regs.edx & CPUID_APIC)) {
+        serial_puts("[apic] CPU reports no local APIC; using the PIT timer\n");
+        return 0;
+    }
+    if (!pci_host_bridge_is_q35()) {
+        serial_puts("[apic] non-q35 profile; using the PIT timer\n");
+        return 0;
+    }
+    return 1;
+}
+
 /* C entry point after early ASM init */
 void kmain_init(const boot_params_t* boot_params) {
     static int entered = 0;
@@ -254,6 +272,21 @@ void kmain_init(const boot_params_t* boot_params) {
     pci_enumerate_and_report();
     serial_puts("[init] pci_enumerate_and_report done\n");
 
+    /* Bring up the local APIC on q35 so the LAPIC timer can drive the
+     * tick. LINT0 stays in ExtINT mode so the 8259 PIC continues to
+     * deliver keyboard interrupts. The timer itself is started after the
+     * PIT is initialized below. */
+    int lapic_ready = 0;
+    if (platform_wants_lapic_timer()) {
+        page_table_t* cur = vmm_get_current_page_table();
+        if (cur && vmm_map_page(cur, APIC_BASE_DEFAULT, APIC_BASE_DEFAULT,
+                                PTE_PRESENT | PTE_WRITE | PTE_NOCACHE) == 0) {
+            lapic_ready = (lapic_init() == 0);
+        } else {
+            serial_puts("[apic] failed to map the local APIC page\n");
+        }
+    }
+
     /* Initialize VFS (filesystem layer) and syscall interface after heap is up.
      * Both allocate / set up state that user-mode and subsequent subsystems depend on. */
     serial_puts("[init] about to vfs_init\n");
@@ -305,6 +338,19 @@ void kmain_init(const boot_params_t* boot_params) {
     timer_init();
     serial_puts("[init] timer_init done\n");
 
+    if (lapic_ready) {
+        if (lapic_timer_init(100) == 0) {
+            timer_set_lapic_source(1);
+        } else {
+            serial_puts("[timer] LAPIC timer unavailable; keeping the PIT\n");
+        }
+    }
+
+#if defined(INTERRUPT_TEST) && INTERRUPT_TEST
+    serial_puts("[init] running interrupt self-test\n");
+    irq_self_test();
+#endif
+
     serial_puts("[init] about to display_front_page\n");
     display_front_page();
     serial_puts("[init] display_front_page done\n");
@@ -333,8 +379,7 @@ void kmain_init(const boot_params_t* boot_params) {
 
     /* Continue boot: start scheduler and proceed with normal initialization. */
     scheduler_bootstrap();
-    /* Breadcrumb after scheduler bootstrap (should not return) */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'0', %%al; out %%al, %%dx" ::: "dx", "al");
+    /* scheduler_bootstrap() does not return once the first task runs. */
 }
 
 void scheduler_bootstrap(void) {
@@ -415,9 +460,10 @@ void scheduler_bootstrap(void) {
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
     /* Unmask IRQ0 (timer) and IRQ1 (keyboard) after their handlers are ready.
-     * Interrupts remain disabled in the CPU (IF=0) until scheduler_start
-     * executes iretq with IF=1 in RFLAGS. */
-    pic_set_masks(0xFC, 0xFF);
+     * With the LAPIC timer profile, IRQ0 stays masked: only the keyboard
+     * arrives through the 8259. Interrupts remain disabled in the CPU (IF=0)
+     * until scheduler_start executes iretq with IF=1 in RFLAGS. */
+    pic_set_masks(timer_uses_lapic() ? 0xFD : 0xFC, 0xFF);
 
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 #if USERMODE_TEST

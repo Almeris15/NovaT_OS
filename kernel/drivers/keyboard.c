@@ -34,24 +34,17 @@ static inline uint8_t inb(uint16_t port) {
     return value;
 }
 
-static inline void outb(uint16_t port, uint8_t value) {
-    __asm__ __volatile__("outb %0, %1" : : "a" (value), "Nd" (port));
-}
-
 /* Keyboard IRQ handler (IRQ1) */
 uint64_t keyboard_handler(void* frame_ptr) {
     (void)frame_ptr; /* Unused for now */
-    
-    /* Send EOI to PIC first */
-    outb(0x20, 0x20);
-    
+
     uint8_t scancode = inb(0x60);
     uint8_t released = scancode & 0x80;
     scancode &= 0x7F;
-    
+
     /* Feed entropy from keyboard events */
     devfs_collect_keyboard_entropy(scancode);
-    
+
     /* Handle modifier keys */
     if (scancode == 0x2A || scancode == 0x36) {  /* Shift */
         shift_pressed = !released;
@@ -65,16 +58,24 @@ uint64_t keyboard_handler(void* frame_ptr) {
         alt_pressed = !released;
         return 0;
     }
-    
+
     if (!released && scancode < 128) {
         char ch = scancode_table[scancode];
-        
+
         if (ch) {
             /* Convert to uppercase if shift pressed */
             if (shift_pressed && ch >= 'a' && ch <= 'z') {
                 ch = ch - 'a' + 'A';
             }
-            
+
+            /* Diagnostic used by the keyboard release test: every key press
+             * that produces a character is visible on the serial log. */
+            if (ch >= 32 && ch < 127) {
+                serial_printf("[kbd] scancode=%02x ascii='%c'\n", scancode, ch);
+            } else {
+                serial_printf("[kbd] scancode=%02x\n", scancode);
+            }
+
             /* Add to buffer */
             if (buffer_count < 255) {
                 key_buffer[buffer_tail] = ch;
@@ -83,7 +84,7 @@ uint64_t keyboard_handler(void* frame_ptr) {
             }
         }
     }
-    
+
     return 0; /* Do not request stack switch */
 }
 

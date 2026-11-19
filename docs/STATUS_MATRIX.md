@@ -1,8 +1,8 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-18
+**Last verified:** 2026-11-19
 
-**Release gates**
+## Release gates
 
 Active gates:
 
@@ -47,8 +47,9 @@ specific path, not the subsystem as a whole.
 | UEFI removable-media boot | Yes | N/A | Yes | `make uefi-smoke-test` with OVMF. |
 | Boot contract (v3) | Yes | Yes | Yes | Both loaders fill the 152-byte record; the kernel validates it and logs `[boot] contract v3 source=...`; `make bootloader-test` and `make uefi-map-test` cover rejection paths. |
 | Reproducible toolchain | Yes | N/A | Yes | Docker base image pinned by digest; `toolchain.lock` pins gcc, ld, objcopy, nasm, QEMU, Python, and the OVMF hash; `make toolchain-lock-check` fails on drift. |
-| Test provenance | Yes | N/A | Yes | Every test target writes `build/log/versions.txt` (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
-| 64-bit kernel, GDT and IDT | Yes | Yes | Yes | Normal boot and the user-mode profile run in QEMU. |
+| Test provenance | Yes | N/A | Yes | Every test target writes `versions.txt` under its build log directory (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
+| 64-bit kernel, GDT and IDT | Yes | Yes | Yes | All 256 gates are installed with explicit types (DPL3 for 3/4/5), IST1 for #DF and IST2 for NMI; `make interrupt-test` exercises the dispatch path on `pc` and `q35`. |
+| Interrupt/exception dispatch | Yes | Yes | Yes | A C dispatcher preserves the register frame, sends PIC/LAPIC EOI, and counts per-IRQ and spurious events; exception diagnostics report vector, error code, RIP/CS/RFLAGS, and CR2. Trap-class faults resume; `make interrupt-test` triggers and recovers from a breakpoint. |
 | Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
 | VGA text console | Yes | Yes | Yes | Legacy fallback when the framebuffer record is absent or the framebuffer mapping self-test fails. |
 | Paging and physical-frame allocator | Yes | Yes | Partial | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`; reserved-frame and double-free paths are not. |
@@ -61,7 +62,7 @@ specific path, not the subsystem as a whole.
 | NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
 | USB (xHCI, HID, mass storage) | No | No | No | No USB host controller or device stack; input is PS/2-only. |
 | Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
-| APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. LAPIC initialization and interrupt delivery are still deferred to the PIC. |
+| APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. The local APIC is enabled on `q35` and its timer drives the 100 Hz tick; legacy IRQs still arrive through the PIC via LINT0 virtual-wire mode, and I/O APIC redirection entries stay masked. |
 | ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
 | PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
 | Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
@@ -76,14 +77,15 @@ specific path, not the subsystem as a whole.
 | Syscall argument forwarding (4–6) | Yes | Yes | Yes | `make test` exercises all six arguments through anonymous `mmap`, including fixed-address flags and rejection of unsupported fd/offset values. |
 | User mode / ring-3 transition | Yes | Yes | Yes (`make test`) | Embedded ELF enters ring 3 and returns to kernel scheduling. |
 | Task scheduler | Yes | Yes | Partial | Integration test exercises task creation, blocking/exit and scheduling; fairness is not established. |
-| PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start and drives `scheduler_tick()`. |
-| Timer-driven preemption | Yes | Yes | Partial | Timer-driven task switches occur in QEMU; general kernel-task context switching and fairness are not validated. |
+| PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start on the `pc` profile and drives `scheduler_tick()` at 100 Hz; `make interrupt-test` verifies the tick delta over a 60 s window. |
+| LAPIC timer | Yes | Yes (`q35`) | Yes (`q35`) | Enabled on the q35 host bridge after a CPUID APIC check and PIT calibration; `make interrupt-test` confirms 100 Hz on `q35`. The PIT remains the fallback when calibration or the CPUID check fails. |
+| Timer-driven preemption | Yes | Yes | Partial | Both tick sources are verified at 100 Hz and software `int $0x20` yields no longer advance the wall clock; general kernel-task context switching and fairness are not validated. |
 | Signals | Yes | Yes | Yes (`make test`) | Self-sent SIGUSR1 runs a handler at CPL3 and returns through `SYS_SIGRETURN`. |
 | Fork and copy-on-write | Yes | Yes | Yes (`make test`) | Child writes shared data; parent verifies its original value after the CoW fault. |
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
 | ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
-| Keyboard IRQ (IRQ1) | Yes | Yes | No | IRQ1 is unmasked at scheduler start; keyboard input is not yet verified by a release test. |
+| Keyboard IRQ (IRQ1) | Yes | Yes | Yes (`make interrupt-test`) | IRQ1 is unmasked at scheduler start; injected PS/2 scancodes produce serial `[kbd]` markers and execute `help` in the shell. Physical keyboards remain untested. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
@@ -95,7 +97,7 @@ specific path, not the subsystem as a whole.
 | Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. |
 | Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
-| Keyboard input | IRQ1 is enabled after handler setup, but end-to-end keyboard input is not covered by release tests. |
+| Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; a physical keyboard, USB HID input, and non-US layouts are not covered. |
 | Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
 | User page-fault policy | Demand allocation is restricted to the declared downward-growing user stack, with an 8 MiB limit and a bottom guard page. `make test` verifies guard-page rejection; other invalid user faults terminate the task, while kernel faults panic. VMA policy for arbitrary mappings is not implemented. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
@@ -112,8 +114,8 @@ specific path, not the subsystem as a whole.
 | USB | No xHCI, HID, or mass-storage support; USB input and storage are untested. |
 | AHCI and NVMe | Storage is ATA/IDE only; AHCI is absent and NVMe is a PCI probe stub. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| q35, KVM, and swtpm | SeaBIOS `pc` and `q35` are exercised by `make platform-test`/`make smoke-test`; KVM and `swtpm` profiles remain unexercised. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test` and `make platform-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
+| q35, KVM, and swtpm | SeaBIOS `pc` and `q35` are exercised by `make platform-test`/`make smoke-test`, and `make interrupt-test` covers the q35 LAPIC timer; KVM and `swtpm` profiles remain unexercised. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, and `make interrupt-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification
@@ -128,6 +130,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
 | 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
 | 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |

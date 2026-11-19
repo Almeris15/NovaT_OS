@@ -2,6 +2,10 @@
 # Include cross-compiler auto-detection and allow explicit overrides
 include toolchain.mk
 
+# `user_progs` is declared before `all` below; pin the default goal explicitly
+# so a bare `make` builds the kernel image as documented.
+.DEFAULT_GOAL := all
+
 CROSS_COMPILE ?=
 CC = $(CROSS_COMPILE)gcc
 LD = $(CROSS_COMPILE)ld
@@ -16,6 +20,10 @@ OVMF ?= /usr/share/qemu/OVMF.fd
 # Directories
 BUILD_DIR ?= build
 BUILD_LOG_DIR := $(BUILD_DIR)/log
+# Dedicated output tree for the interrupt self-test profile. Keeping it
+# separate prevents the INTERRUPT_TEST=1 objects from leaking into a normal
+# build, since Make does not track CFLAGS changes as dependencies.
+INTERRUPT_BUILD_DIR ?= $(BUILD_DIR)/interrupt
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -60,6 +68,11 @@ USERMODE_TEST ?= 0
 ifneq ($(filter 0 1,$(USERMODE_TEST)),$(USERMODE_TEST))
 $(error USERMODE_TEST must be 0 or 1)
 endif
+INTERRUPT_TEST ?= 0
+ifneq ($(filter 0 1,$(INTERRUPT_TEST)),$(INTERRUPT_TEST))
+$(error INTERRUPT_TEST must be 0 or 1)
+endif
+INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
@@ -77,6 +90,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
 CFLAGS += -DUSERMODE_TEST=$(USERMODE_TEST)
+CFLAGS += -DINTERRUPT_TEST=$(INTERRUPT_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -125,6 +139,10 @@ endif
 USER_PROG_DIR := user_prog
 HELLO_ELF := $(BUILD_DIR)/hello
 HELLO_EMBED_O := $(BUILD_DIR)/hello_embed.o
+# ld -r -b binary derives symbols from the full input path, so the objcopy
+# renames must follow BUILD_DIR (the default 'build' and the interrupt
+# profile's 'build/interrupt' produce different symbol names).
+HELLO_EMBED_SYMS := $(subst /,_,$(HELLO_ELF))
 
 .PHONY: user_progs
 user_progs: $(HELLO_EMBED_O)
@@ -137,7 +155,7 @@ $(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_
 $(HELLO_EMBED_O): $(HELLO_ELF) | $(BUILD_DIR)
 	@echo "[EMBED] Embedding hello ELF into kernel image"
 	@ld -r -b binary -o $@ $<
-	@objcopy --redefine-sym _binary_build_hello_start=_hello_embed_start --redefine-sym _binary_build_hello_end=_hello_embed_end $@
+	@objcopy --redefine-sym _binary_$(HELLO_EMBED_SYMS)_start=_hello_embed_start --redefine-sym _binary_$(HELLO_EMBED_SYMS)_end=_hello_embed_end $@
 	@echo "[EMBED] ✓ hello embedded (_hello_embed_start.._hello_embed_end)"
 
 # Object files - flatten names (like asm objects) to keep pattern rules simple
@@ -154,8 +172,11 @@ QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 SMOKE_MEMORY ?= 128M
 
 # Record the environment and toolchain used by each test run.
-RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' QEMU='$(QEMU)' OVMF='$(OVMF)' \
-	CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
+RECORD_VERSIONS_ENV = QEMU='$(QEMU)' OVMF='$(OVMF)' \
+	CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)'
+RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_INTERRUPT = BUILD_DIR='$(INTERRUPT_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -382,6 +403,16 @@ platform-test: $(OS_IMG)
 	@TEST_TARGET=platform-test $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/platform-test.sh
 
+# Interrupt, exception, timer, and keyboard release test. Rebuilds with the
+# boot-time self-test enabled and boots both the PIT (pc) and LAPIC-timer
+# (q35) profiles, injects keystrokes through the QEMU monitor, and holds the
+# timer stress window open for INTERRUPT_STRESS_SECONDS.
+.PHONY: interrupt-test
+interrupt-test:
+	@$(MAKE) BUILD_DIR='$(INTERRUPT_BUILD_DIR)' INTERRUPT_TEST=1 all
+	@TEST_TARGET=interrupt-test $(RECORD_VERSIONS_INTERRUPT)
+	@BUILD_DIR='$(INTERRUPT_BUILD_DIR)' OS_IMG='$(INTERRUPT_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' INTERRUPT_STRESS_SECONDS='$(INTERRUPT_STRESS_SECONDS)' bash $(SCRIPTS_SH_DIR)/interrupt-test.sh
+
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
 # relocations and addends that objcopy drops. `-x` is required: without it,
@@ -417,21 +448,21 @@ set -e; \
    --remove-section=.note.GNU-stack --remove-section=.note.gnu.property \
    '$(BUILD_DIR)/uefi_loader_$(2).elfobj' \
    '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
- python3 scripts/shell/fix-efi-object-relocs.py \
+ python3 scripts/python/fix-efi-object-relocs.py \
    '$(BUILD_DIR)/uefi_loader_$(2).elfobj' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
  $(HOST_LD) -mi386pep --subsystem 10 --image-base $(UEFI_IMAGE_BASE) -e efi_main \
    -o '$(1)' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
- python3 scripts/shell/finalize-efi-image.py '$(1)'
+ python3 scripts/python/finalize-efi-image.py '$(1)'
 endef
 
 $(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot/boot_contract.h \
-	scripts/shell/fix-efi-object-relocs.py scripts/shell/finalize-efi-image.py \
+	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
 
-$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/shell/create-uefi-image.py
+$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
 	@echo "[UEFI] Creating FAT removable-media image: $@"
-	@python3 scripts/shell/create-uefi-image.py \
+	@python3 scripts/python/create-uefi-image.py \
 	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
 
 # Fault-injected loader variants exercised by `make uefi-map-test`. Faults 1
@@ -441,12 +472,12 @@ UEFI_MAP_FAULTS := 1 2 3
 UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
 
 $(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h scripts/shell/fix-efi-object-relocs.py \
-	scripts/shell/finalize-efi-image.py scripts/shell/create-uefi-image.py \
+	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
+	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
 	@$(call BUILD_UEFI_APP,$(BUILD_DIR)/uefi-mapfault-$*.efi,$*)
-	@python3 scripts/shell/create-uefi-image.py \
+	@python3 scripts/python/create-uefi-image.py \
 	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$@'
 
 .PHONY: uefi-map-test

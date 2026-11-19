@@ -4,136 +4,120 @@ GLOBAL idt_load
 GLOBAL isr_stub_table
 GLOBAL irq_handlers
 
-GLOBAL idt_load_raw
-GLOBAL read_idtr
+EXTERN exception_dispatch
+EXTERN irq_dispatch
 
 ; idt_load(idt_ptr_t* ptr)
-;   - Load IDT (64-bit)
+;   - Load the IDT (64-bit).
 idt_load:
-    ; Emit a small COM1 breadcrumb before and after LIDT so we can observe
-    ; whether the IDT load executed even if C-level logging is unreliable.
-    mov dx, 0x3F8
-    mov al, '<'
-    out dx, al
     lidt [rdi]              ; RDI = first argument (System V AMD64 ABI)
-    mov al, '>'
-    out dx, al
-    ret
-
-; idt_load_raw(offset (rdi), size (rsi))
-; Build a packed 10-byte IDT descriptor on the stack and load it.
-idt_load_raw:
-    mov dx, 0x3F8
-    mov al, '<'
-    out dx, al
-    sub rsp, 16
-    ; store size (word) at [rsp]
-    mov word [rsp], si
-    ; store 8-byte offset at [rsp+2]
-    mov qword [rsp+2], rdi
-    lidt [rsp]
-    add rsp, 16
-    mov al, '>'
-    out dx, al
-    ret
-
-; read_idtr(dest)
-; Store the current IDTR (limit + base) into memory at dest (10 bytes)
-read_idtr:
-    mov dx, 0x3F8
-    mov al, 'r'
-    out dx, al
-    sidt [rdi]
     ret
 
 ; ============================================================
-; Interrupt Service Routine (ISR) Stubs (64-bit)
+; Interrupt Service Routine (ISR) stubs (64-bit)
+;
+; Every stub pushes a vector number (and a zero error code when the CPU
+; does not supply one), then enters the shared path. The resulting frame
+; matches irq_frame_t in task/task.h:
+;   [rsp + 120] = vector
+;   [rsp + 128] = error code
+;   [rsp + 136] = RIP
+;   [rsp + 144] = CS
+;   [rsp + 152] = RFLAGS
+;   [rsp + 160] = RSP  (only pushed by the CPU on a privilege change)
+;   [rsp + 168] = SS   (only pushed by the CPU on a privilege change)
 ; ============================================================
 
-EXTERN exception_handler
-EXTERN irq_breadcrumb
-
-; Macro to create ISR stubs for exceptions with error code
+; Vectors whose exceptions push an error code on x86-64. Vector 17 (#AC),
+; 21 (#CP), 29 (#VC) and 30 (#SX) also push error codes; treating them as
+; error-code exceptions keeps the saved RIP aligned.
 %macro ISR_ERR 1
 isr_stub_%1:
-    push qword %1           ; interrupt number
+    push qword %1           ; error code already pushed by the CPU
     jmp isr_common
 %endmacro
 
-; Macro to create ISR stubs for exceptions without error code
 %macro ISR_NOERR 1
 isr_stub_%1:
     push qword 0            ; fake error code
-    push qword %1           ; interrupt number
+    push qword %1           ; vector number
     jmp isr_common
 %endmacro
 
-; Exception 0-7: mostly no error code
-ISR_NOERR 0
-ISR_NOERR 1
-ISR_NOERR 2
-ISR_NOERR 3
-ISR_NOERR 4
-ISR_NOERR 5
-ISR_NOERR 6
-ISR_NOERR 7
+%macro IRQ_STUB 1
+isr_stub_%1:
+    push qword 0            ; no error code
+    push qword %1           ; vector number
+    jmp irq_common
+%endmacro
 
-; Exception 8: double fault (has error code, always 0)
-ISR_ERR 8
+; Exceptions 0-31.
+ISR_NOERR 0                 ; #DE divide error
+ISR_NOERR 1                 ; #DB debug
+ISR_NOERR 2                 ; NMI
+ISR_NOERR 3                 ; #BP breakpoint
+ISR_NOERR 4                 ; #OF overflow
+ISR_NOERR 5                 ; #BR bound range
+ISR_NOERR 6                 ; #UD invalid opcode
+ISR_NOERR 7                 ; #NM device not available
+ISR_ERR   8                 ; #DF double fault
+ISR_NOERR 9                 ; coprocessor segment overrun
+ISR_ERR   10                ; #TS invalid TSS
+ISR_ERR   11                ; #NP segment not present
+ISR_ERR   12                ; #SS stack segment
+ISR_ERR   13                ; #GP general protection
+ISR_ERR   14                ; #PF page fault
+ISR_NOERR 15                ; reserved
+ISR_NOERR 16                ; #MF x87 floating point
+ISR_ERR   17                ; #AC alignment check
+ISR_NOERR 18                ; #MC machine check
+ISR_NOERR 19                ; #XM SIMD floating point
+ISR_ERR   20                ; #VE virtualization (pushes an error code)
+ISR_ERR   21                ; #CP control protection
+ISR_NOERR 22
+ISR_NOERR 23
+ISR_NOERR 24
+ISR_NOERR 25
+ISR_NOERR 26
+ISR_NOERR 27
+ISR_NOERR 28
+ISR_ERR   29                ; #VC VMM communication
+ISR_ERR   30                ; #SX security exception
+ISR_NOERR 31                ; reserved
 
-; Exception 9: no error code
-ISR_NOERR 9
+; PIC IRQs 32-47.
+%assign i 32
+%rep 16
+IRQ_STUB i
+%assign i i+1
+%endrep
 
-; Exception 10-14: have error codes
-ISR_ERR 10
-ISR_ERR 11
-ISR_ERR 12
-ISR_ERR 13
-ISR_ERR 14
+; Local APIC timer vector (0xF0) and the LAPIC spurious vector (0xFF).
+IRQ_STUB 240
+IRQ_STUB 255
 
-; Exception 15-19: no error codes
-ISR_NOERR 15
-ISR_NOERR 16
-ISR_NOERR 17
-ISR_NOERR 18
-ISR_NOERR 19
-
-; Exceptions 20-31 (reserved, no error code)
-%assign i 20
-%rep 12
+; Vectors 48-239 and 241-254 are unused; route them through the exception
+; path so an unexpected vector produces a diagnostic instead of a fault.
+%assign i 48
+%rep (240 - 48)
 ISR_NOERR i
 %assign i i+1
 %endrep
 
-; IRQ handlers (32-47, mapped from PIC IRQs 0-15)
-; Special-case vector 32 (IRQ0 / PIT) to add a serial breadcrumb before jumping
-isr_stub_32:
-    push qword 0            ; no error code
-    push qword 32           ; interrupt number
-    jmp irq_common
-
-%assign i 33
-%rep 15
-isr_stub_%+i:
-    push qword 0            ; no error code
-    push qword i            ; interrupt number
-    jmp irq_common
+%assign i 241
+%rep (255 - 241)
+ISR_NOERR i
 %assign i i+1
 %endrep
 
-; Fill remaining stubs (48-255) with dummy handlers
-%assign i 48
-%rep (256 - 48)
-isr_stub_%+i:
-    push qword 0
-    push qword i
-    jmp isr_common
-%assign i i+1
-%endrep
-
-; Common exception handler
+; ------------------------------------------------------------------
+; Shared exception path.
+;
+; The frame pointer is passed to C in RDI. RSP is aligned to the SysV
+; requirement before the call, then restored from RBX (which is already
+; saved in the frame) so the frame layout is unchanged.
+; ------------------------------------------------------------------
 isr_common:
-    ; Save all registers (64-bit)
     push rax
     push rbx
     push rcx
@@ -149,15 +133,13 @@ isr_common:
     push r13
     push r14
     push r15
-    
-    ; Get error code and int number from stack
-    mov rdi, [rsp + 120]    ; interrupt number (1st arg)
-    mov rsi, [rsp + 128]    ; error code (2nd arg)
-    
-    ; Call C handler: exception_handler(int num, uint64_t err_code)
-    call exception_handler
-    
-    ; Restore registers
+
+    mov rdi, rsp            ; irq_frame_t*
+    mov rbx, rsp            ; remember the frame base
+    and rsp, -16            ; SysV call alignment
+    call exception_dispatch
+    mov rsp, rbx            ; restore the frame base
+
     pop r15
     pop r14
     pop r13
@@ -173,15 +155,18 @@ isr_common:
     pop rcx
     pop rbx
     pop rax
-    
-    ; Clean up error code and interrupt number from stack
-    add rsp, 16
-    
+
+    add rsp, 16             ; discard vector and error code
     iretq
 
-; Common IRQ handler
+; ------------------------------------------------------------------
+; Shared hardware-interrupt path.
+;
+; irq_dispatch() returns 0 to resume the interrupted context, or a new
+; stack pointer (a fully built irq_frame_t) when the scheduler switched
+; tasks.
+; ------------------------------------------------------------------
 irq_common:
-    ; Save all registers (15 registers = 120 bytes)
     push rax
     push rbx
     push rcx
@@ -197,44 +182,18 @@ irq_common:
     push r13
     push r14
     push r15
-    
-    ; At this point: 15 pushes = 120 bytes. Stack is 16-byte aligned
-    ; because CPU pushes 40 bytes (5 qwords), stub pushes 16 bytes (2 qwords),
-    ; 40+16+120 = 176 bytes total from original interrupt entry (176 % 16 = 0).
-    
-    ; Get IRQ number from stub pushes (at [rsp + 120] and [rsp + 128])
-    mov rdi, [rsp + 120]    ; interrupt number = 32 + IRQ
-    sub rdi, 32             ; convert to IRQ number (0-15)
 
-    ; Breadcrumb: emit minimal COM1 byte directly (assembly) to observe IRQ
-    ; arrival. Stack is 16-byte aligned here, safe for C calls.
-    mov dx, 0x3F8
-    mov al, 'I'
-    out dx, al
-    
-    ; Call irq_breadcrumb - stack is 16-byte aligned
-    mov rsi, rsp            ; pass the saved interrupt frame
-    call irq_breadcrumb
-    
-    ; Call IRQ handler with frame pointer in RDI
-    ; Frame pointer = current RSP (points to saved registers)
-    mov rdi, [rsp + 120]    ; irq_breadcrumb may clobber caller-saved RDI
-    sub rdi, 32             ; convert interrupt vector to IRQ number
-    lea rax, [rel irq_handlers]
-    mov rax, [rax + rdi * 8]
-    test rax, rax           ; check if handler is set
-    jz .no_handler
-    mov rdi, rsp            ; pass pointer to interrupt frame
-    call rax                ; handler returns optional new RSP in RAX
+    mov rdi, rsp            ; irq_frame_t*
+    mov rbx, rsp            ; remember the frame base
+    and rsp, -16            ; SysV call alignment
+    call irq_dispatch
+    mov rsp, rbx            ; restore unless the scheduler switched stacks
 
-    ; If handler returned a non-zero RSP, switch to it
     test rax, rax
     jz .no_switch
     mov rsp, rax
 .no_switch:
-.no_handler:
-    
-    ; Restore registers (reverse order)
+
     pop r15
     pop r14
     pop r13
@@ -250,14 +209,12 @@ irq_common:
     pop rcx
     pop rbx
     pop rax
-    
-    ; Clean up stub pushes (fake error code + interrupt number)
-    add rsp, 16
-    
+
+    add rsp, 16             ; discard vector and fake error code
     iretq
 
 ; ============================================================
-; Build ISR stub array for IDT
+; Build ISR stub array for the IDT
 ; ============================================================
 
 SECTION .data
@@ -268,7 +225,7 @@ isr_stub_table:
 %assign i i+1
 %endrep
 
-; IRQ handler array (initialized to NULL)
+; IRQ handler array (initialized to NULL; idt_init() installs a default).
 irq_handlers:
 %assign i 0
 %rep 16

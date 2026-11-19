@@ -84,6 +84,9 @@ jobs:
           - name: Platform discovery (make platform-test)
             target: platform-test
             timeout: 20
+          - name: Interrupts and timers (make interrupt-test)
+            target: interrupt-test
+            timeout: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -110,6 +113,7 @@ jobs:
           name: test-logs-${{ matrix.target }}
           path: |
             build/log/
+            build/interrupt/log/
           retention-days: 7
 
   release:

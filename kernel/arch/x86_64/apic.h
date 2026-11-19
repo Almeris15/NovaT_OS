@@ -20,6 +20,10 @@ static inline void wrmsr(uint32_t msr, uint64_t val) {
 /* APIC base address (default) */
 #define APIC_BASE_DEFAULT   0xFEE00000
 
+/* Interrupt vectors owned by the local APIC. Both must have IDT entries. */
+#define APIC_TIMER_VECTOR    0xF0
+#define APIC_SPURIOUS_VECTOR 0xFF
+
 /* APIC register offsets (xAPIC MMIO) */
 #define APIC_ID       0x0020  /* Local APIC ID register */
 #define APIC_VERSION  0x0030  /* Local APIC Version register */
@@ -41,6 +45,12 @@ static inline void wrmsr(uint32_t msr, uint64_t val) {
 
 /* LVT mask */
 #define APIC_LVT_MASK        (1 << 16)
+
+/* LVT delivery-mode field (bits 8-10). */
+#define APIC_LVT_DELIVERY_SHIFT 8
+#define APIC_DELIVERY_FIXED     0
+#define APIC_DELIVERY_NMI       4
+#define APIC_DELIVERY_EXTINT    7
 
 /* Timer divide values */
 #define APIC_DIV_1       0xB
@@ -100,16 +110,20 @@ extern volatile uint32_t *ioapic_base;
 #define IOAPIC_DELIVERY_INIT    5
 #define IOAPIC_DELIVERY_EXTINT  7
 
-/* Initialize local APIC */
-void lapic_init(void);
+/* Initialize local APIC. Returns 0 on success. */
+int lapic_init(void);
 
 /* Initialize I/O APIC at given address */
 void ioapic_init(uint32_t ioapic_addr);
 
-/* Setup APIC timer at given frequency */
-void lapic_timer_init(uint32_t hz);
+/* Start the periodic local APIC timer at the requested rate.
+ * Returns 0 on success, -1 when calibration fails. */
+int lapic_timer_init(uint32_t hz);
 
-/* Send EOI to local APIC (C callable) */
+/* Mask the local APIC timer. */
+void lapic_timer_stop(void);
+
+/* Send EOI to the local APIC. */
 void lapic_eoi(void);
 
 /* Enable/disable interrupts via TPR */

@@ -102,6 +102,7 @@ Parallel work:
 | G0 Build | `make all` | Active | Kernel and image artifacts |
 | G1 BIOS boot | `make smoke-test` | Active | SeaBIOS shell within 60 s |
 | G1b Platform discovery | `make acpi-test`, `make platform-test` | Active | ACPI table validation and rejection diagnostics, LAPIC/I/O APIC reporting on the PIC fallback, PCI completeness on `pc` and `q35` |
+| G1c Interrupts and timers | `make interrupt-test` | Active | Exception diagnostics, spurious IRQ7/IRQ15, keyboard end-to-end, 60 s timer stress on the PIT (`pc`) and LAPIC (`q35`) profiles |
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
@@ -112,10 +113,11 @@ Parallel work:
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
 
-CI runs G0–G4 and G1b on every push: build and toolchain-lock check, then one job
-each for `make test`, `make uefi-smoke-test`, `make uefi-map-test`,
-`make bootloader-test`, `make acpi-test`, and `make platform-test`. G5 and the
-remaining gates are added when their targets exist.
+CI runs G0–G4 and G1b/G1c on every push: build and toolchain-lock check, then one
+job each for `make test`, `make uefi-smoke-test`, `make uefi-map-test`,
+`make bootloader-test`, `make acpi-test`, `make platform-test`, and
+`make interrupt-test`. G5 and the remaining gates are added when their targets
+exist.
 
 ## P — Platform and boot
 
@@ -210,15 +212,20 @@ list is complete on `pc` and `q35`; LAPIC/I/O APIC addresses are reported.
 
 ### P4 — Interrupts, exceptions, and timers
 
-**State:** IRQ0 and IRQ1 are unmasked at scheduler start; timer scheduling runs in
-QEMU; keyboard input is not release-tested.
+**State:** All 256 IDT gates are installed with explicit gate types (DPL3 for vectors
+3/4/5, IST1 for #DF, IST2 for NMI). A shared C dispatcher preserves the full register
+frame, owns the PIC/APIC EOI, counts per-IRQ and spurious events, and logs
+vector/error-code/CR2 diagnostics. The `pc` profile uses the PIT at 100 Hz and the
+`q35` profile uses the LAPIC timer at 100 Hz with CPUID/calibration fallback to the
+PIT. `make interrupt-test` injects PS/2 scancodes and holds a 60 s timer stress window
+on both profiles.
 
 - [x] IRQ0 installed before scheduler start; IRQ1 installed and unmasked.
-- [ ] Audit gate types, interrupt stacks, register preservation, error codes, and EOI.
-- [ ] Print vector, error code, and CR2 over serial; survive recoverable faults.
-- [ ] Keyboard end-to-end release test: inject scancodes, verify shell echo.
-- [ ] Handle spurious IRQ7/IRQ15 without storms.
-- [ ] APIC timer profile on `q35`, with the PIT profile retained as fallback.
+- [x] Audit gate types, interrupt stacks, register preservation, error codes, and EOI.
+- [x] Print vector, error code, and CR2 over serial; survive recoverable faults.
+- [x] Keyboard end-to-end release test: inject scancodes, verify shell echo.
+- [x] Handle spurious IRQ7/IRQ15 without storms.
+- [x] APIC timer profile on `q35`, with the PIT profile retained as fallback.
 
 **Acceptance:** 60 s timer stress without a double fault; the keyboard test passes;
 spurious IRQs are logged, not fatal; exception diagnostics are visible on serial.
@@ -483,7 +490,6 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 - Deadline-based `task_sleep_ms()` (K1).
 - Map the P1 framebuffer record in the VMM and initialize the framebuffer console
   (P2).
-- Keyboard release test (P4).
 - Replace the in-memory Btrfs WAL with a persisted journal before any write claim
   (S1).
 - Keep `docs/archived/` clearly marked as historical; do not cite archived plans as
@@ -522,11 +528,15 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
 | 2026-11-18 | ACPI discovery validates RSDP/RSDT/XSDT checksums and lengths, rejects malformed MADT entries without looping, stores interrupt-source overrides, and parses TPM2/HPET for reporting only; interrupt delivery remains on the PIC until P4. |
 | 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
+| 2026-11-19 | P4 centralizes interrupt completion in a C dispatcher (`exception_dispatch`/`irq_dispatch`): the dispatcher preserves the full register frame, sends slave-then-master PIC EOI (or LAPIC EOI), and owns per-IRQ and spurious counters. Spurious detection is limited to IRQ7/IRQ15 through the PIC in-service register so software `int $0x20` yields remain valid. |
+| 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
+| 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
 | 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
 | 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
 | 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
