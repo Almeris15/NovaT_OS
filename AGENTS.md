@@ -46,6 +46,9 @@ make platform-test
 # Interrupt/exception/timer/keyboard release test (PIT on pc, LAPIC on q35)
 make interrupt-test
 
+# Memory-hardening fault-injection gate (allocator, NX/W^X, controlled OOM)
+make memory-test
+
 # User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
 make test
 
@@ -97,8 +100,8 @@ make debug        # Launch paused for GDB (port 1234)
 - `make acpi-test` compiles the kernel ACPI parser for the host with synthetic RSDP/RSDT/XSDT/MADT/TPM2/HPET fixtures; malformed checksums, lengths, and MADT entries must be rejected with diagnostics
 - `make platform-test` boots the image on SeaBIOS `pc` and `q35`, requires LAPIC/I/O APIC reporting and the PIC-fallback marker, and asserts that PCI enumeration finds the host bridge, VGA, and an injected `pci-testdev` (1b36:0005)
 - `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, and `make interrupt-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, and `make interrupt-test`; each job uploads its logs and provenance
+- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, and `make memory-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, and `make memory-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 

@@ -1,6 +1,7 @@
 #include <mm/vmm.h>
 #include <mm/paging.h>
 #include <mm/heap.h>
+#include <mm/oom_handler.h>
 #include <mm/cow.h>
 #include <panic.h>
 #include <drivers/serial.h>
@@ -28,6 +29,9 @@ static void serial_puthex64(uint64_t v) {
 }
 
 void vmm_init(void) {
+    /* Establish the controlled-OOM watermark before demand paging can run. */
+    oom_init();
+    
     /* Get current page table (set up by bootloader) */
     uint64_t cr3;
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
@@ -697,6 +701,10 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
             terminate_user_memory_fault(SIGSEGV, "[vmm] User stack guard page hit\n");
         }
 
+        if (oom_check_frames(1) != OOM_OK) {
+            terminate_user_memory_fault(SIGBUS,
+                "[vmm] System out of physical frames for stack page\n");
+        }
         uint64_t paddr = paging_alloc_frame();
         if (!paddr) {
             terminate_user_memory_fault(SIGBUS, "[vmm] User stack allocation exhausted memory\n");
@@ -736,11 +744,16 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
                     uint64_t cw_pte = cw_pt[cw_pt_idx];
                     if ((cw_pte & PTE_PRESENT) && (cw_pte & PTE_COW)) {
                         /* CoW fault - copy the page */
-                        if (cow_handle_fault(faulting_addr) == 0) {
-                            serial_printf("[vmm] CoW fault handled at 0x%x\n", faulting_addr);
-                            return; /* Success - return to user code */
+                        if (oom_check_frames(1) != OOM_OK) {
+                            terminate_user_memory_fault(SIGBUS,
+                                "[vmm] CoW failed: system out of frames\n");
                         }
-                        terminate_user_memory_fault(SIGBUS, "[vmm] CoW allocation failed\n");
+                        if (cow_handle_fault(faulting_addr) != 0) {
+                            terminate_user_memory_fault(SIGBUS,
+                                "[vmm] CoW allocation failed\n");
+                        }
+                        serial_printf("[vmm] CoW fault handled at 0x%x\n", faulting_addr);
+                        return; /* Success - return to user code */
                     }
                 }
             }

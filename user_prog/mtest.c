@@ -12,13 +12,17 @@
 #define WRITE_LITERAL(text) write(1, text, sizeof(text) - 1)
 
 static void print_result(const char* test, int passed) {
-    WRITE_LITERAL("[memtest] ");
-    write(1, test, strlen(test));
-    if (passed) {
-        WRITE_LITERAL(" PASSED\n");
-    } else {
-        WRITE_LITERAL(" FAILED\n");
-    }
+    /* Build the whole line before writing so a concurrent serial message
+     * cannot split a gate marker. */
+    char line[160];
+    int n = 0;
+    const char* prefix = "[memtest] ";
+    const char* suffix = passed ? " PASSED\n" : " FAILED\n";
+
+    while (*prefix && n < (int)sizeof(line) - 1) line[n++] = *prefix++;
+    while (*test && n < (int)sizeof(line) - 16) line[n++] = *test++;
+    while (*suffix && n < (int)sizeof(line) - 1) line[n++] = *suffix++;
+    write(1, line, n);
 }
 
 static int wait_child(int pid) {

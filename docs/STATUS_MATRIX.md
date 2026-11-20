@@ -22,6 +22,16 @@ Active gates:
 - `make platform-test` boots the same image on SeaBIOS `pc` and `q35`, requires
   LAPIC/I/O APIC reporting plus the PIC-fallback marker, and asserts that PCI
   enumeration finds the host bridge, VGA and an injected `pci-testdev`.
+- `make interrupt-test` builds with `INTERRUPT_TEST=1` and boots `pc` (PIT) and
+  `q35` (LAPIC timer) through breakpoint/exception and spurious-IRQ self-tests,
+  injected PS/2 keyboard input, and a timer-stress window with no fatal exception.
+- `make memory-test` builds with `MEMORY_TEST=1` and boots a 64 MiB `pc` profile
+  with SMEP exposed. The kernel allocator self-test must reject a duplicate frame
+  free, a reserved-frame free, an invalid-frame free, and a kernel-heap OOM; the
+  embedded ring-3 `mtest` then requires SIGSEGV/SIGBUS for a guard page, an unmapped
+  read, a kernel pointer, and an NX violation, rejects W+X mappings, verifies
+  duplicate unmapping is harmless, and requires controlled OOM at mmap and stack
+  demand paging. Any panic or `FAILED` marker fails the gate.
 
 Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 
@@ -32,9 +42,9 @@ Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 - `make usb-test` — xHCI keyboard and mass storage.
 
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
-`make uefi-map-test`, `make bootloader-test`, `make acpi-test`, and
-`make platform-test` in parallel jobs. Each job uploads its logs and
-`build/log/versions.txt`.
+`make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
+`make platform-test`, `make interrupt-test`, and `make memory-test` in parallel
+jobs. Each job uploads its logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
 normal boot path calls its initializer or registration routine; **Tested end-to-end**
@@ -52,9 +62,10 @@ specific path, not the subsystem as a whole.
 | Interrupt/exception dispatch | Yes | Yes | Yes | A C dispatcher preserves the register frame, sends PIC/LAPIC EOI, and counts per-IRQ and spurious events; exception diagnostics report vector, error code, RIP/CS/RFLAGS, and CR2. Trap-class faults resume; `make interrupt-test` triggers and recovers from a breakpoint. |
 | Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
 | VGA text console | Yes | Yes | Yes | Legacy fallback when the framebuffer record is absent or the framebuffer mapping self-test fails. |
-| Paging and physical-frame allocator | Yes | Yes | Partial | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`; reserved-frame and double-free paths are not. |
-| User address-space teardown | Yes | On demand | Partial | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; long-run leak/stress behavior is not established. |
-| Kernel heap | Yes | Yes | Partial | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena. |
+| Paging and physical-frame allocator | Yes | Yes | Yes | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap; `make memory-test` rejects duplicate-frame, reserved-frame, and invalid-frame frees. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`. |
+| User address-space teardown | Yes | On demand | Yes | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; `make memory-test` adds duplicate-`munmap` and page-reuse coverage. |
+| Kernel heap | Yes | Yes | Yes | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena; `make memory-test` requires magic validation, ignored duplicate/invalid frees, and an 8 MiB request to return NULL. |
+| OOM handling | Yes | Yes | Yes | `oom_check_frames()` gates stack-demand and CoW allocation in the page-fault handler and returns `OOM_OK`/`OOM_NOFRAMES` instead of dereferencing a null frame; `make memory-test` requires `mmap` to return `MAP_FAILED` and a demand stack fault to terminate the task with SIGBUS. Kernel page-table exhaustion still panics because it indicates a kernel bug. |
 | Block cache | Yes | Yes | No | Initialized at boot; no disk-backed filesystem read is asserted. |
 | Block-device layer | Yes | Yes | No | Initialized at boot; registered-device I/O is not covered by the release tests. |
 | ATA PIO / DMA | Yes | Yes | No | Driver is initialized and registered; DMA and hardware I/O remain unverified. |
@@ -105,7 +116,7 @@ specific path, not the subsystem as a whole.
 | User-program ABI | The embedded hello path and six-argument anonymous `mmap` are tested. File-backed `mmap` and most standalone binaries remain unverified as executable programs. |
 | Dynamic linking and disk `exec` | No verified dynamic loader or runtime loading of packaged programs. |
 | IPC beyond pipes | Capability/message IPC APIs are not covered by the integration test. |
-| OOM behavior | There is no verified graceful out-of-memory recovery or OOM killer. |
+| OOM behavior | User stack and CoW faults return SIGBUS through `oom_check_frames()`; kernel heap and page-table exhaustion still panic, and there is no OOM killer or swapping. |
 | Network and power management | Not implemented/verified as end-to-end features. |
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
@@ -131,6 +142,7 @@ package versions may change with the base image.
 | Date | Changes |
 | ---- | ------- |
 | 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
+| 2026-11-20 | Completed K0: controlled OOM checks (`kernel/mm/oom_handler.{c,h}`, `make memory-test`), user-mode fault-injection suite (`user_prog/mtest.c`), kernel allocator self-test (`kernel/mm/memtest.c`), NX/W^X enforcement, and SMEP. Added `make memory-test` to the CI gate matrix and updated ROADMAP/STATUS_MATRIX evidence. |
 | 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
 | 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |

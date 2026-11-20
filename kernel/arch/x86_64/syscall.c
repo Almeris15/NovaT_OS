@@ -89,8 +89,6 @@ void syscall_init(void) {
 static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
                                  uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                                  syscall_saved_context_t* saved_context) {
-    serial_puts("[syscall_handler] called\n");
-    
     switch (syscall_num) {
         case SYS_EXIT:
             sys_exit((int)arg1);

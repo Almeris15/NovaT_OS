@@ -234,21 +234,34 @@ spurious IRQs are logged, not fatal; exception diagnostics are visible on serial
 
 ### K0 — Memory management hardening
 
-**State:** Firmware-backed allocator, address-space teardown, stack-bounded demand
-paging, and anonymous mmap are tested; OOM and malformed-map paths are not.
+**State:** Firmware-backed allocator, controlled OOM handling, NX/W^X enforcement,
+and SMEP are implemented. The fault-injection suite is a release gate
+(`make memory-test`); SMAP remains deferred.
 
 - [x] Allocate only enabled usable frames; reserve boot artifacts and MMIO regions;
   enforce the 4 GiB physical ceiling.
 - [x] User/kernel isolation, guard page, 8 MiB stack bound, and 16 repeated
   fork/wait teardown cycles.
 - [x] Anonymous mmap zero-fill and release.
-- [ ] Fault-injection suite: guard page, unmapped user read, kernel pointer supplied
-  by user, NX violation, double free, duplicate free.
-- [ ] Controlled OOM failure with a returned error instead of a panic.
-- [ ] NX/W^X enforcement audit; decide and test SMEP/SMAP.
+- [x] Fault-injection suite: guard page, unmapped user read, kernel pointer supplied
+  by user, NX violation, duplicate munmap, duplicate/reserved/invalid frame free,
+  and double free (`user_prog/mtest.c`, `kernel/mm/memtest.c`).
+- [x] Controlled OOM failure: `oom_check_frames()` returns `OOM_OK`/`OOM_NOFRAMES`
+  and the page-fault handler delivers SIGBUS instead of panicking.
+- [x] NX/W^X enforcement audit: mmap, mprotect and the ELF loader reject
+  writable+executable regions; anonymous RW mappings carry the NX bit.
+- [x] SMEP enabled when CPUID reports support; SMAP deferred until a
+  `stac`/`clac` user-copy layer exists (`kernel/mm/vmm.c`).
 
-**Acceptance:** The fault-injection suite passes; OOM returns an error to the caller;
-invalid user faults never panic the kernel.
+**Acceptance:** `make memory-test` passes; OOM reaches the caller as a fault rather
+than a panic; invalid user faults never panic the kernel.
+
+**Implementation:**
+- `kernel/mm/oom_handler.{c,h}`: free-frame watermark check used by the VMM.
+- `kernel/mm/vmm.c`: stack-demand and CoW paths return SIGBUS on exhaustion.
+- `kernel/mm/memtest.c` and `user_prog/mtest.c`: kernel and ring-3 fault injection.
+- `scripts/shell/memory-test.sh`: gate driver; requires every pass marker and
+  rejects panics or `FAILED` markers.
 
 ### K1 — Scheduler and core services
 
