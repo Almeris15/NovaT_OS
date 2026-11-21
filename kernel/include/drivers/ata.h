@@ -49,7 +49,7 @@
 #define BMIDE_STATUS_SIMPLEX    0x80
 
 /* Initialize ATA controller */
-void ata_init(void);
+int ata_init(void);
 
 /* Read sectors from disk (PIO or DMA) */
 int ata_read_sectors(uint32_t lba, uint16_t count, void* buffer);

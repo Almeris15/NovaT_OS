@@ -24,8 +24,8 @@ idt_load:
 ;   [rsp + 136] = RIP
 ;   [rsp + 144] = CS
 ;   [rsp + 152] = RFLAGS
-;   [rsp + 160] = RSP  (only pushed by the CPU on a privilege change)
-;   [rsp + 168] = SS   (only pushed by the CPU on a privilege change)
+;   [rsp + 160] = RSP
+;   [rsp + 168] = SS
 ; ============================================================
 
 ; Vectors whose exceptions push an error code on x86-64. Vector 17 (#AC),

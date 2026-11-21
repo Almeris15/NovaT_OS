@@ -189,7 +189,9 @@ POSIX or Linux-compatible behavior.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
   remain fatal.
-- `task_sleep_ms()` currently ignores its duration and does not arrange a timer wake.
+- Scheduler deadlines, timer preemption, and a 60-second stress profile are verified
+  by `make scheduler-test`; physical scheduling and sync-primitive contention remain
+  unverified.
 - Standalone user programs are not packaged into the image; dynamic linking and
   runtime disk `exec` are not verified.
 - `make iso` and `make bootable` are not validated boot paths.

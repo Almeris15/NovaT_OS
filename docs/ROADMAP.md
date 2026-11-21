@@ -256,27 +256,20 @@ and SMEP are implemented. The fault-injection suite is a release gate
 **Acceptance:** `make memory-test` passes; OOM reaches the caller as a fault rather
 than a panic; invalid user faults never panic the kernel.
 
-**Implementation:**
-- `kernel/mm/oom_handler.{c,h}`: free-frame watermark check used by the VMM.
-- `kernel/mm/vmm.c`: stack-demand and CoW paths return SIGBUS on exhaustion.
-- `kernel/mm/memtest.c` and `user_prog/mtest.c`: kernel and ring-3 fault injection.
-- `scripts/shell/memory-test.sh`: gate driver; requires every pass marker and
-  rejects panics or `FAILED` markers.
-
 ### K1 — Scheduler and core services
 
-**State:** Timer-driven scheduling works in QEMU; fairness and general kernel-task
-context switching are unverified; `task_sleep_ms()` ignores its duration.
+**State:** Complete for the documented QEMU profiles. Scheduler timing, preemption,
+storage-absent boot, and the 60-second scheduler stress profile pass.
 
-- [ ] Deadline-based `task_sleep_ms()` with a timer wake.
-- [ ] Fairness audit and preemption tests across priorities.
-- [ ] Task state, wait/wakeup, exit cleanup, and scheduler-lock audit.
-- [ ] Boot-time subsystem status report: required, optional, or failed.
-- [ ] Boot and remain usable with storage absent.
-- [ ] Long-run scheduler stress after P4 is stable.
+- [x] Deadline-based `task_sleep_ms()` with a timer wake.
+- [x] Fairness audit and preemption tests across priorities.
+- [x] Task state, wait/wakeup, exit cleanup, and scheduler-lock audit.
+- [x] Boot-time subsystem status report: required, optional, or failed.
+- [x] Boot and remain usable with storage absent.
+- [x] Long-run scheduler stress after P4 is stable.
 
-**Acceptance:** `make test` plus a new sleep/wakeup test pass; optional-storage boot
-reaches the shell without errors.
+**Acceptance:** `make test`, `make scheduler-test`, and `make storage-absent-test`
+pass; the scheduler test also passes with `SCHEDULER_STRESS_SECONDS=60`.
 
 ### K2a — ATA and AHCI
 

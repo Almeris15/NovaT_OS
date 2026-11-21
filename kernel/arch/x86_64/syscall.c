@@ -275,6 +275,33 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
 uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
                          uint64_t arg3, uint64_t arg4, uint64_t arg5, uint64_t arg6,
                          syscall_saved_context_t* saved_context) {
+    /* Record where to resume the caller if this syscall yields or blocks.
+     * The syscall ABI keeps the user return RIP in RCX and the user RSP in
+     * the global saved by syscall_entry. */
+    task_t* caller = task_current();
+    if (caller && saved_context) {
+        context_t* uc = &caller->syscall_context;
+        uc->r15 = saved_context->r15;
+        uc->r14 = saved_context->r14;
+        uc->r13 = saved_context->r13;
+        uc->r12 = saved_context->r12;
+        uc->r11 = saved_context->r11;
+        uc->r10 = saved_context->r10;
+        uc->r9 = saved_context->r9;
+        uc->r8 = saved_context->r8;
+        uc->rbp = saved_context->rbp;
+        uc->rdi = saved_context->rdi;
+        uc->rsi = saved_context->rsi;
+        uc->rdx = saved_context->rdx;
+        uc->rcx = saved_context->rcx;
+        uc->rbx = saved_context->rbx;
+        uc->rax = 0;
+        uc->rsp = user_rsp;
+        uc->rip = saved_context->rcx;
+        uc->rflags = saved_context->r11 | 0x200;
+        caller->syscall_retval = 0;
+    }
+
     uint64_t result = syscall_dispatch(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6,
                                        saved_context);
     if (saved_context) {
@@ -1037,12 +1064,19 @@ int sys_nanosleep(const void* req, void* rem) {
     struct novatos_timespec rq;
     memcpy(&rq, req, sizeof(rq));
     if (rq.tv_sec < 0 || rq.tv_nsec < 0 || rq.tv_nsec >= 1000000000) return -1;
-    uint64_t ms = (uint64_t)rq.tv_sec * 1000 + (uint64_t)rq.tv_nsec / 1000000;
+    uint64_t seconds = (uint64_t)rq.tv_sec;
+    if (seconds > UINT32_MAX / 1000U) return -1;
+    uint64_t ms = seconds * 1000;
+    uint64_t fractional_ms = ((uint64_t)rq.tv_nsec + 999999) / 1000000;
+    if (ms > UINT32_MAX - fractional_ms) return -1;
+    ms += fractional_ms;
+
+    if (rem && !is_user_ptr(rem, sizeof(struct novatos_timespec))) return -1;
     if (ms > 0) timer_sleep_ms((uint32_t)ms);
     else sys_yield();
-    if (rem && is_user_ptr(rem, sizeof(struct novatos_timespec))) {
+    if (rem) {
         struct novatos_timespec zero = {0, 0};
-        safe_memcpy(rem, sizeof(zero), &zero, sizeof(zero));
+        if (safe_memcpy(rem, sizeof(zero), &zero, sizeof(zero)) != 0) return -1;
     }
     return 0;
 }

@@ -109,7 +109,7 @@ specific path, not the subsystem as a whole.
 | Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
 | Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; a physical keyboard, USB HID input, and non-US layouts are not covered. |
-| Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
+| Scheduler policy | `make scheduler-test` verifies deadline sleep, input bounds, timer-driven equal-priority fairness, priority selection, task exit/wait, and a 60-second stress run. `make storage-absent-test` reaches the shell with no IDE device. Mutex/semaphore contention is not covered by a dedicated runtime stress test; physical scheduling behavior remains unverified. |
 | User page-fault policy | Demand allocation is restricted to the declared downward-growing user stack, with an 8 MiB limit and a bottom guard page. `make test` verifies guard-page rejection; other invalid user faults terminate the task, while kernel faults panic. VMA policy for arbitrary mappings is not implemented. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
 | Pipe semantics | Reads are non-blocking; full writes fail. Endpoint lifetime/refcount behavior across process exit and fork is not comprehensively tested. |
@@ -141,8 +141,8 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
-| 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
 | 2026-11-20 | Completed K0: controlled OOM checks (`kernel/mm/oom_handler.{c,h}`, `make memory-test`), user-mode fault-injection suite (`user_prog/mtest.c`), kernel allocator self-test (`kernel/mm/memtest.c`), NX/W^X enforcement, and SMEP. Added `make memory-test` to the CI gate matrix and updated ROADMAP/STATUS_MATRIX evidence. |
+| 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
 | 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
 | 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |

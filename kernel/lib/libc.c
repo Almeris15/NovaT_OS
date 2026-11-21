@@ -19,7 +19,7 @@
  * use user_prog/libc/libc.c instead.
  */
 
-#include "libc.h"
+#include <lib/libc.h>
 #include <drivers/serial.h>
 
 _Static_assert(sizeof(pid_t) == 4, "pid_t must be 32-bit");

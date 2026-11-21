@@ -64,8 +64,14 @@ static int ata_wait_data(void) {
     return -1;
 }
 
-void ata_init(void) {
+int ata_init(void) {
     serial_puts("[ata] Initializing ATA controller\n");
+
+#if STORAGE_ABSENT
+    /* Gate profile: simulate a machine with no storage attached. */
+    serial_puts("[ata] storage absent (STORAGE_ABSENT=1), skipping IDENTIFY\n");
+    return 0;
+#endif
     
     /* Reset controller */
     outb(ATA_PRIMARY_CONTROL, 0x04);
@@ -85,7 +91,7 @@ void ata_init(void) {
     
     if (inb(ATA_PRIMARY_STATUS) & ATA_STATUS_ERR) {
         serial_puts("[ata] IDENTIFY failed - no disk?\n");
-        return;
+        return 0;
     }
     
     /* Read identify data to get sector count */
@@ -116,6 +122,7 @@ void ata_init(void) {
     
     /* Try to initialize DMA */
     ata_dma_init();
+    return 1;
 }
 
 /* Forward declarations for PIO implementations (defined later) */

@@ -185,14 +185,7 @@ static int exception_is_resumable(uint64_t vector) {
 }
 
 static uint64_t frame_kernel_rsp(const irq_frame_t* frame) {
-    /* On a same-privilege interrupt the CPU pushes RIP/CS/RFLAGS only, so
-     * frame->rsp and frame->ss are not part of the hardware frame. The
-     * interrupted RSP is the address just above RFLAGS. #DF and NMI are
-     * delivered on IST stacks, where the CPU always pushes RSP/SS. */
-    if (frame->int_no == 8 || frame->int_no == 2) {
-        return frame->rsp;
-    }
-    return (uint64_t)frame + offsetof(irq_frame_t, rsp);
+    return frame->rsp;
 }
 
 void exception_dispatch(void* frame_ptr) {
@@ -223,6 +216,15 @@ void exception_dispatch(void* frame_ptr) {
          * fixes the mapping or terminates the user task. */
         vmm_page_fault_handler(err, cr2);
         return;
+    }
+
+    if (vector == 13) {
+        /* A fault on iretq leaves the attempted return frame directly above
+         * the exception frame. */
+        irq_frame_t* target = (irq_frame_t*)((uintptr_t)frame + sizeof(irq_frame_t));
+        serial_printf("[exc] iret target: int=%d rip=%lx cs=%lx rflags=%lx rsp=%lx ss=%lx\n",
+                      (int)target->int_no, target->rip, target->cs,
+                      target->rflags, target->rsp, target->ss);
     }
 
     if (exception_is_resumable(vector)) {

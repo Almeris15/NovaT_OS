@@ -125,8 +125,9 @@ target remote :1234
 
 **Known issues**: Page faults in user mode sometimes panic instead of being handled
 gracefully; DMA needs testing; there is no native Windows build path (use Docker or WSL).
-IRQ0 is unmasked when the scheduler starts, but `task_sleep_ms()` ignores its duration
-and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
+IRQ0 is unmasked when the scheduler starts; scheduler deadlines and QEMU fairness are
+verified by `make scheduler-test`, but physical scheduling and sync-primitive
+contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 
 ## Key Architecture Points
 
@@ -178,8 +179,9 @@ and fairness is unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   operations are read-only. Writes use an in-memory Phase 1 CoW path that never
   reaches disk.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
-  but fairness, general kernel-task context switching, and timer-based sleep/wakeup
-  are not established. `task_sleep_ms()` ignores its duration.
+  with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
+  60-second scheduler stress profile covered by `make scheduler-test`. Physical
+  timing and sync-primitive contention are unverified.
 - No AHCI, xHCI/USB, or functional NVMe driver; the NVMe source is a PCI probe stub.
   ATA is initialized but disk I/O and DMA are not release-tested.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies

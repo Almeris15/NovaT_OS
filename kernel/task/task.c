@@ -11,6 +11,7 @@
 #include <arch/x86_64/tss.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>
+#include <drivers/timer.h>
 #include <task/signal.h>
 
 /* Task list */
@@ -18,6 +19,7 @@ task_t* task_head = NULL;
 static task_t* task_tail = NULL;
 static task_t* current_task = NULL;
 static uint32_t next_pid = 1;
+static volatile int scheduler_waiting_for_wakeup;
 
 /* Task creation */
 task_t* task_create(const char* name) {
@@ -30,7 +32,7 @@ task_t* task_create(const char* name) {
     task->name[sizeof(task->name) - 1] = '\0';
     task->state = TASK_READY;
     task->priority = 10;
-    task->stack = (uint8_t*)malloc(8192);
+    task->stack = (uint8_t*)malloc(8192 + sizeof(irq_frame_t));
     if (!task->stack) {
         free(task);
         return NULL;
@@ -100,7 +102,10 @@ void task_block_current(void* wait_obj) {
 
 /* Unblock a task */
 void task_unblock(task_t* task) {
-    if (task) task->state = TASK_READY;
+    if (!task) return;
+    task->wake_tick = 0;
+    task->wait_obj = NULL;
+    task->state = TASK_READY;
 }
 
 /* Delete a task */
@@ -143,29 +148,67 @@ void task_list_all(void) {
             t->pid, t->name, t->state, t->priority, t->ring, t->page_table);
 }
 
-/* Next ready task after a given node (round-robin) */
+/* Next ready task after a given node (round-robin, priority ignored). */
 task_t* task_next_ready_after(task_t* start) {
     if (!task_head) return NULL;
     task_t* curr = start ? start->next : task_head;
     if (!curr) curr = task_head;
     task_t* first = curr;
     do {
-        if (curr->state == TASK_READY) return curr;
+        if (curr->state == TASK_READY && curr != start) return curr;
         curr = curr->next ? curr->next : task_head;
     } while (curr && curr != first);
     return NULL;
 }
 
-/* Next ready task - scans all tasks and returns the highest-priority READY one */
-task_t* task_next_ready(void) {
-    if (!task_head) return NULL;
+/* Pick the next task to run: highest priority among READY tasks, breaking ties
+ * round-robin by scanning after the caller. The caller is skipped so that a
+ * task never "reschedules" itself; it keeps running when nothing else is
+ * ready at its priority. */
+task_t* task_pick_next(task_t* current) {
+    uint32_t count = 0;
+    for (task_t* t = task_head; t; t = t->next) count++;
+    if (count == 0) return NULL;
+
+    task_t* start = (current && current->next) ? current->next : task_head;
     task_t* best = NULL;
-    for (task_t* t = task_head; t; t = t->next) {
-        if (t->state == TASK_READY && (!best || t->priority > best->priority))
+    task_t* t = start;
+    for (uint32_t seen = 0; seen < count; seen++) {
+        if (t != current && t->state == TASK_READY &&
+            (!best || t->priority > best->priority)) {
             best = t;
+        }
+        t = t->next ? t->next : task_head;
     }
     return best;
 }
+
+/* Next ready task - highest-priority READY task from the head of the list. */
+task_t* task_next_ready(void) {
+    return task_pick_next(NULL);
+}
+
+/* Wake every task whose sleep deadline has been reached. */
+void task_wake_expired(uint64_t now) {
+    for (task_t* t = task_head; t; t = t->next) {
+        if (t->state == TASK_BLOCKED && t->wake_tick != 0 &&
+            t->wake_tick <= now) {
+            t->wake_tick = 0;
+            t->wait_obj = NULL;
+            t->state = TASK_READY;
+        }
+    }
+}
+
+/* Wake a task blocked in sleep (or any wake queue) by PID. */
+void scheduler_wake(uint32_t pid) {
+    task_t* t = task_get(pid);
+    if (!t || t->state != TASK_BLOCKED) return;
+    t->wake_tick = 0;
+    t->wait_obj = NULL;
+    t->state = TASK_READY;
+}
+
 
 /* Jump into the first task (non-returning). */
 void scheduler_start(task_t* first_task) {
@@ -249,9 +292,28 @@ void scheduler_start(task_t* first_task) {
     }
 }
 
+/* Parentless tasks that exit (for example the embedded test program) cannot
+ * be waited on. Defer freeing them until the scheduler is running on another
+ * stack; freeing a stack that is still executing would corrupt the switch. */
+static task_t* pending_reap = NULL;
+
+static void task_reap_pending(void) {
+    if (!pending_reap || pending_reap == current_task) return;
+    if (pending_reap->state != TASK_EXITING) {
+        pending_reap = NULL;
+        return;
+    }
+    task_t* dead = pending_reap;
+    pending_reap = NULL;
+    task_delete(dead->pid);
+}
+
 /* Scheduler tick - called from timer IRQ handler to switch tasks */
 uint64_t scheduler_tick(irq_frame_t* frame) {
     if (!current_task) return 0;
+
+    task_reap_pending();
+    task_wake_expired(timer_get_ticks());
 
     /* Save current task's registers from the IRQ frame.
      * irq_frame_t layout matches stack: [0]=r15 ... [112]=rax [136]=rip ... */
@@ -272,38 +334,69 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
     current_task->context.rax = frame->rax;
     current_task->context.rip = frame->rip;
     current_task->context.rflags = frame->rflags;
-    /* The CPU pushes RSP and SS only on a privilege change. For a kernel
-     * interrupt the interrupted stack pointer is the address just above
-     * RFLAGS; reading frame->rsp would pick up unrelated caller data. */
+    /* Long-mode interrupt frames include the interrupted RSP even when the
+     * interrupt remains at the same privilege level. */
     if ((frame->cs & 3) == 3) {
         current_task->context.rsp = frame->rsp;
+    } else if (current_task->ring == 3 && current_task->state != TASK_EXITING) {
+        /* A ring-3 task yielded or blocked inside a syscall (the only way a
+         * kernel-CS tick reaches one, since IF is clear in syscall context).
+         * Resume it at the user instruction after `syscall`, not at the
+         * kernel address inside sys_yield(). */
+        current_task->context = current_task->syscall_context;
+        current_task->context.rax = current_task->syscall_retval;
     } else {
-        current_task->context.rsp = (uint64_t)frame + offsetof(irq_frame_t, rsp);
+        current_task->context.rsp = frame->rsp;
     }
     current_task->time_used++;
 
-    task_t* next = task_next_ready();
+    task_t* next = task_pick_next(current_task);
 
     if (!next) {
+        if (current_task->state == TASK_BLOCKED) {
+            task_t* waiting_task = current_task;
+            if (scheduler_waiting_for_wakeup) return 0;
+            scheduler_waiting_for_wakeup = 1;
+            while (waiting_task->state == TASK_BLOCKED) {
+                __asm__ __volatile__("sti\n\thlt\n\tcli" ::: "memory");
+            }
+            scheduler_waiting_for_wakeup = 0;
+            if (waiting_task->state == TASK_READY) {
+                waiting_task->state = TASK_RUNNING;
+            }
+            return 0;
+        }
+        if (current_task->state == TASK_EXITING) {
+            for (;;) __asm__ __volatile__("sti\n\thlt");
+        }
         current_task->state = TASK_RUNNING;
         return 0;
     }
 
     if (current_task->state == TASK_RUNNING &&
         next->priority < current_task->priority) {
-        current_task->state = TASK_RUNNING;
         return 0;
     }
 
-    if (current_task->state == TASK_RUNNING) current_task->state = TASK_READY;
-    current_task->time_used = 0;
+    task_t* prev = current_task;
+    scheduler_waiting_for_wakeup = 0;
+    if (prev->state == TASK_RUNNING) prev->state = TASK_READY;
+    prev->time_used = 0;
     next->state = TASK_RUNNING;
     current_task = next;
     task_t* next_task = next;
 
-    /* Switch page table if the next task has its own page table */
+    /* Switch page table if the next task has its own page table; kernel tasks
+     * must leave a user address space so its teardown cannot free the CR3
+     * that is still active. */
     if (next_task->page_table) {
         vmm_switch_page_table(next_task->page_table);
+    } else {
+        vmm_switch_page_table(vmm_kernel_page_table());
+    }
+    /* Defer the parentless exited task now that another stack is current. */
+    if (prev->state == TASK_EXITING && prev->parent == NULL) {
+        pending_reap = prev;
     }
     /* If switching to user mode, ensure TSS.RSP0 is set for privilege transitions */
     if (next_task->ring == 3 && next_task->stack) {
@@ -318,10 +411,10 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
         next_frame = (irq_frame_t*)((uint64_t)next_task->stack +
                                     next_task->stack_size - sizeof(irq_frame_t));
     } else {
-        /* A same-privilege iretq pops only RIP/CS/RFLAGS, so build the frame
-         * such that RSP after iretq lands exactly on the saved context RSP. */
-        next_frame = (irq_frame_t*)(next_task->context.rsp -
-                                    offsetof(irq_frame_t, rsp));
+        /* Kernel tasks need a full IRET frame, but their saved stack may be
+         * live. Use the reserved frame area above the usable task stack. */
+        next_frame = (irq_frame_t*)((uint64_t)next_task->stack +
+                                    next_task->stack_size);
     }
     next_frame->r15 = next_task->context.r15;
     next_frame->r14 = next_task->context.r14;
@@ -350,15 +443,32 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
 
     current_task = next_task;
 
+#ifdef SCHED_TRACE
+    serial_printf("[sched] -> %s pid=%d ring=%d stack=%lx-%lx ctxrsp=%lx frame=%lx rip=%lx cs=%lx rflags=%lx\n",
+                  next_task->name, (int)next_task->pid, (int)next_task->ring,
+                  (uint64_t)next_task->stack,
+                  (uint64_t)next_task->stack + next_task->stack_size,
+                  next_task->context.rsp, (uint64_t)next_frame,
+                  next_frame->rip, next_frame->cs, next_frame->rflags);
+#endif
     return (uint64_t)next_frame;
 }
 
-/* Sleep for ms milliseconds */
+/* Sleep for ms milliseconds using a tick deadline. */
 void task_sleep_ms(uint32_t ms) {
-    (void)ms;
     if (!current_task) return;
-    task_block_current((void*)NULL);
+
+    /* Convert to 100 Hz ticks, rounding up so a short sleep still yields. */
+    uint64_t wait_ticks = ((uint64_t)ms * 100 + 999) / 1000;
+    if (wait_ticks == 0) wait_ticks = 1;
+    uint64_t deadline = timer_get_ticks() + wait_ticks;
+
+    /* Block until the tick handler reaches the deadline. The scheduler
+     * resumes a ring-3 task at its captured user context. */
+    current_task->wake_tick = deadline;
+    task_block_current(NULL);
     sys_yield();
+    current_task->wake_tick = 0;
 }
 
 /* Set argc/argv for task */

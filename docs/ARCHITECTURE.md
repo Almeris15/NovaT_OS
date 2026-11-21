@@ -259,8 +259,9 @@ the shared kernel initialization after control reaches `kmain_init()`.
 | `shell` | 30 | Kernel | Interactive shell; started in the normal profile |
 | `hello` | 5 normally / 40 in test | User (ring 3) | Embedded ELF; `make test` starts it first |
 
-`task_sleep_ms()` currently ignores the requested duration and blocks without a timer
-wake deadline, so the example tasks are not evidence of working periodic sleep.
+`task_sleep_ms()` converts milliseconds to a rounded-up 100 Hz tick deadline.
+`make scheduler-test` verifies deadline wakeup, nanosleep rounding and bounds,
+timer-preemptive equal-priority fairness, and a 60-second stress run.
 
 ---
 
@@ -305,11 +306,10 @@ wake deadline, so the example tasks are not evidence of working periodic sleep.
 ### Interrupt Frame
 
 ```bash
-On a privilege change (ring 3 → ring 0), the CPU pushes SS, RSP, RFLAGS, CS, RIP.
-On an interrupt that stays at the same privilege level, it pushes only RFLAGS, CS,
-RIP. The stub adds the vector and error-code slots; the common handler saves the
-general-purpose registers. Consequently, the saved frame's RSP/SS fields are only
-hardware-provided for privilege-changing interrupts.
+In 64-bit mode, the CPU saves SS, RSP, RFLAGS, CS, and RIP for both privilege-
+changing and same-privilege interrupts. The stub adds vector and error-code slots;
+the common handler saves the general-purpose registers. This gives the scheduler
+the interrupted RSP for both user and kernel tasks.
 ```
 
 ### Timer IRQ Handler Flow
@@ -511,19 +511,19 @@ Save current context ──▶ task_next_ready()
              └──────▶ READY        └── task is then removed
 ```
 
-`task_sleep_ms(ms)` currently discards `ms`, marks the task blocked and yields. There
-is no timer wake-deadline processing in `scheduler_tick()`, so this sleep path does
-not wake automatically.
+`task_sleep_ms(ms)` records a rounded-up timer deadline and yields; the scheduler
+wakes the task when that deadline expires.
 
 ### Context Switch (Timer-Driven)
 
 1. Timer IRQ → `scheduler_tick(frame)`
 2. Save all GPRs from `irq_frame_t*` to `current_task->context`
-3. `task_next_ready()` → highest-priority READY task (ties follow task-list order)
+3. `task_pick_next(current_task)` → highest-priority READY task (equal priorities
+   are selected round-robin after the current task)
 4. If different task:
    - Switch page table if user mode (`vmm_switch_page_table`)
    - Update TSS.RSP0 for new task's kernel stack
-   - Build an interrupt frame on the selected task's stack
+   - Build a complete IRET frame without overwriting the selected task's live stack
    - Return new RSP → `irq_common` restores regs + `iretq`
 
 ### Scheduling Policy
@@ -531,11 +531,10 @@ not wake automatically.
 - **Priority-based** (0-255, higher = more important)
 - Each timer tick scans the task list for the highest-priority READY task.
 - A lower-priority READY task does not preempt a RUNNING task. Equal-priority
-  selection depends on task-list order; there is no priority aging or guaranteed
-  round-robin fairness.
+  tasks are selected round-robin after the current task; there is no priority aging.
 - `time_slice` is stored in the task structure but is not used by this selection path.
-- Timer-driven switching is exercised in the QEMU integration profile; general
-  kernel-task preemption and fairness are not established.
+- `make scheduler-test` verifies timer preemption and fairness for equal-priority
+  user tasks, kernel-task switching, deadline wakeups, and a 60-second QEMU stress run.
 
 ### Process Groups & Sessions
 
@@ -915,7 +914,7 @@ typedef struct task {
     uint32_t time_slice;        /* Present in the structure; not used by scheduler_tick() */
     uint32_t time_used;
     uint8_t ring;               /* 0=kernel, 3=user */
-    uint64_t wake_tick;         /* Present, but timer wake processing is not implemented */
+    uint64_t wake_tick;         /* Timer deadline for a blocked task, or zero */
     void* wait_obj;
     struct task* wait_next;
     struct task* parent;
@@ -954,13 +953,12 @@ typedef struct irq_frame {
     uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
     uint64_t int_no, err_code;
     uint64_t rip, cs, rflags;
-    uint64_t rsp, ss;           /* Hardware provides these on privilege change */
+    uint64_t rsp, ss;           /* Hardware-saved in long mode */
 } irq_frame_t;
 ```
 
-For a same-privilege IRQ, the CPU does not push `rsp` and `ss`; their corresponding
-struct fields are not valid hardware-saved values on that path. Kernel-task timer
-context switching is not independently validated.
+The RSP/SS fields are present for same-privilege and privilege-changing events;
+kernel task context switches are exercised by `make scheduler-test`.
 
 ### CPU Context (`kernel/task/task.h`)
 

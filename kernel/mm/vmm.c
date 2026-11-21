@@ -582,6 +582,10 @@ page_table_t* vmm_get_current_page_table(void) {
     return &current_page_table_storage;
 }
 
+page_table_t* vmm_kernel_page_table(void) {
+    return kernel_page_table;
+}
+
 #define MAX_USER_STACK_SIZE (8 * 1024 * 1024)  /* 8MB max stack */
 
 static void terminate_user_memory_fault(int signal, const char* reason) {

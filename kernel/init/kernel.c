@@ -8,6 +8,7 @@
 #include <mm/heap.h>
 #include <drivers/keyboard.h>
 #include <task/task.h>
+#include <task/schedtest.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/apic.h>
@@ -34,11 +35,14 @@ void scheduler_bootstrap(void);
 #if MEMORY_TEST
 extern char _mtest_embed_start[];
 extern char _mtest_embed_end[];
+#elif SCHEDULER_TEST
+extern char _stest_embed_start[];
+extern char _stest_embed_end[];
 #else
 extern char _hello_embed_start[];
 extern char _hello_embed_end[];
 #endif
-#include "shell.h"
+#include <shell/shell.h>
 #include <task/signal.h>
 #include <fs/devfs.h>
 #include <fs/vfs.h>
@@ -119,6 +123,19 @@ static void idle_task(void) {
     for (;;) {
         __asm__ __volatile__("hlt");
     }
+}
+
+/* Boot-time subsystem status: required failures are fatal to the committed
+ * boot path, optional failures are reported and ignored. */
+typedef enum {
+    BOOT_REQUIRED = 0,
+    BOOT_OPTIONAL = 1,
+} boot_requirement_t;
+
+static void boot_report(const char* name, boot_requirement_t requirement, int ok) {
+    serial_printf("[init] subsystem %s: %s %s\n", name,
+                  requirement == BOOT_REQUIRED ? "required" : "optional",
+                  ok ? "ready" : "failed");
 }
 
 static void blinker_task(void) {
@@ -308,11 +325,15 @@ void kmain_init(const boot_params_t* boot_params) {
     syscall_init();
     serial_puts("[init] syscall_init done\n");
 
-    /* Initialize block cache and ATA driver */
+    /* Initialize block cache and ATA driver. Storage is optional: a machine
+     * with no disk must still reach the shell. */
     block_cache_init();
     block_init();
-    ata_init();
-    ata_register_block_device("ata0");
+    int storage_ready = ata_init();
+    if (storage_ready) {
+        ata_register_block_device("ata0");
+    }
+    boot_report("storage", BOOT_OPTIONAL, storage_ready);
 
     /* Initialize filesystems now that heap is available */
 #ifndef MINIMAL
@@ -356,6 +377,13 @@ void kmain_init(const boot_params_t* boot_params) {
             serial_puts("[timer] LAPIC timer unavailable; keeping the PIT\n");
         }
     }
+    boot_report("timer", BOOT_REQUIRED, 1);
+
+    /* Summarize the required services that were initialized above. */
+    boot_report("vfs", BOOT_REQUIRED, 1);
+#ifndef MINIMAL
+    boot_report("devfs", BOOT_REQUIRED, 1);
+#endif
 
 #if defined(INTERRUPT_TEST) && INTERRUPT_TEST
     serial_puts("[init] running interrupt self-test\n");
@@ -446,6 +474,8 @@ void scheduler_bootstrap(void) {
      * to avoid CR3 issues during early boot */
     kgdb_init();
 
+    scheduler_selftest();
+
     task_t* idle = task_create("idle");
     task_set_entry(idle, idle_task);
     idle->priority = 1;
@@ -471,6 +501,9 @@ void scheduler_bootstrap(void) {
 #if MEMORY_TEST
     task_t* user_task = load_embedded_user_task("mtest", _mtest_embed_start,
                                                 _mtest_embed_end, 40);
+#elif SCHEDULER_TEST
+    task_t* user_task = load_embedded_user_task("stest", _stest_embed_start,
+                                                _stest_embed_end, 40);
 #elif USERMODE_TEST
     task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
                                                 _hello_embed_end, 40);
@@ -489,6 +522,9 @@ void scheduler_bootstrap(void) {
     serial_puts("[kernel] Starting scheduler tasks...\r\n");
 #if MEMORY_TEST
     serial_puts("[test] starting embedded mtest in ring 3\n");
+    scheduler_start(user_task ? user_task : sh);
+#elif SCHEDULER_TEST
+    serial_puts("[test] starting embedded stest in ring 3\n");
     scheduler_start(user_task ? user_task : sh);
 #elif USERMODE_TEST
     serial_puts("[test] starting embedded hello in ring 3\n");

@@ -2,39 +2,34 @@
 #define _TASK_SCHEDULER_H
 
 #include <stdint.h>
+#include <task/task.h>
 
-/* Scheduler public API */
+/* Scheduler public API.
+ *
+ * Ticks are driven by the timer IRQ at SCHEDULER_HZ (100 Hz). Blocking calls
+ * set a deadline in ticks and the tick handler wakes them when it expires. */
+
+#define SCHEDULER_HZ 100
 
 typedef enum {
-    SCHED_POLICY_RR = 0,      /* Round-robin */
-    SCHED_POLICY_PRIORITY = 1, /* Priority-based */
+    SCHED_POLICY_RR = 0,       /* Round-robin among the highest ready priority */
+    SCHED_POLICY_PRIORITY = 1, /* Strict priority (current implementation) */
 } sched_policy_t;
 
-/* Initialize scheduler */
-void scheduler_init(void);
+/* Enter the first task; does not return. */
+void scheduler_start(task_t* first_task);
 
-/* Start scheduling (never returns) */
-void scheduler_start(void) __attribute__((noreturn));
+/* Timer/IRQ hook: save the frame, wake sleepers, and return the frame to
+ * resume (possibly another task's). */
+uint64_t scheduler_tick(irq_frame_t* frame);
 
-/* Get current task ID */
-uint32_t scheduler_current_pid(void);
+/* Choose the highest-priority READY task, round-robin from `current`. */
+task_t* task_pick_next(task_t* current);
 
-/* Yield CPU voluntarily */
-void scheduler_yield(void);
+/* Wake tasks whose wake_tick deadline is at or before `now`. */
+void task_wake_expired(uint64_t now);
 
-/* Set scheduling policy */
-void scheduler_set_policy(sched_policy_t policy);
-
-/* Get current scheduling policy */
-sched_policy_t scheduler_get_policy(void);
-
-/* Timer tick handler (called from IRQ) */
-void scheduler_tick(void);
-
-/* Wake up a sleeping task */
+/* Wake a blocked task by PID (clears its sleep deadline). */
 void scheduler_wake(uint32_t pid);
 
-/* Put current task to sleep for ms milliseconds */
-void scheduler_sleep_ms(uint32_t ms);
-
-#endif
+#endif /* _TASK_SCHEDULER_H */

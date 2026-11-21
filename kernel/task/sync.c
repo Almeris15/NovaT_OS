@@ -1,11 +1,22 @@
 #include "sync.h"
 #include <task/task.h>
 #include <drivers/serial.h>
+#include <arch/x86_64/syscall.h>
 #include <stddef.h>
 
 /* x86_64 pause hint */
 static inline void cpu_pause(void) {
     __asm__ __volatile__("pause" ::: "memory");
+}
+
+static inline uint64_t irq_save_disable(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags) {
+    if (flags & (1ULL << 9)) __asm__ __volatile__("sti" ::: "memory");
 }
 
 /* Spinlock implementation */
@@ -44,17 +55,24 @@ void mutex_init(mutex_t* m) {
 
 void mutex_lock(mutex_t* m) {
     for (;;) {
+        uint64_t flags = irq_save_disable();
         spin_lock(&m->lock);
+        task_t* current = task_current();
+        if (m->owner == current && current) {
+            spin_unlock(&m->lock);
+            irq_restore(flags);
+            return;
+        }
         if (m->owner == NULL) {
-            task_t* current = task_current();
             m->owner = current ? current : (task_t*)1; /* Sentinel when scheduler not ready */
             spin_unlock(&m->lock);
+            irq_restore(flags);
             return;
         }
 
-        task_t* current = task_current();
         if (!current) {
             spin_unlock(&m->lock);
+            irq_restore(flags);
             cpu_pause();
             continue;
         }
@@ -66,14 +84,16 @@ void mutex_lock(mutex_t* m) {
         } else {
             m->wait_head = m->wait_tail = current;
         }
-        spin_unlock(&m->lock);
-
         task_block_current(m);
+        spin_unlock(&m->lock);
+        irq_restore(flags);
+        sys_yield();
     }
 }
 
 int mutex_try_lock(mutex_t* m) {
     int ret = -1;
+    uint64_t flags = irq_save_disable();
     spin_lock(&m->lock);
     if (m->owner == NULL) {
         task_t* current = task_current();
@@ -81,16 +101,19 @@ int mutex_try_lock(mutex_t* m) {
         ret = 0;
     }
     spin_unlock(&m->lock);
+    irq_restore(flags);
     return ret;
 }
 
 void mutex_unlock(mutex_t* m) {
+    uint64_t flags = irq_save_disable();
     spin_lock(&m->lock);
     
     /* Sanity check: only the owner should unlock */
     task_t* current = task_current();
     if (m->owner && m->owner != current && m->owner != (task_t*)1) {
         spin_unlock(&m->lock);
+        irq_restore(flags);
         /* Log warning but do not unlock if not the owner */
         if (current) {
             serial_printf("[sync] WARNING: Task %d tried to unlock mutex owned by %p\n", current->pid, (void*)m->owner);
@@ -108,9 +131,11 @@ void mutex_unlock(mutex_t* m) {
         m->owner = t;
         spin_unlock(&m->lock);
         task_unblock(t);
+        irq_restore(flags);
     } else {
         m->owner = NULL;
         spin_unlock(&m->lock);
+        irq_restore(flags);
     }
 }
 
@@ -125,21 +150,25 @@ void semaphore_init(semaphore_t* s, int32_t initial) {
 
 int semaphore_try_wait(semaphore_t* s) {
     int ret = -1;
+    uint64_t flags = irq_save_disable();
     spin_lock(&s->lock);
     if (s->count > 0) {
         s->count--;
         ret = 0;
     }
     spin_unlock(&s->lock);
+    irq_restore(flags);
     return ret;
 }
 
 int semaphore_wait(semaphore_t* s) {
     for (;;) {
+        uint64_t flags = irq_save_disable();
         spin_lock(&s->lock);
         if (s->count > 0) {
             s->count--;
             spin_unlock(&s->lock);
+            irq_restore(flags);
             return 0;
         }
 
@@ -147,6 +176,7 @@ int semaphore_wait(semaphore_t* s) {
         if (!current) {
             /* No scheduler yet: fall back to spinning */
             spin_unlock(&s->lock);
+            irq_restore(flags);
             cpu_pause();
             continue;
         }
@@ -158,14 +188,17 @@ int semaphore_wait(semaphore_t* s) {
         } else {
             s->wait_head = s->wait_tail = current;
         }
-        spin_unlock(&s->lock);
-
         task_block_current(s);
+        spin_unlock(&s->lock);
+        irq_restore(flags);
+        sys_yield();
     }
 }
 
 void semaphore_signal(semaphore_t* s) {
+    uint64_t flags = irq_save_disable();
     spin_lock(&s->lock);
+    s->count++;
     if (s->wait_head) {
         task_t* t = s->wait_head;
         s->wait_head = t->wait_next;
@@ -175,8 +208,9 @@ void semaphore_signal(semaphore_t* s) {
         t->wait_next = NULL;
         spin_unlock(&s->lock);
         task_unblock(t);
+        irq_restore(flags);
     } else {
-        s->count++;
         spin_unlock(&s->lock);
+        irq_restore(flags);
     }
 }

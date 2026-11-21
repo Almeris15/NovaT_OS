@@ -1,4 +1,4 @@
-#include "shell.h"
+#include <shell/shell.h>
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
