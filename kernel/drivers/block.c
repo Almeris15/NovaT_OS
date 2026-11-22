@@ -1,11 +1,10 @@
 #include <drivers/block.h>
 #include <drivers/serial.h>
-#include <mm/heap.h>
 #include <string.h>
 
-#define BLOCK_MAX_DEVICES 4
+#define BLOCK_MAX_DEVICES 8
 
-static block_device_t* devices[BLOCK_MAX_DEVICES];
+static block_device_t devices[BLOCK_MAX_DEVICES];
 static int device_count = 0;
 
 void block_init(void) {
@@ -14,31 +13,31 @@ void block_init(void) {
     device_count = 0;
 }
 
-int block_register(const char* name, block_ops_t* ops, uint32_t sector_size) {
-    if (!name || !ops) return -1;
-    
+int block_register(const char* name, block_ops_t* ops, void* ctx, uint32_t sector_size) {
+    if (!name || !ops || sector_size == 0) return -1;
+
     if (device_count >= BLOCK_MAX_DEVICES) {
         serial_puts("[block] Too many block devices\n");
         return -1;
     }
-    
-    block_device_t* dev = (block_device_t*)malloc(sizeof(block_device_t));
-    if (!dev) return -1;
-    
-    dev->name = name;
+
+    block_device_t* dev = &devices[device_count];
+    memset(dev, 0, sizeof(*dev));
+    strncpy(dev->name, name, BLOCK_NAME_MAX - 1);
+    dev->name[BLOCK_NAME_MAX - 1] = '\0';
     dev->ops = ops;
+    dev->ctx = ctx;
     dev->sector_size = sector_size;
-    
+
     if (ops->get_size) {
-        dev->sector_count = ops->get_size();
+        dev->sector_count = ops->get_size(ctx);
     }
-    
-    devices[device_count++] = dev;
+
+    device_count++;
 
     serial_puts("[block] Registered block device: ");
-    serial_puts(name);
+    serial_puts(dev->name);
     serial_puts(" sectors=");
-    /* Print sector count manually */
     {
         char buf[24];
         int idx = 0;
@@ -52,61 +51,96 @@ int block_register(const char* name, block_ops_t* ops, uint32_t sector_size) {
     return 0;
 }
 
-static block_device_t* block_get_device(const char* name) {
+int block_get_count(void) {
+    return device_count;
+}
+
+const char* block_get_name(int index) {
+    if (index < 0 || index >= device_count) return NULL;
+    return devices[index].name;
+}
+
+uint32_t block_get_sector_size(const char* device) {
     for (int i = 0; i < device_count; i++) {
-        if (devices[i] && strcmp(devices[i]->name, name) == 0) {
-            return devices[i];
+        if (strcmp(devices[i].name, device) == 0) {
+            return devices[i].sector_size;
+        }
+    }
+    return 0;
+}
+
+static block_device_t* block_get_device(const char* name) {
+    if (!name) return NULL;
+    for (int i = 0; i < device_count; i++) {
+        if (strcmp(devices[i].name, name) == 0) {
+            return &devices[i];
         }
     }
     return NULL;
 }
 
+static int block_range_ok(const block_device_t* dev, uint32_t lba, uint16_t count) {
+    if (dev->sector_count == 0) return 1;
+    if (count == 0) return 0;
+    return ((uint64_t)lba + count) <= dev->sector_count;
+}
+
 int block_read(const char* device, uint32_t lba, uint16_t count, void* buffer) {
     if (!device || !buffer) return -1;
-    
+
     block_device_t* dev = block_get_device(device);
     if (!dev) {
         serial_printf("[block] Device not found: %s\n", device);
         return -1;
     }
-    
+
     if (!dev->ops->read) {
         serial_puts("[block] Read not supported\n");
         return -1;
     }
-    
-    return dev->ops->read(lba, count, buffer);
+
+    if (!block_range_ok(dev, lba, count)) {
+        serial_printf("[block] Read out of range: %s lba=%u count=%u\n", device, lba, count);
+        return -1;
+    }
+
+    return dev->ops->read(dev->ctx, lba, count, buffer);
 }
 
 int block_write(const char* device, uint32_t lba, uint16_t count, const void* buffer) {
     if (!device || !buffer) return -1;
-    
+
     block_device_t* dev = block_get_device(device);
     if (!dev) {
         serial_printf("[block] Device not found: %s\n", device);
         return -1;
     }
-    
+
     if (!dev->ops->write) {
         serial_puts("[block] Write not supported\n");
         return -1;
     }
-    
-    return dev->ops->write(lba, count, (void*)buffer);
+
+    if (!block_range_ok(dev, lba, count)) {
+        serial_printf("[block] Write out of range: %s lba=%u count=%u\n", device, lba, count);
+        return -1;
+    }
+
+    return dev->ops->write(dev->ctx, lba, count, buffer);
 }
 
 uint64_t block_get_size(const char* device) {
     block_device_t* dev = block_get_device(device);
     if (!dev) return 0;
-    
+
     return dev->sector_count;
 }
 
 int block_sync(const char* device) {
     block_device_t* dev = block_get_device(device);
     if (!dev) return -1;
-    
+
     if (!dev->ops->sync) return 0;
-    
-    return dev->ops->sync();
+
+    return dev->ops->sync(dev->ctx);
 }

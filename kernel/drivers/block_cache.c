@@ -58,18 +58,16 @@ static int cache_find_victim(void) {
 }
 
 /* Write back dirty entry to device */
-static void cache_writeback(int index) {
-    if (!(cache[index].flags & CACHE_FLAG_DIRTY)) return;
-    
-    for (int i = 0; i < 4; i++) {  /* BLOCK_MAX_DEVICES from block.c */
-        /* We can't access devices[] directly, so use block_write */
-        if (block_write(cache[index].device, cache[index].lba, 1, cache[index].data) > 0) {
-            cache[index].flags &= ~CACHE_FLAG_DIRTY;
-            serial_printf("[bcache] Writeback: %s LBA %u\n", cache[index].device, cache[index].lba);
-            return;
-        }
+static int cache_writeback(int index) {
+    if (!(cache[index].flags & CACHE_FLAG_DIRTY)) return 0;
+
+    if (block_write(cache[index].device, cache[index].lba, 1, cache[index].data) > 0) {
+        cache[index].flags &= ~CACHE_FLAG_DIRTY;
+        serial_printf("[bcache] Writeback: %s LBA %u\n", cache[index].device, cache[index].lba);
+        return 0;
     }
     serial_printf("[bcache] Writeback FAILED: %s LBA %u\n", cache[index].device, cache[index].lba);
+    return -1;
 }
 
 int block_cache_read(const char* device, uint32_t lba, void* buffer) {
@@ -101,6 +99,7 @@ int block_cache_read(const char* device, uint32_t lba, void* buffer) {
     }
     
     strncpy(cache[index].device, device, sizeof(cache[index].device) - 1);
+    cache[index].device[sizeof(cache[index].device) - 1] = '\0';
     cache[index].lba = lba;
     memcpy(cache[index].data, buffer, BLOCK_CACHE_SECTOR_SIZE);
     cache[index].flags = CACHE_FLAG_VALID;
@@ -134,6 +133,7 @@ int block_cache_write(const char* device, uint32_t lba, const void* buffer) {
     }
     
     strncpy(cache[index].device, device, sizeof(cache[index].device) - 1);
+    cache[index].device[sizeof(cache[index].device) - 1] = '\0';
     cache[index].lba = lba;
     memcpy(cache[index].data, buffer, BLOCK_CACHE_SECTOR_SIZE);
     cache[index].flags = CACHE_FLAG_VALID | CACHE_FLAG_DIRTY;
@@ -144,15 +144,20 @@ int block_cache_write(const char* device, uint32_t lba, const void* buffer) {
 
 int block_cache_sync(const char* device) {
     if (!device) return -1;
-    
+
     int synced = 0;
     for (int i = 0; i < BLOCK_CACHE_SIZE; i++) {
         if ((cache[i].flags & CACHE_FLAG_VALID) &&
             (cache[i].flags & CACHE_FLAG_DIRTY) &&
             strcmp(cache[i].device, device) == 0) {
-            cache_writeback(i);
-            synced++;
+            if (cache_writeback(i) == 0) synced++;
         }
+    }
+
+    /* Push the device's own write cache to the medium as well. */
+    if (block_sync(device) != 0) {
+        serial_printf("[bcache] Device sync FAILED: %s\n", device);
+        return -1;
     }
     return synced;
 }

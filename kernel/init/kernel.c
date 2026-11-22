@@ -19,6 +19,8 @@
 #include <mm/vmm.h>
 #include <mm/memtest.h>
 #include <drivers/ata.h>
+#include <drivers/ahci.h>
+#include <drivers/storagetest.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
@@ -325,15 +327,24 @@ void kmain_init(const boot_params_t* boot_params) {
     syscall_init();
     serial_puts("[init] syscall_init done\n");
 
-    /* Initialize block cache and ATA driver. Storage is optional: a machine
-     * with no disk must still reach the shell. */
+    /* Initialize block cache and storage transports. Storage is optional: a
+     * machine with no disk must still reach the shell. ATA covers the legacy
+     * IDE profile and AHCI covers q35/SATA. */
     block_cache_init();
     block_init();
-    int storage_ready = ata_init();
-    if (storage_ready) {
-        ata_register_block_device("ata0");
+    int ata_ready = ata_init();
+    if (ata_ready > 0) {
+        ata_register_block_devices();
     }
-    boot_report("storage", BOOT_OPTIONAL, storage_ready);
+    int ahci_ready = ahci_init();
+    if (ahci_ready > 0) {
+        ahci_register_block_devices();
+    }
+    boot_report("storage", BOOT_OPTIONAL, (ata_ready > 0 || ahci_ready > 0) ? 1 : 0);
+
+#if defined(STORAGE_TEST) && STORAGE_TEST
+    storage_selftest();
+#endif
 
     /* Initialize filesystems now that heap is available */
 #ifndef MINIMAL

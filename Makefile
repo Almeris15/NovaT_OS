@@ -29,6 +29,7 @@ MEMORY_BUILD_DIR ?= $(BUILD_DIR)/memory
 # Dedicated trees for the scheduler and optional-storage profiles.
 SCHEDULER_BUILD_DIR ?= $(BUILD_DIR)/scheduler
 STORAGE_BUILD_DIR ?= $(BUILD_DIR)/storage
+STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -89,6 +90,10 @@ STORAGE_ABSENT ?= 0
 ifneq ($(filter 0 1,$(STORAGE_ABSENT)),$(STORAGE_ABSENT))
 $(error STORAGE_ABSENT must be 0 or 1)
 endif
+STORAGE_TEST ?= 0
+ifneq ($(filter 0 1,$(STORAGE_TEST)),$(STORAGE_TEST))
+$(error STORAGE_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -112,6 +117,7 @@ CFLAGS += -DINTERRUPT_TEST=$(INTERRUPT_TEST)
 CFLAGS += -DMEMORY_TEST=$(MEMORY_TEST)
 CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
 CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
+CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -133,10 +139,10 @@ TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_D
 	$(TASK_DIR)/schedtest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
-DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
+DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
@@ -169,9 +175,9 @@ STEST_EMBED_O := $(BUILD_DIR)/stest_embed.o
 # ld -r -b binary derives symbols from the full input path, so the objcopy
 # renames must follow BUILD_DIR (the default 'build' and the interrupt
 # profile's 'build/interrupt' produce different symbol names).
-HELLO_EMBED_SYMS := $(subst /,_,$(HELLO_ELF))
-MTEST_EMBED_SYMS := $(subst /,_,$(MTEST_ELF))
-STEST_EMBED_SYMS := $(subst /,_,$(STEST_ELF))
+HELLO_EMBED_SYMS := $(subst -,_,$(subst /,_,$(HELLO_ELF)))
+MTEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(MTEST_ELF)))
+STEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(STEST_ELF)))
 
 # The normal image embeds hello; the test profiles embed their own program so
 # the kernel has no unused user image.
@@ -245,6 +251,8 @@ RECORD_VERSIONS_MEMORY = BUILD_DIR='$(MEMORY_BUILD_DIR)' $(RECORD_VERSIONS_ENV) 
 RECORD_VERSIONS_SCHEDULER = BUILD_DIR='$(SCHEDULER_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_STORAGE = BUILD_DIR='$(STORAGE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_STORAGE_TEST = BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -509,6 +517,17 @@ storage-absent-test:
 	@$(MAKE) BUILD_DIR='$(STORAGE_BUILD_DIR)' STORAGE_ABSENT=1 all
 	@TEST_TARGET=storage-absent-test $(RECORD_VERSIONS_STORAGE)
 	@BUILD_DIR='$(STORAGE_BUILD_DIR)' OS_IMG='$(STORAGE_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-absent-test.sh
+
+# K2a storage transport test. Rebuilds with STORAGE_TEST=1, attaches a
+# deterministic fixture as the second IDE/SATA drive, and boots `pc` (ATA PIO
+# and bus-master DMA) and `q35` (AHCI). The kernel self-test must read the
+# fixture, exercise the transport and block cache, and write the scratch
+# region; the host then verifies the image.
+.PHONY: storage-test
+storage-test:
+	@$(MAKE) BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' STORAGE_TEST=1 all
+	@TEST_TARGET=storage-test $(RECORD_VERSIONS_STORAGE_TEST)
+	@BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-test.sh
 
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
