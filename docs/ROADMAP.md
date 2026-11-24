@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-23
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -106,18 +106,18 @@ Parallel work:
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
-| G5 Storage read | `make storage-test` | Planned | Mount and read a Btrfs fixture through ATA/AHCI |
+| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent. Btrfs mount is not covered yet. |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
 
-CI runs G0–G4 and G1b/G1c on every push: build and toolchain-lock check, then one
-job each for `make test`, `make uefi-smoke-test`, `make uefi-map-test`,
-`make bootloader-test`, `make acpi-test`, `make platform-test`, and
-`make interrupt-test`. G5 and the remaining gates are added when their targets
-exist.
+CI runs G0–G4, G1b/G1c, and the active G5 storage gate on every push: build and
+toolchain-lock check, then one job each for `make test`, `make uefi-smoke-test`,
+`make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`,
+`make interrupt-test`, and `make storage-test`. The remaining gates are added when
+their targets exist.
 
 ## P — Platform and boot
 
@@ -273,16 +273,22 @@ pass; the scheduler test also passes with `SCHEDULER_STRESS_SECONDS=60`.
 
 ### K2a — ATA and AHCI
 
-**State:** ATA is initialized and registered; disk I/O and DMA are not release-tested;
-AHCI is absent.
+**State:** Complete for the `pc` (ATA PIO and bus-master DMA) and `q35` (AHCI)
+QEMU profiles. Both transports are probed at boot, register their drives with the
+block layer, and are exercised by `make storage-test`; NVMe remains out of the
+committed storage path.
 
-- [ ] ATA PIO read/write verification against a fixture image.
-- [ ] Bus-master DMA verification.
-- [ ] AHCI driver and `q35` profile.
-- [ ] Block-cache read/write assertions.
+- [x] ATA PIO read/write verification against a fixture image.
+- [x] Bus-master DMA verification.
+- [x] AHCI driver and `q35` profile.
+- [x] Block-cache read/write assertions.
 
-**Acceptance:** Planned G5 reads the fixture through the block cache; `q35` boots
-from AHCI. NVMe remains out of the committed storage path until AHCI passes.
+**Acceptance:** `make storage-test` writes and re-reads the scratch region through
+both transports, verifies on the host that the read-only fixture sectors are
+unchanged, exercises transfers larger than one 256-sector command, and asserts
+cache hit/invalidate/writeback/eviction semantics on `pc` and `q35`;
+`make storage-absent-test` still reaches the shell. NVMe remains out of the
+committed storage path until the S-track Btrfs work needs it.
 
 ### K2b — USB
 
@@ -301,7 +307,8 @@ from AHCI. NVMe remains out of the committed storage path until AHCI passes.
 ### S0 — Btrfs read path
 
 **State:** Btrfs is registered with VFS but not mounted; tree code is read-only;
-reads are unverified.
+Btrfs reads are unverified even though the ATA/AHCI block path beneath them is
+covered by `make storage-test`.
 
 - [ ] Fixture image generator with known files and metadata.
 - [ ] Mount read-only at `/` (or `/disk`), validate the superblock, reject
@@ -310,7 +317,9 @@ reads are unverified.
 - [ ] Shell assertions: `ls`, `cat`, `stat`.
 - [ ] Corrupt or unsupported images fail safely with diagnostics.
 
-**Acceptance:** Planned G5 passes; a corrupt fixture is rejected without panic.
+**Acceptance:** A Btrfs fixture mounts read-only, `ls`/`cat`/`stat` succeed, and a
+corrupt fixture is rejected without panic. The raw transport path beneath it is
+already covered by G5 (`make storage-test`).
 
 ### S1 — On-disk transactions
 
@@ -537,11 +546,13 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-19 | P4 centralizes interrupt completion in a C dispatcher (`exception_dispatch`/`irq_dispatch`): the dispatcher preserves the full register frame, sends slave-then-master PIC EOI (or LAPIC EOI), and owns per-IRQ and spurious counters. Spurious detection is limited to IRQ7/IRQ15 through the PIC in-service register so software `int $0x20` yields remain valid. |
 | 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
 | 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
+| 2026-11-23 | K2a maps the AHCI ABAR uncached at its direct-map alias in the kernel half instead of identity-mapping it, so user address spaces never inherit a supervisor MMIO mapping. Bus-master IDE PRD entries stay 32-bit, so buffers whose physical range exceeds 4 GiB are rejected rather than truncated. The storage self-test writes only fixture LBAs 1024–1039 and the host verifies the read-only sectors are unchanged. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, a range-checked block-device layer, and a 64-entry write-back block cache; `make storage-test` verifies fixture reads/writes, transfers above the 256-sector command limit, and cache hit/invalidate/writeback/eviction behavior, while `make storage-absent-test` keeps the storage-absent boot path. Hardened PRD/PRDT limits, CAP.NP port decoding, DMA completion checks, AHCI link polling, and dirty-eviction error handling. |
 | 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
 | 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
 | 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |

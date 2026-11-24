@@ -100,12 +100,14 @@ make debug        # Launch paused for GDB (port 1234)
 - `make acpi-test` compiles the kernel ACPI parser for the host with synthetic RSDP/RSDT/XSDT/MADT/TPM2/HPET fixtures; malformed checksums, lengths, and MADT entries must be rejected with diagnostics
 - `make platform-test` boots the image on SeaBIOS `pc` and `q35`, requires LAPIC/I/O APIC reporting and the PIC-fallback marker, and asserts that PCI enumeration finds the host bridge, VGA, and an injected `pci-testdev` (1b36:0005)
 - `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, and `make memory-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, and `make memory-test`; each job uploads its logs and provenance
+- `make storage-test` builds with `STORAGE_TEST=1` and boots a two-disk fixture on `pc` (ATA PIO + bus-master DMA) and `q35` (AHCI), requiring fixture read/write, a >256-sector transfer, and cache hit/invalidate/writeback/eviction markers; the host then verifies the read-only fixture sectors are unchanged
+- `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires `[shell] ready` with no block device registered
+- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and `make storage-absent-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, and `make storage-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
-Planned gates that do not exist yet (do not cite them as passing): `make storage-test`,
+Planned gates that do not exist yet (do not cite them as passing):
 `make storage-crash-test`, `make secureboot-test`, `make measured-boot-test`,
 `make usb-test`.
 
@@ -182,8 +184,9 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
   timing and sync-primitive contention are unverified.
-- No AHCI, xHCI/USB, or functional NVMe driver; the NVMe source is a PCI probe stub.
-  ATA is initialized but disk I/O and DMA are not release-tested.
+- AHCI is verified on the `q35` QEMU profile and ATA PIO/bus-master DMA on `pc`
+  (`make storage-test`); physical disks, hotplug, and DMA above 4 GiB are untested.
+  There is no xHCI/USB driver, and the NVMe source is a PCI probe stub.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
   QEMU-injected PS/2 scancodes end-to-end; physical keyboards are untested.
 - No Secure Boot signing, TPM driver, or measured boot.

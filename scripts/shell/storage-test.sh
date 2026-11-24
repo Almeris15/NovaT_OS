@@ -153,6 +153,7 @@ run_profile() {
     require_marker "$serial_log" "[storagetest] ahci write PASS"
   fi
 
+  require_marker "$serial_log" "[storagetest] chunk read PASS"
   require_marker "$serial_log" "[storagetest] cache hit PASS"
   require_marker "$serial_log" "[storagetest] cache invalidate PASS"
   require_marker "$serial_log" "[storagetest] cache dirty writeback PASS"

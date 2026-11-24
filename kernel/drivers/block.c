@@ -16,6 +16,15 @@ void block_init(void) {
 int block_register(const char* name, block_ops_t* ops, void* ctx, uint32_t sector_size) {
     if (!name || !ops || sector_size == 0) return -1;
 
+    /* Re-registering a name would create a second entry that no lookup can
+     * reach; reject it instead of silently shadowing the first device. */
+    for (int i = 0; i < device_count; i++) {
+        if (strcmp(devices[i].name, name) == 0) {
+            serial_printf("[block] Duplicate block device name: %s\n", name);
+            return -1;
+        }
+    }
+
     if (device_count >= BLOCK_MAX_DEVICES) {
         serial_puts("[block] Too many block devices\n");
         return -1;
@@ -80,8 +89,10 @@ static block_device_t* block_get_device(const char* name) {
 }
 
 static int block_range_ok(const block_device_t* dev, uint32_t lba, uint16_t count) {
-    if (dev->sector_count == 0) return 1;
     if (count == 0) return 0;
+    if (dev->sector_count == 0) return 1;
+    /* The transfer API uses 32-bit LBAs; reject ranges that would wrap. */
+    if ((uint64_t)lba + count > 0xFFFFFFFFULL) return 0;
     return ((uint64_t)lba + count) <= dev->sector_count;
 }
 

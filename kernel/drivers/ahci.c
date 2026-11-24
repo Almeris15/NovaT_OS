@@ -7,8 +7,17 @@
 #include <mm/vmm.h>
 #include <string.h>
 
+#ifndef STORAGE_ABSENT
+#define STORAGE_ABSENT 0
+#endif
+
 #define AHCI_MAX_PORTS 32
 #define AHCI_TIMEOUT   10000000
+#define AHCI_DETECT_TIMEOUT 20000
+#define AHCI_LINK_TIMEOUT   200000
+/* The command table is 4096 bytes; the register FIS and ACMD areas take the
+ * first 0x80 bytes, leaving room for 248 16-byte PRDT entries. */
+#define AHCI_MAX_PRDT  248
 
 /* Generic host control registers */
 #define AHCI_CAP       0x00
@@ -103,6 +112,29 @@ static int ahci_wait_set(volatile uint32_t* mmio, uint32_t offset, uint32_t mask
     return -1;
 }
 
+/* After an HBA reset the link may take a moment to report DET=3 (device
+ * present and communication established). Poll instead of sampling once,
+ * otherwise a real drive can be skipped on boot. Empty ports are detected
+ * with a short first phase so they do not spin the full link timeout. */
+static int ahci_wait_link(volatile uint32_t* mmio, int port) {
+    uint32_t pb = port_base(port);
+    uint32_t det = 0;
+
+    for (int i = 0; i < AHCI_DETECT_TIMEOUT; i++) {
+        det = ahci_read32(mmio, pb + AHCI_PX_SSTS) & 0x0F;
+        if (det != 0) break;
+    }
+    if (det == 0) return -1;  /* DET=0: no device attached. */
+
+    /* DET=1 (device detected, communication not established) settles to 3
+     * once the PHY has finished training. */
+    for (int i = 0; i < AHCI_LINK_TIMEOUT; i++) {
+        det = ahci_read32(mmio, pb + AHCI_PX_SSTS) & 0x0F;
+        if (det == 0x03) return 0;
+    }
+    return -1;
+}
+
 static int ahci_issue(ahci_port_t* p, uint8_t command, uint32_t lba,
                       uint16_t count, void* buffer, uint32_t bytes, int write) {
     page_table_t* pt = vmm_get_current_page_table();
@@ -114,6 +146,7 @@ static int ahci_issue(ahci_port_t* p, uint8_t command, uint32_t lba,
     memset(clb, 0, 1024);
 
     /* Host-to-device register FIS (first 20 of 64 bytes). */
+    int lba28 = (command == AHCI_CMD_READ_DMA || command == AHCI_CMD_WRITE_DMA);
     ct[0] = 0x27;          /* FIS type: H2D */
     ct[1] = 0x80;          /* C=1 */
     ct[2] = command;
@@ -121,8 +154,14 @@ static int ahci_issue(ahci_port_t* p, uint8_t command, uint32_t lba,
     ct[4] = (uint8_t)(lba & 0xFF);
     ct[5] = (uint8_t)((lba >> 8) & 0xFF);
     ct[6] = (uint8_t)((lba >> 16) & 0xFF);
-    ct[7] = 0x40;          /* LBA mode */
-    ct[8] = (uint8_t)((lba >> 24) & 0xFF);
+    if (lba28) {
+        /* LBA28 keeps bits 27..24 in the low nibble of the device register. */
+        ct[7] = (uint8_t)(0x40 | ((lba >> 24) & 0x0F));
+        ct[8] = 0;
+    } else {
+        ct[7] = 0x40;      /* LBA mode */
+        ct[8] = (uint8_t)((lba >> 24) & 0xFF);
+    }
     ct[9] = 0;
     ct[10] = 0;
     ct[11] = 0;
@@ -135,7 +174,7 @@ static int ahci_issue(ahci_port_t* p, uint8_t command, uint32_t lba,
         uint64_t vaddr = (uint64_t)buffer;
         uint32_t remaining = bytes;
 
-        while (remaining > 0 && entries < 32) {
+        while (remaining > 0 && entries < AHCI_MAX_PRDT) {
             uint32_t page_offset = (uint32_t)(vaddr & 0xFFF);
             uint32_t chunk = 4096U - page_offset;
             if (chunk > remaining) chunk = remaining;
@@ -196,7 +235,7 @@ static int ahci_issue(ahci_port_t* p, uint8_t command, uint32_t lba,
         return -1;
     }
     if ((is & AHCI_PX_IS_TFES) || (tfd & AHCI_PX_TFD_ERR)) {
-        serial_printf("[ahci] %s: task file error is=0x%x tfd=0x%x\n",
+        serial_printf("[ahci] %s: task file error is=%x tfd=%x\n",
                       p->name, is, tfd);
         return -1;
     }
@@ -317,6 +356,11 @@ int ahci_init(void) {
     memset(port_slots, 0, sizeof(port_slots));
     memset(ports, 0, sizeof(ports));
 
+    if (STORAGE_ABSENT) {
+        serial_puts("[ahci] storage absent (STORAGE_ABSENT=1), skipping probe\n");
+        return 0;
+    }
+
     uint8_t bus, device, func;
     if (pci_find_device(0x01, 0x06, &bus, &device, &func) != 0) {
         serial_puts("[ahci] No SATA controller found\n");
@@ -347,19 +391,23 @@ int ahci_init(void) {
     pci_enable_bus_master(bus, device, func);
 
     uint64_t map_base = abar & ~0xFFFULL;
-    uint64_t map_offset = abar - map_base;
     page_table_t* pt = vmm_get_current_page_table();
     if (!pt) return 0;
 
+    /* Place the ABAR at its direct-map alias in the kernel half. Mapping the
+     * physical identity would install a supervisor device mapping in the
+     * user half, which vmm_create_page_table() then copies into every user
+     * address space. The direct map already covers 0..4 GiB, so this only
+     * upgrades the alias to uncached. */
     for (uint64_t off = 0; off < 0x3000; off += 4096) {
-        if (vmm_map_page(pt, map_base + off, map_base + off,
+        if (vmm_map_page(pt, KERNEL_BASE + map_base + off, map_base + off,
                          PTE_PRESENT | PTE_WRITE | PTE_NOCACHE | PAGE_NX) != 0) {
             serial_puts("[ahci] Failed to map ABAR\n");
             return 0;
         }
     }
 
-    volatile uint32_t* mmio = (volatile uint32_t*)(uintptr_t)(map_base + map_offset);
+    volatile uint32_t* mmio = (volatile uint32_t*)(uintptr_t)(KERNEL_BASE + abar);
 
     uint32_t ghc = ahci_read32(mmio, AHCI_GHC);
     ahci_write32(mmio, AHCI_GHC, ghc | AHCI_GHC_AE);
@@ -374,17 +422,19 @@ int ahci_init(void) {
     uint32_t cap = ahci_read32(mmio, AHCI_CAP);
     uint32_t version = ahci_read32(mmio, AHCI_VS);
     uint32_t pi = ahci_read32(mmio, AHCI_PI);
-    int max_ports = (int)(((cap >> 8) & 0x1F) + 1);
+    /* CAP.NP (bits 4:0) is the implemented-port count minus one. Bits 12:8
+     * (NCS) are the command-slot count, not the port count, so masking the
+     * wrong field truncates enumeration on controllers with fewer slots. */
+    int max_ports = (int)((cap & 0x1F) + 1);
     if (max_ports > AHCI_MAX_PORTS) max_ports = AHCI_MAX_PORTS;
 
-    serial_printf("[ahci] controller %02x:%02x.%d version=0x%08x ports=%d pi=0x%x\n",
+    serial_printf("[ahci] controller %02x:%02x.%d version=0x%08x ports=%d pi=%x\n",
                   bus, device, func, version, max_ports, pi);
 
     for (int port = 0; port < max_ports; port++) {
         if (!(pi & (1u << port))) continue;
 
-        uint32_t ssts = ahci_read32(mmio, port_base(port) + AHCI_PX_SSTS);
-        if ((ssts & 0x0F) != 0x03) continue;
+        if (ahci_wait_link(mmio, port) != 0) continue;
 
         ahci_port_t* p = &port_slots[port_count];
         p->index = port_count;
@@ -394,8 +444,12 @@ int ahci_init(void) {
         p->name[1] = 'h';
         p->name[2] = 'c';
         p->name[3] = 'i';
-        p->name[4] = (char)('0' + port_count);
-        p->name[5] = '\0';
+        int name_len = 4;
+        if (port_count >= 10) {
+            p->name[name_len++] = (char)('0' + (port_count / 10) % 10);
+        }
+        p->name[name_len++] = (char)('0' + port_count % 10);
+        p->name[name_len] = '\0';
 
         int init = ahci_port_init(p);
         if (init != 0) {
@@ -428,8 +482,8 @@ uint64_t ahci_get_port_sectors(int index) {
     return ports[index]->sectors;
 }
 
-static int ahci_transfer(ahci_port_t* p, uint32_t lba, uint16_t count,
-                         void* buffer, int write) {
+static int ahci_transfer_chunk(ahci_port_t* p, uint32_t lba, uint16_t count,
+                               void* buffer, int write) {
     if (count == 0 || count > 256) return -1;
     if (!p->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
 
@@ -461,8 +515,30 @@ static int ahci_transfer(ahci_port_t* p, uint32_t lba, uint16_t count,
     }
     if (rc != 0) return -1;
 
+    return (int)count;
+}
+
+static int ahci_transfer(ahci_port_t* p, uint32_t lba, uint16_t count,
+                         void* buffer, int write) {
+    if (!p || count == 0) return -1;
+    if (!p->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
+    /* The block layer uses 32-bit LBAs; reject transfers that would wrap. */
+    if ((uint64_t)lba + count > 0xFFFFFFFFULL) return -1;
+    if (p->sectors != 0 && (uint64_t)lba + count > p->sectors) return -1;
+
+    uint8_t* ptr = (uint8_t*)buffer;
+    uint16_t done = 0;
+    while (done < count) {
+        uint16_t chunk = (uint16_t)(count - done);
+        if (chunk > 256) chunk = 256;
+        int rc = ahci_transfer_chunk(p, lba + done, chunk, ptr, write);
+        if (rc <= 0) return -1;
+        done = (uint16_t)(done + chunk);
+        ptr += (uint32_t)chunk * 512U;
+    }
+
     if (write && ahci_flush(p->index) != 0) return -1;
-    return count;
+    return (int)count;
 }
 
 int ahci_read(int index, uint32_t lba, uint16_t count, void* buffer) {

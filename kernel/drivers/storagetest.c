@@ -22,6 +22,8 @@
 #define FIXTURE_SCRATCH_LBA 1024u
 #define FIXTURE_SCRATCH_LEN 16u
 #define FIXTURE_CACHE_LBA   1032u
+#define CHUNK_TEST_LBA      256u
+#define CHUNK_TEST_SECTORS  300u
 
 static void fixture_sector(uint32_t lba, uint8_t* out) {
     memset(out, 0, 512);
@@ -281,6 +283,24 @@ static int test_ata(int index, int* failures) {
         (*failures)++;
     }
 
+    /* A >256-sector read is split by ata_transfer_chunks(); verify the
+     * driver, not just the single-command path above. */
+    uint8_t* chunk = (uint8_t*)malloc((uint32_t)CHUNK_TEST_SECTORS * 512U);
+    if (!chunk) {
+        serial_puts("[storagetest] chunk read FAIL\n");
+        (*failures)++;
+    } else {
+        if (ata_read_sectors(index, CHUNK_TEST_LBA, CHUNK_TEST_SECTORS, chunk) !=
+                (int)CHUNK_TEST_SECTORS ||
+            check_fixture_buffer(chunk, CHUNK_TEST_LBA, CHUNK_TEST_SECTORS) != 0) {
+            serial_puts("[storagetest] chunk read FAIL\n");
+            (*failures)++;
+        } else {
+            serial_puts("[storagetest] chunk read PASS\n");
+        }
+        free(chunk);
+    }
+
     /* DMA write, flush, read back through PIO. */
     write_scratch_buffer(aligned);
     if (ata_write_dma(index, FIXTURE_SCRATCH_LBA, FIXTURE_SCRATCH_LEN, aligned) !=
@@ -327,6 +347,24 @@ static int test_ahci(int index, int* failures) {
     } else {
         serial_puts("[storagetest] ahci read FAIL\n");
         (*failures)++;
+    }
+
+    /* A >256-sector read is split by ahci_transfer(); verify the command
+     * chunking rather than only the single-command path above. */
+    uint8_t* chunk = (uint8_t*)malloc((uint32_t)CHUNK_TEST_SECTORS * 512U);
+    if (!chunk) {
+        serial_puts("[storagetest] chunk read FAIL\n");
+        (*failures)++;
+    } else {
+        if (ahci_read(index, CHUNK_TEST_LBA, CHUNK_TEST_SECTORS, chunk) !=
+                (int)CHUNK_TEST_SECTORS ||
+            check_fixture_buffer(chunk, CHUNK_TEST_LBA, CHUNK_TEST_SECTORS) != 0) {
+            serial_puts("[storagetest] chunk read FAIL\n");
+            (*failures)++;
+        } else {
+            serial_puts("[storagetest] chunk read PASS\n");
+        }
+        free(chunk);
     }
 
     write_scratch_buffer(aligned);

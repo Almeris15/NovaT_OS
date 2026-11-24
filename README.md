@@ -182,8 +182,9 @@ POSIX or Linux-compatible behavior.
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
 - Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified,
   and writes use an in-memory CoW path that never reaches disk.
-- ATA is initialized and registered, but storage I/O and DMA are unverified. There is
-  no AHCI, xHCI/USB, or functional NVMe driver.
+- ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
+  image by `make storage-test`; physical disks, hotplug, and DMA above 4 GiB are
+  untested. There is no xHCI/USB driver, and NVMe is a PCI probe stub.
 - No Secure Boot signing, TPM driver, or measured boot support exists yet.
 - IRQ1 is unmasked at scheduler start, but keyboard input is not yet verified.
 - User page faults in the lower user address range are broadly demand-mapped; there

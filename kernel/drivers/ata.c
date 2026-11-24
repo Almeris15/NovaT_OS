@@ -112,7 +112,7 @@ static int ata_wait_drq(ata_drive_t* d) {
         if (status == 0xFF) return -1;
         if (!(status & ATA_STATUS_BSY)) {
             if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
-                serial_printf("[ata] %s: error=0x%x status=0x%x\n",
+                serial_printf("[ata] %s: error=%x status=%x\n",
                               d->name, inb(d->io_base + ATA_REG_ERROR), status);
                 return -1;
             }
@@ -159,13 +159,22 @@ static int ata_probe(ata_drive_t* d) {
     outb(d->io_base + ATA_REG_DEVICE, 0xA0 | (uint8_t)(d->drive << 4));
     ata_400ns(d);
 
+    uint8_t status = ata_status(d);
+    if (status == 0x00 || status == 0xFF) {
+        return 0;
+    }
+
+    /* Select settles first: a command issued while the drive is still busy
+     * is ignored, so wait for the newly selected unit before IDENTIFY. */
+    if (ata_wait_not_busy(d, ATA_TIMEOUT) != 0) return 0;
+
     outb(d->io_base + ATA_REG_COUNT, 0);
     outb(d->io_base + ATA_REG_LBA_LOW, 0);
     outb(d->io_base + ATA_REG_LBA_MID, 0);
     outb(d->io_base + ATA_REG_LBA_HIGH, 0);
     outb(d->io_base + ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
 
-    uint8_t status = ata_status(d);
+    status = ata_status(d);
     if (status == 0x00 || status == 0xFF) {
         return 0;
     }
@@ -215,15 +224,19 @@ int ata_dma_init(void) {
         return -1;
     }
 
-    prd_phys = paging_alloc_frame();
+    /* Reuse the table across re-initialisation; ata_init() can run again on
+     * a rescan, and allocating a second frame would leak the first. */
     if (!prd_phys) {
-        serial_puts("[ata] Failed to allocate PRD table frame\n");
-        return -1;
+        prd_phys = paging_alloc_frame();
+        if (!prd_phys) {
+            serial_puts("[ata] Failed to allocate PRD table frame\n");
+            return -1;
+        }
     }
     prd_virt = (uint8_t*)(prd_phys + KERNEL_BASE);
     memset(prd_virt, 0, 4096);
 
-    serial_printf("[ata] BMIDE base=0x%x PRD=0x%llx\n",
+    serial_printf("[ata] BMIDE base=%x PRD=%llx\n",
                   bmide_base, (unsigned long long)prd_phys);
 
     for (int i = 0; i < drive_count; i++) {
@@ -241,8 +254,7 @@ int ata_init(void) {
     memset(drives, 0, sizeof(drives));
     drive_count = 0;
     bmide_base = 0;
-    prd_phys = 0;
-    prd_virt = NULL;
+    /* Keep prd_phys/prd_virt: the table frame is reused, not reallocated. */
     transfer_mode = ATA_MODE_AUTO;
 
     if (STORAGE_ABSENT) {
@@ -320,9 +332,11 @@ uint64_t ata_get_sector_count(int index) {
 static int ata_pio_read(ata_drive_t* d, uint32_t lba, uint16_t count, void* buffer) {
     if (count == 0 || count > 256) return -1;
     if (!d->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
+    if ((uint64_t)lba + count > d->sectors) return -1;
 
     if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, lba);
+    if (ata_wait_ready(d) != 0) return -1;
 
     if (d->lba48) {
         ata_program_lba48(d, lba, count);
@@ -343,9 +357,11 @@ static int ata_pio_read(ata_drive_t* d, uint32_t lba, uint16_t count, void* buff
 static int ata_pio_write(ata_drive_t* d, uint32_t lba, uint16_t count, const void* buffer) {
     if (count == 0 || count > 256) return -1;
     if (!d->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
+    if ((uint64_t)lba + count > d->sectors) return -1;
 
     if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, lba);
+    if (ata_wait_ready(d) != 0) return -1;
 
     if (d->lba48) {
         ata_program_lba48(d, lba, count);
@@ -392,6 +408,14 @@ static int ata_build_prd(void* buffer, uint16_t count) {
             return -1;
         }
 
+        /* Bus-master IDE PRD entries carry a 32-bit physical address; a
+         * buffer above 4 GiB cannot be described, so fail instead of
+         * silently truncating and corrupting unrelated memory. */
+        if (paddr + chunk > 0x100000000ULL) {
+            serial_puts("[ata] PRD address above 4 GiB\n");
+            return -1;
+        }
+
         prd[entries * 2] = (uint32_t)paddr;
         prd[entries * 2 + 1] = (uint32_t)chunk; /* EOT set below on the last entry */
 
@@ -415,14 +439,18 @@ static int ata_wait_dma(ata_drive_t* d) {
     for (int i = 0; i < ATA_DMA_TIMEOUT; i++) {
         uint8_t status = inb(bm + BMIDE_STATUS_REG);
         if (status & BMIDE_STATUS_ERROR) {
-            serial_printf("[ata] %s: DMA error status=0x%x\n", d->name, status);
+            serial_printf("[ata] %s: DMA error status=%x\n", d->name, status);
             outb(bm + BMIDE_STATUS_REG, BMIDE_STATUS_ERROR | BMIDE_STATUS_INTERRUPT);
             return -1;
         }
         if (!(status & BMIDE_STATUS_ACTIVE)) {
+            /* The bus-master channel can drop ACTIVE before the drive has
+             * finished with the command, so completion also requires the
+             * drive to have dropped BSY and reported no error. */
             uint8_t drive_status = ata_status(d);
+            if (drive_status & ATA_STATUS_BSY) continue;
             if (drive_status & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
-                serial_printf("[ata] %s: DMA drive error=0x%x status=0x%x\n",
+                serial_printf("[ata] %s: DMA drive error=%x status=%x\n",
                               d->name, inb(d->io_base + ATA_REG_ERROR), drive_status);
                 outb(bm + BMIDE_STATUS_REG, BMIDE_STATUS_ERROR | BMIDE_STATUS_INTERRUPT);
                 return -1;
@@ -482,6 +510,7 @@ static int ata_dma_transfer(ata_drive_t* d, uint32_t lba, uint16_t count,
     if (!d->dma || !bmide_base || !prd_phys) return -1;
     if (count == 0 || count > 256) return -1;
     if (!d->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
+    if ((uint64_t)lba + count > d->sectors) return -1;
 
     /* PRD addresses and lengths must be word aligned. Bounce odd buffers
      * through an aligned staging area so callers can pass any pointer. */
@@ -530,6 +559,7 @@ int ata_flush(int index) {
     ata_drive_t* d = drives[index];
     if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, 0);
+    if (ata_wait_ready(d) != 0) return -1;
     outb(d->io_base + ATA_REG_COMMAND,
          d->lba48 ? ATA_CMD_FLUSH_CACHE_EXT : ATA_CMD_FLUSH_CACHE);
     return ata_wait_ready(d);
@@ -537,6 +567,11 @@ int ata_flush(int index) {
 
 static int ata_transfer_chunks(ata_drive_t* d, int index, uint32_t lba,
                                uint16_t count, void* buffer, int write) {
+    if (!d || count == 0) return -1;
+    if ((uint64_t)lba + count > d->sectors) return -1;
+    /* The block layer uses 32-bit LBAs; reject transfers that would wrap. */
+    if ((uint64_t)lba + count > 0xFFFFFFFFULL) return -1;
+
     uint8_t* ptr = (uint8_t*)buffer;
     uint16_t done = 0;
 
