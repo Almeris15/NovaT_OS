@@ -17,8 +17,14 @@ has not been verified.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
+- xHCI enumerates root-port devices on `q35`, and a boot-protocol USB HID keyboard
+  feeds the shared shell input ring. `make usb-test` injects `help` and verifies
+  the input end-to-end; report-protocol HID, hubs, and USB mass storage are not
+  implemented yet.
 - CI runs the build, a pinned-toolchain check, `make test`, `make uefi-smoke-test`,
-  `make uefi-map-test`, and `make bootloader-test`; each run records its tool versions
+  `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
+  `make platform-test`, `make interrupt-test`, `make memory-test`,
+  `make storage-test`, and `make usb-test`; each run records its tool versions
   and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
@@ -86,6 +92,9 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make uefi-image` | Build the UEFI removable-media image. |
 | `make uefi-smoke-test` | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed. |
 | `make uefi-map-test` | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages. |
+| `make acpi-test` | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET). |
+| `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
+| `make usb-test` | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make run` | Run the BIOS image in the configured QEMU profile. |
@@ -168,7 +177,7 @@ POSIX or Linux-compatible behavior.
 | `kernel/mm/` | Frame allocation, heap, VMM, CoW |
 | `kernel/task/` | Tasks, signals, synchronization, pipes |
 | `kernel/fs/` | VFS, DevFS, Btrfs |
-| `kernel/drivers/` | ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe sources |
+| `kernel/drivers/` | ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe, xHCI, and USB HID sources |
 | `kernel/ipc/` | Capability, endpoint, message, and portal sources; not all are in the default build |
 | `kernel/exec/` | ELF loader and user-mode transition helpers |
 | `user_prog/` | Separately built user programs and user libc |
@@ -179,14 +188,22 @@ POSIX or Linux-compatible behavior.
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
 - Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified,
   and writes use an in-memory CoW path that never reaches disk.
-- ATA is initialized and registered, but storage I/O and DMA are unverified. There is
-  no AHCI, xHCI/USB, or functional NVMe driver.
+- ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
+  image by `make storage-test`; physical disks, hotplug, and DMA above 4 GiB are
+  untested. The xHCI controller is initialized and enumerates root-port devices;
+  a boot-protocol HID keyboard is verified by `make usb-test`, but report-protocol
+  HID, hubs, USB mass storage, and physical controllers are not implemented yet.
+  NVMe is a PCI probe stub.
 - No Secure Boot signing, TPM driver, or measured boot support exists yet.
-- IRQ1 is unmasked at scheduler start, but keyboard input is not yet verified.
+- IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
+  PS/2 input; `make usb-test` verifies injected USB HID boot-protocol input.
+  Physical keyboards and non-US layouts are untested.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
   remain fatal.
-- `task_sleep_ms()` currently ignores its duration and does not arrange a timer wake.
+- Scheduler deadlines, timer preemption, and a 60-second stress profile are verified
+  by `make scheduler-test`; physical scheduling and sync-primitive contention remain
+  unverified.
 - Standalone user programs are not packaged into the image; dynamic linking and
   runtime disk `exec` are not verified.
 - `make iso` and `make bootable` are not validated boot paths.

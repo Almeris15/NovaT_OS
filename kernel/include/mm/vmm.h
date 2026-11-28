@@ -65,6 +65,9 @@ void vmm_switch_page_table(page_table_t* pt);
 /* Get a static wrapper for current CR3; callers must not free the returned pointer. */
 page_table_t* vmm_get_current_page_table(void);
 
+/* Kernel page table used when no user address space is active. */
+page_table_t* vmm_kernel_page_table(void);
+
 /* Page fault handler */
 void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr);
 

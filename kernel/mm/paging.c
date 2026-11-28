@@ -224,6 +224,7 @@ static void paging_puthex64(uint64_t v) {
 }
 
 /* Allocate a physical page frame */
+/* Initialize frames only from enabled, firmware-reported usable regions. */
 uint64_t paging_alloc_frame(void) {
     /* Find first free bit */
     for (uint32_t i = 0; i < MAX_FRAMES; i++) {

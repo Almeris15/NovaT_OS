@@ -1,6 +1,6 @@
 #include <capability/capability.h>
-#include "endpoint.h"
-#include "message.h"
+#include <ipc/endpoint.h>
+#include <ipc/message.h>
 #include <kernel.h>
 #include <mm/heap.h>
 #include <task/task.h>

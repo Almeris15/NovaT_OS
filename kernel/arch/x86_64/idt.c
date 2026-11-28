@@ -1,21 +1,26 @@
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>
 #include <drivers/serial.h>
+#include <drivers/console.h>
+#include <drivers/timer.h>
+#include <task/task.h>
+#include <arch/x86_64/apic.h>
+#include <arch/x86_64/idt.h>
 
-/* IDT Gate Descriptor (64-bit is 16 bytes) */
+/* IDT gate descriptor (16 bytes in 64-bit mode). */
 typedef struct {
     uint16_t offset_low;   /* Low 16 bits of handler address */
     uint16_t selector;     /* Code segment selector */
-    uint8_t ist;           /* Interrupt Stack Table offset (0 = not used) */
-    uint8_t flags;         /* P, DPL, Type */
+    uint8_t ist;           /* Interrupt Stack Table index (0 = none) */
+    uint8_t flags;         /* P, DPL, gate type */
     uint16_t offset_mid;   /* Mid 16 bits of handler address */
     uint32_t offset_high;  /* High 32 bits of handler address */
     uint32_t reserved;     /* Must be 0 */
 } __attribute__((packed)) idt_entry_t;
 
-/* IDT Descriptor (for LIDT instruction) */
 typedef struct {
     uint16_t size;
     uint64_t offset;
@@ -23,363 +28,336 @@ typedef struct {
 
 #define IDT_ENTRIES 256
 
-/* Note: we no longer use a static `idt[]` in BSS. The IDT is built into
- * a runtime-allocated page (`idt_rt`) and `idt_ptr` references that page. */
+/* Gate flags: present, DPL, 64-bit interrupt gate (type 0xE). */
+#define IDT_GATE_DPL0 0x8E
+#define IDT_GATE_DPL3 0xEE
+
+/* Vectors that user code may raise directly (DPL=3). */
+#define IDT_USER_VECTOR_BREAKPOINT 3
+#define IDT_USER_VECTOR_OVERFLOW   4
+#define IDT_USER_VECTOR_BOUND      5
+
+/* IST slots configured by tss_init(). */
+#define IDT_IST_DOUBLE_FAULT 1
+#define IDT_IST_NMI          2
+
+#define PIC_MASTER_CMD 0x20
+#define PIC_SLAVE_CMD  0xA0
+#define PIC_EOI        0x20
+
+#define PIC_IRQ_COUNT 16
+
 static idt_ptr_t idt_ptr;
 
-/* Bounded spin control (diagnostic): loop briefly after loading IDT so
- * COM1 breadcrumbs reach the serial log before a possible crash. The
- * loop is bounded to avoid hanging the VM indefinitely. */
-volatile int idt_load_spin_timeout = 1000000;
-
-/* Safe hex printer to avoid varargs during early boot (top-level helper) */
-static void print_hex64(uint64_t v) {
-    const char *hex = "0123456789ABCDEF";
-    serial_puts("0x");
-    for (int hi = 15; hi >= 0; --hi) {
-        uint8_t nib = (v >> (hi * 4)) & 0xF;
-        serial_putc(hex[nib]);
-    }
-}
-
-/* Very-early COM1 helpers local to this file so we can emit deterministic
- * byte-by-byte breadcrumbs even if higher-level serial code is unavailable.
- */
-static inline void com1_putc(char c) {
-    __asm__ __volatile__("mov %0, %%al; mov $0x3F8, %%dx; out %%al, %%dx" :: "r"((unsigned char)c) : "al", "dx");
-}
-
-static void com1_puts(const char *s) {
-    while (*s) com1_putc(*s++);
-}
-
-static void com1_hex64(uint64_t v) {
-    const char *hex = "0123456789ABCDEF";
-    com1_puts("0x");
-    for (int hi = 15; hi >= 0; --hi) {
-        uint8_t nib = (v >> (hi * 4)) & 0xF;
-        com1_putc(hex[nib]);
-    }
-}
-
-/* Default interrupt handler (stub) */
+/* IRQ handler table, defined in idt.asm. */
+extern uint64_t (*irq_handlers[16])(void*);
 extern uint64_t isr_stub_table[256];
 
-/* IRQ handlers array - declared in idt.asm */
-extern uint64_t (*irq_handlers[16])(void*);
+/* Assembly entry point (defined in idt.asm). */
+extern void idt_load(idt_ptr_t* ptr);
 
-/* Default IRQ handler (does nothing) */
-static uint64_t default_irq_handler(void* frame) {
-    (void)frame;
-    /* Send EOI to PIC */
-    __asm__ __volatile__(
-        "mov $0x20, %%al; mov $0x20, %%dx; out %%al, %%dx"
-        : : : "al", "dx"
-    );
+/* Per-IRQ accounting. Used by the audit diagnostics and the shell. */
+static volatile uint64_t irq_counts[PIC_IRQ_COUNT];
+static volatile uint64_t irq_spurious_counts[PIC_IRQ_COUNT];
+static volatile uint64_t lapic_spurious_count;
+
+static inline void outb(uint16_t port, uint8_t value) {
+    __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint8_t inb(uint16_t port) {
+    uint8_t value;
+    __asm__ __volatile__("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+/* Ask the 8259 for the in-service register (OCW3 = read ISR). */
+static uint8_t pic_read_isr(uint16_t command_port) {
+    outb(command_port, 0x0B);
+    return inb(command_port);
+}
+
+/* A spurious IRQ7/IRQ15 is recognised by the absence of the corresponding
+ * in-service bit. IRQ15 additionally requires an EOI to the master because
+ * the slave was reached through the cascade. */
+static int irq_is_spurious(int irq) {
+    if (irq == 7) {
+        return (pic_read_isr(PIC_MASTER_CMD) & 0x80) == 0;
+    }
+    if (irq == 15) {
+        return (pic_read_isr(PIC_SLAVE_CMD) & 0x80) == 0;
+    }
     return 0;
 }
 
-/* Initialize IDT with interrupt stub handlers */
-void idt_init(void) {
-    /* Breadcrumb: entered idt_init */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'0', %%al; out %%al, %%dx" ::: "dx", "al");
-    /* Build the IDT into a page allocated at runtime in the higher-half
-     * address space. Allocate a physical frame and map it to a chosen
-     * high-half virtual address so we can write the descriptors into an
-     * address that is guaranteed to be present in the page tables. */
-    /* Instead of allocating a new higher-half page for the IDT, write
-     * the IDT directly into the low identity-mapped area at physical
-     * 0x90000 (accessed via the kernel high-half alias). This avoids
-     * early page-table allocation/mapping complexity while we stabilize
-     * boot ordering. */
-    uint64_t idt_virt = KERNEL_BASE + 0x90000;
-    idt_entry_t *idt_rt = (idt_entry_t *)idt_virt;
-    memset(idt_rt, 0, IDT_ENTRIES * sizeof(idt_entry_t));
-    /* Breadcrumb: after memset of low IDT alias */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'2', %%al; out %%al, %%dx" ::: "dx", "al");
+static void pic_send_eoi(int irq) {
+    if (irq >= 8) {
+        outb(PIC_SLAVE_CMD, PIC_EOI);
+    }
+    outb(PIC_MASTER_CMD, PIC_EOI);
+}
 
-    /* Initialize IRQ handler table to a safe default */
-    for (int i = 0; i < 16; i++) {
+/* Default handler: nothing to do beyond the EOI sent by irq_dispatch. */
+static uint64_t default_irq_handler(void* frame) {
+    (void)frame;
+    return 0;
+}
+
+void idt_init(void) {
+    /* The IDT lives at the high-half alias of physical 0x90000. The boot
+     * page tables map the low 4 GiB both identity and through PML4[256],
+     * so this address is valid before the VMM allocates anything. */
+    uint64_t idt_virt = KERNEL_BASE + 0x90000;
+    idt_entry_t* idt_rt = (idt_entry_t*)idt_virt;
+    memset(idt_rt, 0, IDT_ENTRIES * sizeof(idt_entry_t));
+
+    for (int i = 0; i < PIC_IRQ_COUNT; i++) {
         irq_handlers[i] = default_irq_handler;
     }
 
-    /* Set all 256 interrupt handlers
-       - selector: code segment (0x08)
-       - flags: P=1, DPL=0, Type=0xE (64-bit interrupt gate)
-    */
-    uint8_t flags = 0x8E; /* P=1, DPL=0, Type=0xE */
     for (int i = 0; i < IDT_ENTRIES; i++) {
-        /* Emit sparse progress markers inside the loop to avoid spamming */
-        if (i == 0) {
-            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'a', %%al; out %%al, %%dx" ::: "dx", "al");
-        } else if (i == (IDT_ENTRIES/2)) {
-            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'b', %%al; out %%al, %%dx" ::: "dx", "al");
-        } else if (i == (IDT_ENTRIES-1)) {
-            __asm__ __volatile__("mov $0x3F8, %%dx; mov $'c', %%al; out %%al, %%dx" ::: "dx", "al");
+        uint64_t handler = isr_stub_table[i];
+
+        uint8_t flags = IDT_GATE_DPL0;
+        if (i == IDT_USER_VECTOR_BREAKPOINT ||
+            i == IDT_USER_VECTOR_OVERFLOW ||
+            i == IDT_USER_VECTOR_BOUND) {
+            flags = IDT_GATE_DPL3;
         }
-        /* The assembly `isr_stub_table` contains absolute addresses for
-         * the ISR stubs as emitted by the assembler/linker. Adding
-         * `KERNEL_BASE` here double-applies the higher-half alias and
-         * produces incorrect handler addresses, which can cause invalid
-         * IDT descriptors and faults. Use the linked addresses directly. */
-        uint64_t real_offset = (uint64_t)isr_stub_table[i];
-        idt_rt[i].offset_low  = real_offset & 0xFFFF;
-        idt_rt[i].offset_mid  = (real_offset >> 16) & 0xFFFF;
-        idt_rt[i].offset_high = (real_offset >> 32) & 0xFFFFFFFF;
+
+        idt_rt[i].offset_low  = handler & 0xFFFF;
+        idt_rt[i].offset_mid  = (handler >> 16) & 0xFFFF;
+        idt_rt[i].offset_high = (handler >> 32) & 0xFFFFFFFF;
         idt_rt[i].selector    = 0x08;
-        /* Use IST1 for Double Fault (vector 8) so the CPU switches to
-         * the dedicated IST stack defined in the TSS. This prevents
-         * double-faults from attempting to use the possibly-corrupted
-         * current stack and avoids a triple-fault reboot. */
-        idt_rt[i].ist         = (i == 8) ? 1 : 0;
+        idt_rt[i].ist = (i == 8) ? IDT_IST_DOUBLE_FAULT :
+                        (i == 2) ? IDT_IST_NMI : 0;
         idt_rt[i].flags       = flags;
         idt_rt[i].reserved    = 0;
     }
 
-    /* Breadcrumb: finished filling runtime IDT entries */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'3', %%al; out %%al, %%dx" ::: "dx", "al");
-
-    /* Set IDT pointer to the runtime address we just populated */
     idt_ptr.offset = (uint64_t)idt_rt;
     idt_ptr.size   = IDT_ENTRIES * sizeof(idt_entry_t) - 1;
-
-    /* Diagnostic: print first few isr_stub_table entries and raw IDT entries
-     * to validate that descriptors point to the expected runtime addresses.
-     * Use the kernel's simple %x printing to avoid complex varargs issues.
-     */
-    /* Diagnostic dump disabled to avoid triggering faults during early
-     * stabilization. Emit a short COM1 breadcrumb instead so we know this
-     * stage was reached. Re-enable the full diagnostic only when the
-     * IDT/ISR addresses are confirmed correct. */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'Z', %%al; out %%al, %%dx" ::: "dx", "al");
-
-    /* We're already writing into the low IDT alias, so no extra copy needed. */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'4', %%al; out %%al, %%dx" ::: "dx", "al");
 }
 
-/* Assembly functions (declared in idt.asm) */
-extern void idt_load(idt_ptr_t* ptr);
-/* New raw loader: idt_load_raw(offset, size) - builds packed descriptor in assembly */
-extern void idt_load_raw(uint64_t offset, uint16_t size);
-/* Read IDTR into memory: read_idtr(dest) writes 10-byte descriptor at dest */
-extern void read_idtr(void* dest);
-
-/* Public function to set up and load the IDT */
 void idt_install(void) {
     idt_init();
-    /* Build a local IDT descriptor on the stack and load it. Using a
-     * stack-resident descriptor avoids relying on the global `idt_ptr`
-     * memory location being mapped at the moment `lidt` executes. The
-     * descriptor contains the runtime (higher-half) address already set
-     * in idt_init(). */
-    idt_ptr_t tmp;
-    tmp.size = idt_ptr.size;
-    tmp.offset = idt_ptr.offset;
-    /* Minimal IDT load sequence (diagnostics suppressed). We still try
-     * a low-IDT load first as a safety fallback then load the intended
-     * runtime IDT. Emit compact COM1 breadcrumbs to observe progress. */
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'L', %%al; out %%al, %%dx" ::: "dx", "al");
-    idt_load_raw(0x90000, tmp.size);
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'h', %%al; out %%al, %%dx" ::: "dx", "al");
-    idt_load_raw(tmp.offset, tmp.size);
-    __asm__ __volatile__("mov $0x3F8, %%dx; mov $'F', %%al; out %%al, %%dx" ::: "dx", "al");
-    /* Bounded spin so breadcrumbs flush */
-    volatile int t = idt_load_spin_timeout;
-    while (t-- > 0) { __asm__ __volatile__("pause"); }
+    idt_load(&idt_ptr);
 }
 
-/* Exception names for debugging */
-static const char* exception_names[] = {
-    "Division by Zero",
-    "Debug",
-    "Non-maskable Interrupt",
-    "Breakpoint",
-    "Overflow",
-    "Bound Range Exceeded",
-    "Invalid Opcode",
-    "Device Not Available",
-    "Double Fault",
-    "Coprocessor Segment Overrun",
-    "Invalid TSS",
-    "Segment Not Present",
-    "Stack Segment Fault",
-    "General Protection Fault",
-    "Page Fault",
-    "Reserved",
-    "x87 Floating Point",
-    "Alignment Check",
-    "Machine Check",
-    "SIMD Exception"
-};
+/* ---------------------------------------------------------------- */
+/* Exception diagnostics                                             */
+/* ---------------------------------------------------------------- */
 
-/* Exception handler stub (called by asm stubs) */
-void exception_handler(int num, uint64_t err_code) {
-    /* Log exception number, name, and error code to serial immediately */
-    serial_puts("\r\n[EXCEPTION] num=");
-    char buf[16];
-    int i = 0;
-    uint32_t n = num;
-    do {
-        buf[i++] = '0' + (n % 10);
-        n /= 10;
-    } while (n > 0);
-    while (i > 0) {
-        serial_putc(buf[--i]);
+static const char* exception_name(uint64_t vector) {
+    switch (vector) {
+        case 0:  return "Divide Error";
+        case 1:  return "Debug";
+        case 2:  return "NMI";
+        case 3:  return "Breakpoint";
+        case 4:  return "Overflow";
+        case 5:  return "Bound Range";
+        case 6:  return "Invalid Opcode";
+        case 7:  return "Device Not Available";
+        case 8:  return "Double Fault";
+        case 9:  return "Coprocessor Segment Overrun";
+        case 10: return "Invalid TSS";
+        case 11: return "Segment Not Present";
+        case 12: return "Stack Segment";
+        case 13: return "General Protection";
+        case 14: return "Page Fault";
+        case 16: return "x87 Floating Point";
+        case 17: return "Alignment Check";
+        case 18: return "Machine Check";
+        case 19: return "SIMD Floating Point";
+        case 20: return "Virtualization";
+        case 21: return "Control Protection";
+        case 29: return "VMM Communication";
+        case 30: return "Security";
+        default: return "Unknown";
     }
-    serial_puts(" name=");
-    if (num >= 0 && (size_t)num < (sizeof(exception_names) / sizeof(exception_names[0]))) {
-        serial_puts(exception_names[num]);
-    } else {
-        serial_puts("Unknown");
-    }
-    serial_puts(" err=");
-    i = 0;
-    uint64_t e = err_code;
-    do {
-        buf[i++] = '0' + (e % 10);
-        e /= 10;
-    } while (e > 0);
-    while (i > 0) {
-        serial_putc(buf[--i]);
-    }
-    serial_puts("\r\n");
+}
 
-    /* Page fault (exception 14): read CR2, print the faulting virtual
-     * address and interpret the error-code bits, then let the VMM handle
-     * recoverable demand-paging / CoW faults. */
-    if (num == 14) {
-        uint64_t cr2;
+/* Trap-class exceptions leave RIP after the faulting instruction, so they
+ * can be logged and resumed. #PF is resumed only by the VMM when it can
+ * satisfy demand paging or CoW. */
+static int exception_is_resumable(uint64_t vector) {
+    return vector == 1 || vector == 3 || vector == 4 || vector == 5;
+}
+
+static uint64_t frame_kernel_rsp(const irq_frame_t* frame) {
+    return frame->rsp;
+}
+
+void exception_dispatch(void* frame_ptr) {
+    irq_frame_t* frame = (irq_frame_t*)frame_ptr;
+    uint64_t vector = frame->int_no;
+    uint64_t err = frame->err_code;
+    int from_user = (frame->cs & 3) == 3;
+    uint64_t rsp = from_user ? frame->rsp : frame_kernel_rsp(frame);
+    uint64_t cr2 = 0;
+
+    if (vector == 14) {
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(cr2));
-        serial_puts("CR2=0x");
-        print_hex64(cr2);
-        serial_puts("\r\n");
-        serial_puts("PF err_code: P=");
-        serial_putc((err_code & 1) ? '1' : '0');
-        serial_puts(" (0=page not present, 1=protection violation)");
-        serial_puts(" W/R=");
-        serial_putc(((err_code >> 1) & 1) ? '1' : '0');
-        serial_puts(" (0=read, 1=write)");
-        serial_puts(" U/S=");
-        serial_putc(((err_code >> 2) & 1) ? '1' : '0');
-        serial_puts(" (0=supervisor, 1=user mode)");
-        serial_puts(" RSV=");
-        serial_putc(((err_code >> 3) & 1) ? '1' : '0');
-        serial_puts(" (1=reserved bit violation in page table)");
-        serial_puts(" I/D=");
-        serial_putc(((err_code >> 4) & 1) ? '1' : '0');
-        serial_puts(" (1=instruction fetch)");
-        serial_puts("\r\n");
-        /* Demand paging and CoW faults are expected recoverable exceptions. */
-        vmm_page_fault_handler(err_code, cr2);
+    }
+
+    serial_printf("[exc] vector=%d name=%s err=%d rip=%lx cs=%lx rflags=%lx rsp=%lx\n",
+                  (int)vector, exception_name(vector), (int)err,
+                  frame->rip, frame->cs, frame->rflags, rsp);
+    if (from_user) {
+        serial_printf("[exc] from=user\n");
+    }
+
+    if (vector == 14) {
+        serial_printf("[exc] cr2=%lx present=%d write=%d user=%d reserved=%d fetch=%d\n",
+                      cr2, (int)(err & 1), (int)((err >> 1) & 1),
+                      (int)((err >> 2) & 1), (int)((err >> 3) & 1),
+                      (int)((err >> 4) & 1));
+        /* Demand paging and CoW faults are recoverable; the VMM either
+         * fixes the mapping or terminates the user task. */
+        vmm_page_fault_handler(err, cr2);
         return;
     }
 
-    /* Double fault (exception 8): print a clear diagnostic before halting. */
-    if (num == 8) {
-        serial_puts("[EXCEPTION] Double Fault (exception 8): fatal processor exception - halting\r\n");
+    if (vector == 13) {
+        /* A fault on iretq leaves the attempted return frame directly above
+         * the exception frame. */
+        irq_frame_t* target = (irq_frame_t*)((uintptr_t)frame + sizeof(irq_frame_t));
+        serial_printf("[exc] iret target: int=%d rip=%lx cs=%lx rflags=%lx rsp=%lx ss=%lx\n",
+                      (int)target->int_no, target->rip, target->cs,
+                      target->rflags, target->rsp, target->ss);
     }
 
-    /* Print current RSP for debugging */
-    uint64_t cur_rsp = 0;
-    __asm__ __volatile__("mov %%rsp, %0" : "=r" (cur_rsp));
-    /* Print RSP in hex (16 nibbles) */
-    serial_puts("RSP=0x");
-    for (int hi = 15; hi >= 0; --hi) {
-        uint8_t nib = (cur_rsp >> (hi * 4)) & 0xF;
-        char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
-        serial_putc(c);
+    if (exception_is_resumable(vector)) {
+        serial_printf("[exc] resumable=1 vector=%d\n", (int)vector);
+        return;
     }
-    serial_puts("\r\n");
-    /* Print saved RIP (return instruction pointer) from the interrupt frame
-     * The ISR stub pushes registers (15 regs = 120 bytes), then the stub
-     * had pushed interrupt number and error code (16 bytes). The CPU-pushed
-     * return RIP is located just above those, at offset +136 from cur RSP.
-     */
-    uint64_t saved_rip = 0;
-    saved_rip = *((uint64_t*)(cur_rsp + 136));
-    serial_puts("Saved RIP=0x");
-    for (int hi = 15; hi >= 0; --hi) {
-        uint8_t nib = (saved_rip >> (hi * 4)) & 0xF;
-        char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
-        serial_putc(c);
-    }
-    serial_puts("\r\n");
-    /* Print CR3 (current page-table base) for early debugging */
-    uint64_t cr3 = 0;
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
-    serial_puts("CR3=");
-    print_hex64(cr3);
-    serial_puts("\r\n");
 
-    /* Emit a compact deterministic COM1 fallback block so QEMU serial
-     * capture records register/state even if higher-level serial fails. */
-    com1_puts("\n===EXC_START===\n");
-    com1_puts("SavedRIP="); com1_hex64(saved_rip); com1_puts("\n");
-    com1_puts("CR3="); com1_hex64(cr3); com1_puts("\n");
-    com1_puts("RSP="); com1_hex64(cur_rsp); com1_puts("\n");
-    com1_puts("===EXC_END===\n");
-    /* Dump a few qwords at RSP for inspection */
-    for (int q = 0; q < 6; ++q) {
-        uint64_t val = *((uint64_t*)(cur_rsp + q * 8));
-        serial_puts("M[");
-        /* print index */
-        serial_putc('0' + (q % 10));
-        serial_puts("]=0x");
-        for (int hi = 15; hi >= 0; --hi) {
-            uint8_t nib = (val >> (hi * 4)) & 0xF;
-            char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
-            serial_putc(c);
-        }
-        serial_puts("\r\n");
+    serial_printf("[exc] fatal=1 vector=%d\n", (int)vector);
+    if (vector == 8) {
+        serial_puts("[exc] double fault: halting\n");
     }
-    /* Also dump the words near the pushed interrupt frame (where the
-     * interrupt number/error code and the CPU-pushed RIP/CS/RFLAGS live).
-     * These are located at offsets +120..+200 from the current RSP after
-     * the register pushes (8-byte words). Printing these helps locate the
-     * saved RIP and CS for a faulting frame.
-     */
-    serial_puts("Frame words (offset from RSP):\r\n");
-    for (int off = 120; off <= 200; off += 8) {
-        uint64_t val = *((uint64_t*)(cur_rsp + off));
-        /* print offset */
-        serial_puts("  +");
-        /* print decimal offset */
-        uint32_t dec = off;
-        char bufd[16]; int di = 0; uint32_t nd = dec;
-        do { bufd[di++] = '0' + (nd % 10); nd /= 10; } while (nd > 0);
-        while (di > 0) serial_putc(bufd[--di]);
-        serial_puts(": 0x");
-        for (int hi = 15; hi >= 0; --hi) {
-            uint8_t nib = (val >> (hi * 4)) & 0xF;
-            char c = (nib < 10) ? ('0' + nib) : ('A' + (nib - 10));
-            serial_putc(c);
-        }
-        serial_puts("\r\n");
-    }
-    
-    /* Don't try to print to VGA during exception - causes more exceptions! */
-    /* Just halt */
     for (;;) {
         __asm__ __volatile__("cli; hlt");
     }
 }
 
-/* IRQ breadcrumb called from assembly IRQ stub; prints IRQ number and saved RIP */
-void irq_breadcrumb(int irq, const uint64_t* frame) {
-    /* Print IRQ number */
-    serial_puts("[IRQ] num=");
-    serial_printf("%d", irq);
-    serial_puts(" ");
+/* ---------------------------------------------------------------- */
+/* Hardware interrupt dispatch                                       */
+/* ---------------------------------------------------------------- */
 
-    uint64_t saved_rip = frame[17];
+uint64_t irq_dispatch(void* frame_ptr) {
+    irq_frame_t* frame = (irq_frame_t*)frame_ptr;
+    uint64_t vector = frame->int_no;
+    uint64_t new_rsp = 0;
 
-    serial_puts("saved_rip=");
-    serial_printf("%x\n", saved_rip);
+    if (vector == APIC_TIMER_VECTOR) {
+        new_rsp = timer_handler(frame);
+        lapic_eoi();
+        return new_rsp;
+    }
+
+    if (vector == APIC_SPURIOUS_VECTOR) {
+        lapic_spurious_count++;
+        serial_printf("[irq] spurious lapic count=%d\n",
+                      (int)lapic_spurious_count);
+        return 0;
+    }
+
+    if (vector >= 32 && vector < 48) {
+        int irq = (int)(vector - 32);
+
+        if (irq == 0 && (pic_read_isr(PIC_MASTER_CMD) & 0x01) == 0) {
+            /* sys_yield() raises int $0x20 directly. No IRQ0 is in service
+             * in that case, so reschedule without advancing the clock or
+             * counting a hardware interrupt. On the LAPIC-timer profile IRQ0
+             * stays masked and every vector 32 arrives here. */
+            return timer_yield(frame);
+        }
+
+        irq_counts[irq]++;
+
+        if (irq_is_spurious(irq)) {
+            irq_spurious_counts[irq]++;
+            uint64_t count = irq_spurious_counts[irq];
+            /* Log the first occurrence and then sparsely so a storm cannot
+             * flood the serial log. */
+            if (count == 1 || (count % 1000) == 0) {
+                serial_printf("[irq] spurious irq=%d count=%d\n",
+                              irq, (int)count);
+            }
+            if (irq == 15) {
+                /* The slave was reached through the master cascade. */
+                outb(PIC_MASTER_CMD, PIC_EOI);
+            }
+            return 0;
+        }
+
+        uint64_t (*handler)(void*) = irq_handlers[irq];
+        if (handler) {
+            new_rsp = handler(frame);
+        }
+        pic_send_eoi(irq);
+        return new_rsp;
+    }
+
+    serial_printf("[irq] unexpected vector=%d\n", (int)vector);
+    return 0;
 }
 
-/* Install an IRQ handler */
 void idt_install_irq(int irq, uint64_t (*handler)(void*)) {
-    if (irq < 16) {
-        irq_handlers[irq] = handler;
+    if (irq >= 0 && irq < PIC_IRQ_COUNT) {
+        irq_handlers[irq] = handler ? handler : default_irq_handler;
     }
 }
+
+uint64_t irq_get_count(int irq) {
+    if (irq < 0 || irq >= PIC_IRQ_COUNT) return 0;
+    return irq_counts[irq];
+}
+
+uint64_t irq_get_spurious_count(int irq) {
+    if (irq < 0 || irq >= PIC_IRQ_COUNT) return 0;
+    return irq_spurious_counts[irq];
+}
+
+uint64_t irq_get_lapic_spurious_count(void) {
+    return lapic_spurious_count;
+}
+
+void irq_print_stats(void) {
+    console_write("[irq] pic counts:");
+    for (int i = 0; i < PIC_IRQ_COUNT; i++) {
+        if (irq_counts[i] || irq_spurious_counts[i]) {
+            console_printf(" %d=%d/%d", i, (int)irq_counts[i],
+                           (int)irq_spurious_counts[i]);
+        }
+    }
+    console_write("\n");
+    console_printf("[irq] lapic spurious=%d\n", (int)lapic_spurious_count);
+}
+
+#if defined(INTERRUPT_TEST) && INTERRUPT_TEST
+void irq_self_test(void) {
+    /* Breakpoint: trap-class exception that must be logged and resumed. */
+    serial_puts("[irq-test] triggering breakpoint\n");
+    __asm__ __volatile__("int3");
+    serial_puts("[irq-test] breakpoint recovered\n");
+
+    /* Exercise the real spurious-IRQ path with a synthetic frame while the
+     * PIC has no in-service bit for IRQ7/IRQ15. This must log and return. */
+    irq_frame_t probe;
+    memset(&probe, 0, sizeof(probe));
+
+    probe.int_no = 32 + 7;
+    irq_dispatch(&probe);
+    probe.int_no = 32 + 15;
+    irq_dispatch(&probe);
+
+    if (irq_get_spurious_count(7) != 1 || irq_get_spurious_count(15) != 1) {
+        serial_puts("[irq-test] FAIL spurious counters\n");
+        return;
+    }
+    serial_puts("[irq-test] spurious IRQ7 and IRQ15 handled\n");
+    serial_puts("[irq-test] PASS\n");
+}
+#endif

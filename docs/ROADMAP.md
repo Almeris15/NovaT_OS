@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-23
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -101,20 +101,24 @@ Parallel work:
 | ---- | ---------------- | ------ | ------ |
 | G0 Build | `make all` | Active | Kernel and image artifacts |
 | G1 BIOS boot | `make smoke-test` | Active | SeaBIOS shell within 60 s |
+| G1b Platform discovery | `make acpi-test`, `make platform-test` | Active | ACPI table validation and rejection diagnostics, LAPIC/I/O APIC reporting on the PIC fallback, PCI completeness on `pc` and `q35` |
+| G1c Interrupts and timers | `make interrupt-test` | Active | Exception diagnostics, spurious IRQ7/IRQ15, keyboard end-to-end, 60 s timer stress on the PIT (`pc`) and LAPIC (`q35`) profiles |
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
-| G5 Storage read | `make storage-test` | Planned | Mount and read a Btrfs fixture through ATA/AHCI |
+| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent. Btrfs mount is not covered yet. |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
-| G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
+| G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
 
-CI runs G0–G4 on every push: build and toolchain-lock check, then one job each for
-`make test`, `make uefi-smoke-test`, `make uefi-map-test`, and
-`make bootloader-test`. G5 and the remaining gates are added when their targets
-exist.
+CI runs G0-G4, G1b/G1c, the active G5 storage gate, and the K2b phase-2 USB
+input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
+`make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+`make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
+`make storage-test`, and `make usb-test`. The remaining gates are added when their
+targets exist.
 
 ## P — Platform and boot
 
@@ -194,29 +198,35 @@ stale-key and map-mutation retries pass.
 
 ### P3 — Platform discovery and console
 
-**State:** RSDP/FADT/MADT parsing and PCI enumeration exist on the boot path; LAPIC
-and I/O APIC are not used yet.
+**State:** RSDP/FADT/MADT parsing, PCI enumeration, ACPI table validation, interrupt
+source overrides, TPM2/HPET discovery, and LAPIC/I/O APIC reporting are on the boot
+path. Interrupt delivery still uses the PIC fallback.
 
 - [x] RSDP/FADT/MADT lookup, MADT entry parsing, and PCI enumeration reporting.
-- [ ] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
-- [ ] Parse interrupt-source overrides and the TPM2 table.
-- [ ] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
-- [ ] Start the hardware support list from H0 evidence.
+- [x] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
+- [x] Parse interrupt-source overrides and the TPM2 table.
+- [x] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
+- [ ] Start the hardware support list from H0 evidence (blocked on H0).
 
 **Acceptance:** Malformed ACPI fixtures are rejected without hanging boot; the PCI
 list is complete on `pc` and `q35`; LAPIC/I/O APIC addresses are reported.
 
 ### P4 — Interrupts, exceptions, and timers
 
-**State:** IRQ0 and IRQ1 are unmasked at scheduler start; timer scheduling runs in
-QEMU; keyboard input is not release-tested.
+**State:** All 256 IDT gates are installed with explicit gate types (DPL3 for vectors
+3/4/5, IST1 for #DF, IST2 for NMI). A shared C dispatcher preserves the full register
+frame, owns the PIC/APIC EOI, counts per-IRQ and spurious events, and logs
+vector/error-code/CR2 diagnostics. The `pc` profile uses the PIT at 100 Hz and the
+`q35` profile uses the LAPIC timer at 100 Hz with CPUID/calibration fallback to the
+PIT. `make interrupt-test` injects PS/2 scancodes and holds a 60 s timer stress window
+on both profiles.
 
 - [x] IRQ0 installed before scheduler start; IRQ1 installed and unmasked.
-- [ ] Audit gate types, interrupt stacks, register preservation, error codes, and EOI.
-- [ ] Print vector, error code, and CR2 over serial; survive recoverable faults.
-- [ ] Keyboard end-to-end release test: inject scancodes, verify shell echo.
-- [ ] Handle spurious IRQ7/IRQ15 without storms.
-- [ ] APIC timer profile on `q35`, with the PIT profile retained as fallback.
+- [x] Audit gate types, interrupt stacks, register preservation, error codes, and EOI.
+- [x] Print vector, error code, and CR2 over serial; survive recoverable faults.
+- [x] Keyboard end-to-end release test: inject scancodes, verify shell echo.
+- [x] Handle spurious IRQ7/IRQ15 without storms.
+- [x] APIC timer profile on `q35`, with the PIT profile retained as fallback.
 
 **Acceptance:** 60 s timer stress without a double fault; the keyboard test passes;
 spurious IRQs are logged, not fatal; exception diagnostics are visible on serial.
@@ -225,68 +235,102 @@ spurious IRQs are logged, not fatal; exception diagnostics are visible on serial
 
 ### K0 — Memory management hardening
 
-**State:** Firmware-backed allocator, address-space teardown, stack-bounded demand
-paging, and anonymous mmap are tested; OOM and malformed-map paths are not.
+**State:** Firmware-backed allocator, controlled OOM handling, NX/W^X enforcement,
+and SMEP are implemented. The fault-injection suite is a release gate
+(`make memory-test`); SMAP remains deferred.
 
 - [x] Allocate only enabled usable frames; reserve boot artifacts and MMIO regions;
   enforce the 4 GiB physical ceiling.
 - [x] User/kernel isolation, guard page, 8 MiB stack bound, and 16 repeated
   fork/wait teardown cycles.
 - [x] Anonymous mmap zero-fill and release.
-- [ ] Fault-injection suite: guard page, unmapped user read, kernel pointer supplied
-  by user, NX violation, double free, duplicate free.
-- [ ] Controlled OOM failure with a returned error instead of a panic.
-- [ ] NX/W^X enforcement audit; decide and test SMEP/SMAP.
+- [x] Fault-injection suite: guard page, unmapped user read, kernel pointer supplied
+  by user, NX violation, duplicate munmap, duplicate/reserved/invalid frame free,
+  and double free (`user_prog/mtest.c`, `kernel/mm/memtest.c`).
+- [x] Controlled OOM failure: `oom_check_frames()` returns `OOM_OK`/`OOM_NOFRAMES`
+  and the page-fault handler delivers SIGBUS instead of panicking.
+- [x] NX/W^X enforcement audit: mmap, mprotect and the ELF loader reject
+  writable+executable regions; anonymous RW mappings carry the NX bit.
+- [x] SMEP enabled when CPUID reports support; SMAP deferred until a
+  `stac`/`clac` user-copy layer exists (`kernel/mm/vmm.c`).
 
-**Acceptance:** The fault-injection suite passes; OOM returns an error to the caller;
-invalid user faults never panic the kernel.
+**Acceptance:** `make memory-test` passes; OOM reaches the caller as a fault rather
+than a panic; invalid user faults never panic the kernel.
 
 ### K1 — Scheduler and core services
 
-**State:** Timer-driven scheduling works in QEMU; fairness and general kernel-task
-context switching are unverified; `task_sleep_ms()` ignores its duration.
+**State:** Complete for the documented QEMU profiles. Scheduler timing, preemption,
+storage-absent boot, and the 60-second scheduler stress profile pass.
 
-- [ ] Deadline-based `task_sleep_ms()` with a timer wake.
-- [ ] Fairness audit and preemption tests across priorities.
-- [ ] Task state, wait/wakeup, exit cleanup, and scheduler-lock audit.
-- [ ] Boot-time subsystem status report: required, optional, or failed.
-- [ ] Boot and remain usable with storage absent.
-- [ ] Long-run scheduler stress after P4 is stable.
+- [x] Deadline-based `task_sleep_ms()` with a timer wake.
+- [x] Fairness audit and preemption tests across priorities.
+- [x] Task state, wait/wakeup, exit cleanup, and scheduler-lock audit.
+- [x] Boot-time subsystem status report: required, optional, or failed.
+- [x] Boot and remain usable with storage absent.
+- [x] Long-run scheduler stress after P4 is stable.
 
-**Acceptance:** `make test` plus a new sleep/wakeup test pass; optional-storage boot
-reaches the shell without errors.
+**Acceptance:** `make test`, `make scheduler-test`, and `make storage-absent-test`
+pass; the scheduler test also passes with `SCHEDULER_STRESS_SECONDS=60`.
 
 ### K2a — ATA and AHCI
 
-**State:** ATA is initialized and registered; disk I/O and DMA are not release-tested;
-AHCI is absent.
+**State:** Complete for the `pc` (ATA PIO and bus-master DMA) and `q35` (AHCI)
+QEMU profiles. Both transports are probed at boot, register their drives with the
+block layer, and are exercised by `make storage-test`; NVMe remains out of the
+committed storage path.
 
-- [ ] ATA PIO read/write verification against a fixture image.
-- [ ] Bus-master DMA verification.
-- [ ] AHCI driver and `q35` profile.
-- [ ] Block-cache read/write assertions.
+- [x] ATA PIO read/write verification against a fixture image.
+- [x] Bus-master DMA verification.
+- [x] AHCI driver and `q35` profile.
+- [x] Block-cache read/write assertions.
 
-**Acceptance:** Planned G5 reads the fixture through the block cache; `q35` boots
-from AHCI. NVMe remains out of the committed storage path until AHCI passes.
+**Acceptance:** `make storage-test` writes and re-reads the scratch region through
+both transports, verifies on the host that the read-only fixture sectors are
+unchanged, exercises transfers larger than one 256-sector command, and asserts
+cache hit/invalidate/writeback/eviction semantics on `pc` and `q35`;
+`make storage-absent-test` still reaches the shell. NVMe remains out of the
+committed storage path until the S-track Btrfs work needs it.
 
 ### K2b — USB
 
-**State:** No xHCI controller or USB stack; input is PS/2-only.
+**State:** Phase 3 complete in QEMU: the kernel resets the xHCI controller, runs
+the command and event rings, resets root ports, and enumerates attached devices
+through `SET_CONFIGURATION` (device and configuration descriptors). Hubs are
+configured and their downstream ports scanned, including the transaction
+translator for full/low-speed children of a high-speed hub. A boot-protocol HID
+keyboard is switched to boot mode and can also use report protocol after its
+report descriptor is parsed; its interrupt-IN endpoint is armed with one polled
+transfer and reports are translated into the shared keyboard ring. A BOT/SCSI
+mass-storage device is registered with the block layer as `usb0`, `usb1`, ...,
+and supports read, write, capacity, and synchronize-cache commands. `make
+usb-test` boots `q35` with `qemu-xhci`, a USB 2.0 hub, a USB keyboard behind
+that hub, and a USB mass-storage fixture under `-nodefaults`, so the USB
+keyboard is the only input source. It requires the controller, hub, report
+protocol, and BOT/SCSI paths to pass, injects `help`, hot-unplugs and re-plugs
+both the disk and the keyboard, types `help` again, and verifies the fixture is
+otherwise byte-identical. Physical controllers, isochronous/audio/video/
+network classes, and more than one hub tier in a physical topology remain
+untested.
 
-- [ ] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
-- [ ] Hub support.
-- [ ] HID keyboard, boot and report protocols.
-- [ ] USB mass storage (BOT/SCSI).
-- [ ] `q35` + `qemu-xhci` profile and a hotplug test.
+- [x] Phase 0: PCI probe and a `make usb-test` boot baseline.
+- [x] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
+- [x] HID keyboard boot protocol (phase 2): boot-mode request, interrupt-IN endpoint, report translation, shell input.
+- [x] HID keyboard report protocol: report-descriptor parsing, numbered-report layout, report-protocol setup with boot fallback.
+- [x] Hub support: hub descriptor, port power/enable/reset, downstream enumeration, transaction translator for full/low-speed children.
+- [x] USB mass storage (BOT/SCSI): CBW/CSW, INQUIRY, TEST UNIT READY with unit-attention retry, READ CAPACITY, READ/WRITE(10), SYNCHRONIZE CACHE, block registration.
+- [x] `q35` + `qemu-xhci` boot profile with keyboard and mass-storage fixture.
+- [x] Hotplug test: root-port disk unplug/replug and hub-attached keyboard unplug/replug through the QEMU monitor.
 
-**Acceptance:** Planned G10 passes in QEMU and on the H0/H1 machines.
+**Acceptance:** Planned G10 passes in QEMU; H0/H1 physical USB validation remains
+open.
 
 ## S — Storage
 
 ### S0 — Btrfs read path
 
 **State:** Btrfs is registered with VFS but not mounted; tree code is read-only;
-reads are unverified.
+Btrfs reads are unverified even though the ATA/AHCI block path beneath them is
+covered by `make storage-test`.
 
 - [ ] Fixture image generator with known files and metadata.
 - [ ] Mount read-only at `/` (or `/disk`), validate the superblock, reject
@@ -295,7 +339,9 @@ reads are unverified.
 - [ ] Shell assertions: `ls`, `cat`, `stat`.
 - [ ] Corrupt or unsupported images fail safely with diagnostics.
 
-**Acceptance:** Planned G5 passes; a corrupt fixture is rejected without panic.
+**Acceptance:** A Btrfs fixture mounts read-only, `ls`/`cat`/`stat` succeed, and a
+corrupt fixture is rejected without panic. The raw transport path beneath it is
+already covered by G5 (`make storage-test`).
 
 ### S1 — On-disk transactions
 
@@ -481,7 +527,6 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 - Deadline-based `task_sleep_ms()` (K1).
 - Map the P1 framebuffer record in the VMM and initialize the framebuffer console
   (P2).
-- Keyboard release test (P4).
 - Replace the in-memory Btrfs WAL with a persisted journal before any write claim
   (S1).
 - Keep `docs/archived/` clearly marked as historical; do not cite archived plans as
@@ -518,12 +563,26 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-17 | Secure Boot uses project-owned keys, setup-mode enrollment, documented recovery, no shim; the loader verifies the kernel image. |
 | 2026-11-17 | Measured boot is local (PCR extend/read and event log); remote attestation and TPM 1.2 are out of scope. |
 | 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
+| 2026-11-18 | ACPI discovery validates RSDP/RSDT/XSDT checksums and lengths, rejects malformed MADT entries without looping, stores interrupt-source overrides, and parses TPM2/HPET for reporting only; interrupt delivery remains on the PIC until P4. |
 | 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
+| 2026-11-19 | P4 centralizes interrupt completion in a C dispatcher (`exception_dispatch`/`irq_dispatch`): the dispatcher preserves the full register frame, sends slave-then-master PIC EOI (or LAPIC EOI), and owns per-IRQ and spurious counters. Spurious detection is limited to IRQ7/IRQ15 through the PIC in-service register so software `int $0x20` yields remain valid. |
+| 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
+| 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
+| 2026-11-23 | K2a maps the AHCI ABAR uncached at its direct-map alias in the kernel half instead of identity-mapping it, so user address spaces never inherit a supervisor MMIO mapping. Bus-master IDE PRD entries stay 32-bit, so buffers whose physical range exceeds 4 GiB are rejected rather than truncated. The storage self-test writes only fixture LBAs 1024–1039 and the host verifies the read-only sectors are unchanged. |
+| 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
+| 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
+| 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-26 | Completed K2b phase 2: the xHCI driver switches a boot-protocol keyboard to boot mode, configures its interrupt-IN endpoint, and arms polled reports; `usbhid.c` translates the 8-byte boot report and injects characters into the shared keyboard ring. `make usb-test` starts with `-nodefaults`, injects `help` through the monitor, and requires `[usbhid]` markers and the shell's `Commands:` output. Also fixed initial kernel-task stack alignment after an aligned SSE spill in `serial_printf()` faulted. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Completed K2b phase 1: the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Started K2b phase 0: the kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain. |
+| 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, a range-checked block-device layer, and a 64-entry write-back block cache; `make storage-test` verifies fixture reads/writes, transfers above the 256-sector command limit, and cache hit/invalidate/writeback/eviction behavior, while `make storage-absent-test` keeps the storage-absent boot path. Hardened PRD/PRDT limits, CAP.NP port decoding, DMA completion checks, AHCI link polling, and dirty-eviction error handling. |
+| 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
+| 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
 | 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
 | 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
 | 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |

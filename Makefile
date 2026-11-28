@@ -2,6 +2,10 @@
 # Include cross-compiler auto-detection and allow explicit overrides
 include toolchain.mk
 
+# `user_progs` is declared before `all` below; pin the default goal explicitly
+# so a bare `make` builds the kernel image as documented.
+.DEFAULT_GOAL := all
+
 CROSS_COMPILE ?=
 CC = $(CROSS_COMPILE)gcc
 LD = $(CROSS_COMPILE)ld
@@ -16,6 +20,17 @@ OVMF ?= /usr/share/qemu/OVMF.fd
 # Directories
 BUILD_DIR ?= build
 BUILD_LOG_DIR := $(BUILD_DIR)/log
+# Dedicated output tree for the interrupt self-test profile. Keeping it
+# separate prevents the INTERRUPT_TEST=1 objects from leaking into a normal
+# build, since Make does not track CFLAGS changes as dependencies.
+INTERRUPT_BUILD_DIR ?= $(BUILD_DIR)/interrupt
+# Dedicated output tree for the memory-hardening fault-injection profile.
+MEMORY_BUILD_DIR ?= $(BUILD_DIR)/memory
+# Dedicated trees for the scheduler and optional-storage profiles.
+SCHEDULER_BUILD_DIR ?= $(BUILD_DIR)/scheduler
+STORAGE_BUILD_DIR ?= $(BUILD_DIR)/storage
+STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
+USB_TEST_BUILD_DIR ?= $(BUILD_DIR)/usb-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -60,6 +75,31 @@ USERMODE_TEST ?= 0
 ifneq ($(filter 0 1,$(USERMODE_TEST)),$(USERMODE_TEST))
 $(error USERMODE_TEST must be 0 or 1)
 endif
+INTERRUPT_TEST ?= 0
+ifneq ($(filter 0 1,$(INTERRUPT_TEST)),$(INTERRUPT_TEST))
+$(error INTERRUPT_TEST must be 0 or 1)
+endif
+MEMORY_TEST ?= 0
+ifneq ($(filter 0 1,$(MEMORY_TEST)),$(MEMORY_TEST))
+$(error MEMORY_TEST must be 0 or 1)
+endif
+SCHEDULER_TEST ?= 0
+ifneq ($(filter 0 1,$(SCHEDULER_TEST)),$(SCHEDULER_TEST))
+$(error SCHEDULER_TEST must be 0 or 1)
+endif
+STORAGE_ABSENT ?= 0
+ifneq ($(filter 0 1,$(STORAGE_ABSENT)),$(STORAGE_ABSENT))
+$(error STORAGE_ABSENT must be 0 or 1)
+endif
+STORAGE_TEST ?= 0
+ifneq ($(filter 0 1,$(STORAGE_TEST)),$(STORAGE_TEST))
+$(error STORAGE_TEST must be 0 or 1)
+endif
+USB_TEST ?= 0
+ifneq ($(filter 0 1,$(USB_TEST)),$(USB_TEST))
+$(error USB_TEST must be 0 or 1)
+endif
+INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
@@ -77,6 +117,13 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
 CFLAGS += -DUSERMODE_TEST=$(USERMODE_TEST)
+CFLAGS += -DSCHED_TRACE=1
+CFLAGS += -DINTERRUPT_TEST=$(INTERRUPT_TEST)
+CFLAGS += -DMEMORY_TEST=$(MEMORY_TEST)
+CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
+CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
+CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
+CFLAGS += -DUSB_TEST=$(USB_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -92,14 +139,18 @@ endif
 ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 
 # C source files organized by subsystem
-MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c
-TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c
+MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
+	$(MM_DIR)/oom_handler.c $(MM_DIR)/memtest.c
+TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
+	$(TASK_DIR)/schedtest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
-DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
+DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
+	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
+	$(DRIVERS_DIR)/usbtest.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
@@ -115,7 +166,7 @@ ifeq ($(MINIMAL),1)
 C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
 	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
-	$(MM_DIR)/vmm.c $(DRIVERS_DIR)/keyboard.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
 C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
@@ -125,26 +176,68 @@ endif
 USER_PROG_DIR := user_prog
 HELLO_ELF := $(BUILD_DIR)/hello
 HELLO_EMBED_O := $(BUILD_DIR)/hello_embed.o
+MTEST_ELF := $(BUILD_DIR)/mtest
+MTEST_EMBED_O := $(BUILD_DIR)/mtest_embed.o
+STEST_ELF := $(BUILD_DIR)/stest
+STEST_EMBED_O := $(BUILD_DIR)/stest_embed.o
+# ld -r -b binary derives symbols from the full input path, so the objcopy
+# renames must follow BUILD_DIR (the default 'build' and the interrupt
+# profile's 'build/interrupt' produce different symbol names).
+HELLO_EMBED_SYMS := $(subst -,_,$(subst /,_,$(HELLO_ELF)))
+MTEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(MTEST_ELF)))
+STEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(STEST_ELF)))
+
+# The normal image embeds hello; the test profiles embed their own program so
+# the kernel has no unused user image.
+ifeq ($(MEMORY_TEST),1)
+EMBED_OBJECTS := $(MTEST_EMBED_O)
+else ifeq ($(SCHEDULER_TEST),1)
+EMBED_OBJECTS := $(STEST_EMBED_O)
+else
+EMBED_OBJECTS := $(HELLO_EMBED_O)
+endif
 
 .PHONY: user_progs
-user_progs: $(HELLO_EMBED_O)
+user_progs: $(EMBED_OBJECTS)
 
 $(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
 	@echo "[USER] Building user program: hello"
-	@$(MAKE) -C $(USER_PROG_DIR) hello
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR=build hello
 	@cp $(USER_PROG_DIR)/build/hello $@
 
 $(HELLO_EMBED_O): $(HELLO_ELF) | $(BUILD_DIR)
 	@echo "[EMBED] Embedding hello ELF into kernel image"
 	@ld -r -b binary -o $@ $<
-	@objcopy --redefine-sym _binary_build_hello_start=_hello_embed_start --redefine-sym _binary_build_hello_end=_hello_embed_end $@
+	@objcopy --redefine-sym _binary_$(HELLO_EMBED_SYMS)_start=_hello_embed_start --redefine-sym _binary_$(HELLO_EMBED_SYMS)_end=_hello_embed_end $@
 	@echo "[EMBED] ✓ hello embedded (_hello_embed_start.._hello_embed_end)"
+
+$(MTEST_ELF): $(USER_PROG_DIR)/mtest.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
+	@echo "[USER] Building user program: mtest"
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR=build mtest
+	@cp $(USER_PROG_DIR)/build/mtest $@
+
+$(MTEST_EMBED_O): $(MTEST_ELF) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding mtest ELF into kernel image"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_$(MTEST_EMBED_SYMS)_start=_mtest_embed_start --redefine-sym _binary_$(MTEST_EMBED_SYMS)_end=_mtest_embed_end $@
+	@echo "[EMBED] ✓ mtest embedded (_mtest_embed_start.._mtest_embed_end)"
+
+$(STEST_ELF): $(USER_PROG_DIR)/stest.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
+	@echo "[USER] Building user program: stest"
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR=build stest
+	@cp $(USER_PROG_DIR)/build/stest $@
+
+$(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding stest ELF into kernel image"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_$(STEST_EMBED_SYMS)_start=_stest_embed_start --redefine-sym _binary_$(STEST_EMBED_SYMS)_end=_stest_embed_end $@
+	@echo "[EMBED] ✓ stest embedded (_stest_embed_start.._stest_embed_end)"
 
 # Object files - flatten names (like asm objects) to keep pattern rules simple
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
-# All object files (includes embedded user program)
-ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(HELLO_EMBED_O)
+# All object files (includes the selected embedded user program)
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS)
 
 # QEMU configuration (from toolchain.mk)
 # Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
@@ -152,10 +245,24 @@ QEMU ?= $(if $(wildcard $(CURDIR)/../qemu/build/qemu-system-x86_64),$(CURDIR)/..
 QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -boot c -m 128M
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 SMOKE_MEMORY ?= 128M
+MEMORY_TEST_MEMORY ?= 64M
 
 # Record the environment and toolchain used by each test run.
-RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' QEMU='$(QEMU)' OVMF='$(OVMF)' \
-	CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
+RECORD_VERSIONS_ENV = QEMU='$(QEMU)' OVMF='$(OVMF)' \
+	CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)'
+RECORD_VERSIONS = BUILD_DIR='$(BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_INTERRUPT = BUILD_DIR='$(INTERRUPT_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_MEMORY = BUILD_DIR='$(MEMORY_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_SCHEDULER = BUILD_DIR='$(SCHEDULER_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_STORAGE = BUILD_DIR='$(STORAGE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_STORAGE_TEST = BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_USB_TEST = BUILD_DIR='$(USB_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -368,6 +475,82 @@ bootloader-test: $(OS_IMG)
 	@TEST_TARGET=bootloader-test $(RECORD_VERSIONS)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' KERNEL_BIN='$(KERNEL_BIN)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/bootloader-test.sh
 
+# Host-side ACPI fixture test: validates the RSDP/RSDT/XSDT/MADT/TPM2/HPET
+# parser and requires malformed tables to be rejected.
+.PHONY: acpi-test
+acpi-test:
+	@TEST_TARGET=acpi-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' CC='$(CC)' bash $(SCRIPTS_SH_DIR)/acpi-test.sh
+
+# Boot the same image on the SeaBIOS pc and q35 machine types and require ACPI
+# platform discovery plus a complete PCI listing (including pci-testdev).
+.PHONY: platform-test
+platform-test: $(OS_IMG)
+	@TEST_TARGET=platform-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/platform-test.sh
+
+# Interrupt, exception, timer, and keyboard release test. Rebuilds with the
+# boot-time self-test enabled and boots both the PIT (pc) and LAPIC-timer
+# (q35) profiles, injects keystrokes through the QEMU monitor, and holds the
+# timer stress window open for INTERRUPT_STRESS_SECONDS.
+.PHONY: interrupt-test
+interrupt-test:
+	@$(MAKE) BUILD_DIR='$(INTERRUPT_BUILD_DIR)' INTERRUPT_TEST=1 all
+	@TEST_TARGET=interrupt-test $(RECORD_VERSIONS_INTERRUPT)
+	@BUILD_DIR='$(INTERRUPT_BUILD_DIR)' OS_IMG='$(INTERRUPT_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' INTERRUPT_STRESS_SECONDS='$(INTERRUPT_STRESS_SECONDS)' bash $(SCRIPTS_SH_DIR)/interrupt-test.sh
+
+# K0 memory-hardening fault-injection test. Rebuilds in a dedicated tree with
+# MEMORY_TEST=1, runs the kernel allocator self-test, then boots the embedded
+# ring-3 mtest program and requires invalid-fault, NX/W^X, duplicate-release,
+# and controlled-OOM markers with no panic.
+.PHONY: memory-test
+memory-test:
+	@$(MAKE) BUILD_DIR='$(MEMORY_BUILD_DIR)' MEMORY_TEST=1 all
+	@TEST_TARGET=memory-test $(RECORD_VERSIONS_MEMORY)
+	@BUILD_DIR='$(MEMORY_BUILD_DIR)' OS_IMG='$(MEMORY_BUILD_DIR)/os.img' QEMU='$(QEMU)' MEMORY_TEST_MEMORY='$(MEMORY_TEST_MEMORY)' bash $(SCRIPTS_SH_DIR)/memory-test.sh
+
+# K1 scheduler test. Rebuilds with SCHEDULER_TEST=1, asserts the picker and
+# sleep-deadline logic before tasks start, then runs the embedded ring-3 stest
+# (nanosleep timing and equal-priority interleaving) and holds the VM open for
+# a short stress window.
+.PHONY: scheduler-test
+scheduler-test:
+	@$(MAKE) BUILD_DIR='$(SCHEDULER_BUILD_DIR)' SCHEDULER_TEST=1 all
+	@TEST_TARGET=scheduler-test $(RECORD_VERSIONS_SCHEDULER)
+	@BUILD_DIR='$(SCHEDULER_BUILD_DIR)' OS_IMG='$(SCHEDULER_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/scheduler-test.sh
+
+# K1 optional-storage boot. A BIOS-visible virtio disk provides boot media while
+# no IDE device is exposed; the kernel has no virtio block driver and reports
+# storage unavailable while still reaching the shell.
+.PHONY: storage-absent-test
+storage-absent-test:
+	@$(MAKE) BUILD_DIR='$(STORAGE_BUILD_DIR)' STORAGE_ABSENT=1 all
+	@TEST_TARGET=storage-absent-test $(RECORD_VERSIONS_STORAGE)
+	@BUILD_DIR='$(STORAGE_BUILD_DIR)' OS_IMG='$(STORAGE_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-absent-test.sh
+
+# K2a storage transport test. Rebuilds with STORAGE_TEST=1, attaches a
+# deterministic fixture as the second IDE/SATA drive, and boots `pc` (ATA PIO
+# and bus-master DMA) and `q35` (AHCI). The kernel self-test must read the
+# fixture, exercise the transport and block cache, and write the scratch
+# region; the host then verifies the image.
+.PHONY: storage-test
+storage-test:
+	@$(MAKE) BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' STORAGE_TEST=1 all
+	@TEST_TARGET=storage-test $(RECORD_VERSIONS_STORAGE_TEST)
+	@BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-test.sh
+
+# K2b xHCI test. Rebuilds with USB_TEST=1 and boots `q35` with qemu-xhci, a
+# USB keyboard and a USB mass-storage fixture under `-nodefaults`. Phase 2
+# asserts controller bring-up, root-port enumeration of both devices, boot-
+# protocol HID keyboard input reaching the shell, a clean boot and an untouched
+# fixture; later phases extend the required markers to report-protocol HID and
+# BOT/SCSI I/O.
+.PHONY: usb-test
+usb-test:
+	@$(MAKE) BUILD_DIR='$(USB_TEST_BUILD_DIR)' USB_TEST=1 all
+	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
+	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
+
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
 # relocations and addends that objcopy drops. `-x` is required: without it,
@@ -403,21 +586,21 @@ set -e; \
    --remove-section=.note.GNU-stack --remove-section=.note.gnu.property \
    '$(BUILD_DIR)/uefi_loader_$(2).elfobj' \
    '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
- python3 scripts/shell/fix-efi-object-relocs.py \
+ python3 scripts/python/fix-efi-object-relocs.py \
    '$(BUILD_DIR)/uefi_loader_$(2).elfobj' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
  $(HOST_LD) -mi386pep --subsystem 10 --image-base $(UEFI_IMAGE_BASE) -e efi_main \
    -o '$(1)' '$(BUILD_DIR)/uefi_loader_$(2).obj'; \
- python3 scripts/shell/finalize-efi-image.py '$(1)'
+ python3 scripts/python/finalize-efi-image.py '$(1)'
 endef
 
 $(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot/boot_contract.h \
-	scripts/shell/fix-efi-object-relocs.py scripts/shell/finalize-efi-image.py \
+	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
 
-$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/shell/create-uefi-image.py
+$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
 	@echo "[UEFI] Creating FAT removable-media image: $@"
-	@python3 scripts/shell/create-uefi-image.py \
+	@python3 scripts/python/create-uefi-image.py \
 	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
 
 # Fault-injected loader variants exercised by `make uefi-map-test`. Faults 1
@@ -427,12 +610,12 @@ UEFI_MAP_FAULTS := 1 2 3
 UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
 
 $(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h scripts/shell/fix-efi-object-relocs.py \
-	scripts/shell/finalize-efi-image.py scripts/shell/create-uefi-image.py \
+	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
+	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
 	@$(call BUILD_UEFI_APP,$(BUILD_DIR)/uefi-mapfault-$*.efi,$*)
-	@python3 scripts/shell/create-uefi-image.py \
+	@python3 scripts/python/create-uefi-image.py \
 	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$@'
 
 .PHONY: uefi-map-test

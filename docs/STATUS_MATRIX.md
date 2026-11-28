@@ -1,8 +1,8 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-18
+**Last verified:** 2026-11-26
 
-**Release gates**
+## Release gates
 
 Active gates:
 
@@ -17,18 +17,49 @@ Active gates:
   regions overlapping the kernel, and the 16 MiB low-memory profile.
 - `make uefi-map-test` boots fault-injected UEFI loaders and requires the malformed
   descriptor and uncovered-kernel rejection messages.
+- `make acpi-test` compiles the ACPI parser for the host and requires valid
+  RSDT/XSDT fixtures to parse while malformed RSDP/table/MADT fixtures are rejected.
+- `make platform-test` boots the same image on SeaBIOS `pc` and `q35`, requires
+  LAPIC/I/O APIC reporting plus the PIC-fallback marker, and asserts that PCI
+  enumeration finds the host bridge, VGA and an injected `pci-testdev`.
+- `make interrupt-test` builds with `INTERRUPT_TEST=1` and boots `pc` (PIT) and
+  `q35` (LAPIC timer) through breakpoint/exception and spurious-IRQ self-tests,
+  injected PS/2 keyboard input, and a timer-stress window with no fatal exception.
+- `make memory-test` builds with `MEMORY_TEST=1` and boots a 64 MiB `pc` profile
+  with SMEP exposed. The kernel allocator self-test must reject a duplicate frame
+  free, a reserved-frame free, an invalid-frame free, and a kernel-heap OOM; the
+  embedded ring-3 `mtest` then requires SIGSEGV/SIGBUS for a guard page, an unmapped
+  read, a kernel pointer, and an NX violation, rejects W+X mappings, verifies
+  duplicate unmapping is harmless, and requires controlled OOM at mmap and stack
+  demand paging. Any panic or `FAILED` marker fails the gate.
+- `make storage-test` builds with `STORAGE_TEST=1` and boots a 4 MiB two-disk fixture
+  on `pc` (ATA PIO and bus-master DMA) and `q35` (AHCI). The kernel self-test must
+  find the fixture on the second disk, read and write the scratch region, read a
+  range larger than one 256-sector command, and log cache hit, invalidate, dirty
+  writeback, clean-eviction, and dirty-eviction markers; the host then verifies that
+  every read-only fixture sector is unchanged.
+- `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
+  start with no block device registered (`storage: optional failed`).
+- `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
+  keyboard, and a USB mass-storage fixture under `-nodefaults` so the USB
+  keyboard is the only input source. Phase 2 requires the controller to reset
+  and start, both devices to enumerate and reach `SET_CONFIGURATION`, a
+  boot-protocol HID keyboard to be armed, injected `help` to produce
+  `[usbhid]` markers and the shell's `Commands:` output, `[shell] ready`, and a
+  byte-identical fixture. Report-protocol HID, BOT/SCSI I/O, hubs, hotplug, and
+  physical controllers are not covered yet.
 
 Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 
-- `make storage-test` — mount and read a Btrfs fixture through ATA/AHCI.
 - `make storage-crash-test` — write, reboot, interrupted commit, corrupt image.
 - `make secureboot-test` — signed image boots with Secure Boot enforcing.
 - `make measured-boot-test` — PCR values reproduce and the event log is complete.
-- `make usb-test` — xHCI keyboard and mass storage.
 
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
-`make uefi-map-test`, and `make bootloader-test` in parallel jobs. Each job uploads
-its logs and `build/log/versions.txt`.
+`make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
+`make platform-test`, `make interrupt-test`, `make memory-test`,
+`make storage-test`, and `make usb-test` in parallel jobs. Each job uploads its
+logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
 normal boot path calls its initializer or registration routine; **Tested end-to-end**
@@ -41,23 +72,27 @@ specific path, not the subsystem as a whole.
 | UEFI removable-media boot | Yes | N/A | Yes | `make uefi-smoke-test` with OVMF. |
 | Boot contract (v3) | Yes | Yes | Yes | Both loaders fill the 152-byte record; the kernel validates it and logs `[boot] contract v3 source=...`; `make bootloader-test` and `make uefi-map-test` cover rejection paths. |
 | Reproducible toolchain | Yes | N/A | Yes | Docker base image pinned by digest; `toolchain.lock` pins gcc, ld, objcopy, nasm, QEMU, Python, and the OVMF hash; `make toolchain-lock-check` fails on drift. |
-| Test provenance | Yes | N/A | Yes | Every test target writes `build/log/versions.txt` (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
-| 64-bit kernel, GDT and IDT | Yes | Yes | Yes | Normal boot and the user-mode profile run in QEMU. |
+| Test provenance | Yes | N/A | Yes | Every test target writes `versions.txt` under its build log directory (git commit/dirty state, host, tool versions, OVMF hash); CI uploads it. |
+| 64-bit kernel, GDT and IDT | Yes | Yes | Yes | All 256 gates are installed with explicit types (DPL3 for 3/4/5), IST1 for #DF and IST2 for NMI; `make interrupt-test` exercises the dispatch path on `pc` and `q35`. |
+| Interrupt/exception dispatch | Yes | Yes | Yes | A C dispatcher preserves the register frame, sends PIC/LAPIC EOI, and counts per-IRQ and spurious events; exception diagnostics report vector, error code, RIP/CS/RFLAGS, and CR2. Trap-class faults resume; `make interrupt-test` triggers and recovers from a breakpoint. |
 | Serial console (COM1) | Yes | Yes | Yes | Used for boot and integration-test assertions. |
 | VGA text console | Yes | Yes | Yes | Legacy fallback when the framebuffer record is absent or the framebuffer mapping self-test fails. |
-| Paging and physical-frame allocator | Yes | Yes | Partial | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`; reserved-frame and double-free paths are not. |
-| User address-space teardown | Yes | On demand | Partial | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; long-run leak/stress behavior is not established. |
-| Kernel heap | Yes | Yes | Partial | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena. |
-| Block cache | Yes | Yes | No | Initialized at boot; no disk-backed filesystem read is asserted. |
-| Block-device layer | Yes | Yes | No | Initialized at boot; registered-device I/O is not covered by the release tests. |
-| ATA PIO / DMA | Yes | Yes | No | Driver is initialized and registered; DMA and hardware I/O remain unverified. |
-| AHCI | No | No | No | ATA/IDE is the only storage path; a `q35` profile is planned. |
+| Paging and physical-frame allocator | Yes | Yes | Yes | Allocates from enabled usable firmware ranges and reserves boot artifacts/MMIO; requires at least 24 MiB usable RAM; `make test` exercises user-page allocation, CoW, stack guards, and anonymous mmap/munmap; `make memory-test` rejects duplicate-frame, reserved-frame, and invalid-frame frees. Malformed-map rejection is fault-injected by `make bootloader-test`/`make uefi-map-test`. |
+| User address-space teardown | Yes | On demand | Yes | `make test` verifies 16 repeated fork/wait teardown cycles, exercising user-page and page-table reclamation; `make memory-test` adds duplicate-`munmap` and page-reuse coverage. |
+| Kernel heap | Yes | Yes | Yes | Boot maps 256 KiB at the heap base; allocator metadata describes a 4 MiB arena; `make memory-test` requires magic validation, ignored duplicate/invalid frees, and an 8 MiB request to return NULL. |
+| OOM handling | Yes | Yes | Yes | `oom_check_frames()` gates stack-demand and CoW allocation in the page-fault handler and returns `OOM_OK`/`OOM_NOFRAMES` instead of dereferencing a null frame; `make memory-test` requires `mmap` to return `MAP_FAILED` and a demand stack fault to terminate the task with SIGBUS. Kernel page-table exhaustion still panics because it indicates a kernel bug. |
+| Block cache | Yes | Yes | Yes | 64-entry LRU cache with dirty write-back; `make storage-test` asserts hit, invalidate, dirty write-back, and clean/dirty eviction on `pc` and `q35`. A dirty entry whose write-back fails is retained instead of being dropped. |
+| Block-device layer | Yes | Yes | Yes | Registers `ata0`/`ata1` or `ahci0`/`ahci1` with a context-based `block_ops_t`; `make storage-test` reads and writes through the registered devices, and out-of-range or zero-length transfers are rejected. |
+| ATA PIO / DMA | Yes | Yes | Yes | `make storage-test` on `pc` verifies PIO and bus-master DMA reads/writes against the fixture, including transfers over the 256-sector command limit; the driver probes after selecting the unit and requires the drive to go idle before treating DMA as complete. Physical disks and DMA above 4 GiB are unverified. |
+| AHCI | Yes | Yes | Yes | `make storage-test` on `q35` finds 00:1f.2 in AHCI mode, initializes ports 0/1, and verifies DMA reads/writes and multi-chunk transfers. Hotplug, port multipliers, ATAPI, and physical SATA controllers are unverified. |
 | NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
-| USB (xHCI, HID, mass storage) | No | No | No | No USB host controller or device stack; input is PS/2-only. |
+| USB (xHCI, HID, mass storage) | Partial | Yes | Partial | `kernel/drivers/xhci.c` resets the controller, runs polled command/event rings, resets root ports, and enumerates both `q35` devices (storage on a USB3 port, keyboard on a USB2 port) through configuration. A boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `kernel/drivers/usbhid.c` translates reports into the shared keyboard ring, and `make usb-test` proves injected `help` reaches the shell. Report-protocol HID, hubs, BOT/SCSI, hotplug, and physical controllers are not implemented. |
 | Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
-| APIC / I/O APIC | Yes | No | No | MADT parsing exists; LAPIC initialization is deferred and IRQs use the PIC. |
+| APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. The local APIC is enabled on `q35` and its timer drives the 100 Hz tick; legacy IRQs still arrive through the PIC via LINT0 virtual-wire mode, and I/O APIC redirection entries stay masked. |
+| ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
+| PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
 | Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
-| TPM 2.0 / measured boot | No | No | No | The TPM2 ACPI table is not parsed; no PCR use or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
+| TPM 2.0 / measured boot | Partial | No | No | The TPM2 ACPI table is parsed into a discovery record (platform class, control area, start method) by `make acpi-test`; there is no TPM driver, PCR use, or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
 | Hardware support matrix | No | N/A | No | No physical machine selected; `docs/reference/HARDWARE_MATRIX.md` is a template only. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
 | Btrfs | Yes | Yes | No | Registered with VFS but not mounted as root or exercised against an image; tree operations are read-only. |
@@ -68,14 +103,15 @@ specific path, not the subsystem as a whole.
 | Syscall argument forwarding (4–6) | Yes | Yes | Yes | `make test` exercises all six arguments through anonymous `mmap`, including fixed-address flags and rejection of unsupported fd/offset values. |
 | User mode / ring-3 transition | Yes | Yes | Yes (`make test`) | Embedded ELF enters ring 3 and returns to kernel scheduling. |
 | Task scheduler | Yes | Yes | Partial | Integration test exercises task creation, blocking/exit and scheduling; fairness is not established. |
-| PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start and drives `scheduler_tick()`. |
-| Timer-driven preemption | Yes | Yes | Partial | Timer-driven task switches occur in QEMU; general kernel-task context switching and fairness are not validated. |
+| PIT timer IRQ | Yes | Yes | Yes | IRQ0 is unmasked at scheduler start on the `pc` profile and drives `scheduler_tick()` at 100 Hz; `make interrupt-test` verifies the tick delta over a 60 s window. |
+| LAPIC timer | Yes | Yes (`q35`) | Yes (`q35`) | Enabled on the q35 host bridge after a CPUID APIC check and PIT calibration; `make interrupt-test` confirms 100 Hz on `q35`. The PIT remains the fallback when calibration or the CPUID check fails. |
+| Timer-driven preemption | Yes | Yes | Partial | Both tick sources are verified at 100 Hz and software `int $0x20` yields no longer advance the wall clock; general kernel-task context switching and fairness are not validated. |
 | Signals | Yes | Yes | Yes (`make test`) | Self-sent SIGUSR1 runs a handler at CPL3 and returns through `SYS_SIGRETURN`. |
 | Fork and copy-on-write | Yes | Yes | Yes (`make test`) | Child writes shared data; parent verifies its original value after the CoW fault. |
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
 | ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
-| Keyboard IRQ (IRQ1) | Yes | Yes | No | IRQ1 is unmasked at scheduler start; keyboard input is not yet verified by a release test. |
+| Keyboard IRQ (IRQ1) | Yes | Yes | Yes (`make interrupt-test`) | IRQ1 is unmasked at scheduler start; injected PS/2 scancodes produce serial `[kbd]` markers and execute `help` in the shell. Physical keyboards remain untested. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
@@ -84,28 +120,29 @@ specific path, not the subsystem as a whole.
 
 | Area | Current limitation |
 | ---- | ------------------ |
-| Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. |
-| Disk I/O and DMA | ATA is initialized, but disk reads/writes, DMA, and physical-device behavior are not covered by the QEMU release tests. |
+| Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. The block transports underneath are now covered, but no Btrfs read is asserted. |
+| Disk I/O and DMA | `make storage-test` covers ATA PIO/DMA on `pc` and AHCI on `q35` in QEMU. Physical disks, hotplug, ATAPI, port multipliers, error recovery, and DMA buffers above 4 GiB are not exercised. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
-| Keyboard input | IRQ1 is enabled after handler setup, but end-to-end keyboard input is not covered by release tests. |
-| Scheduler policy | Priority selection is implemented, but fairness and comprehensive kernel-task preemption are not verified. `task_sleep_ms()` currently ignores its duration and blocks without a timer wake deadline. |
+| Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; QEMU-injected USB HID boot-protocol keys are verified end-to-end by `make usb-test`. A physical keyboard, USB report-protocol HID, and non-US layouts are not covered. |
+| Scheduler policy | `make scheduler-test` verifies deadline sleep, input bounds, timer-driven equal-priority fairness, priority selection, task exit/wait, and a 60-second stress run. `make storage-absent-test` reaches the shell with no IDE device. Mutex/semaphore contention is not covered by a dedicated runtime stress test; physical scheduling behavior remains unverified. |
 | User page-fault policy | Demand allocation is restricted to the declared downward-growing user stack, with an 8 MiB limit and a bottom guard page. `make test` verifies guard-page rejection; other invalid user faults terminate the task, while kernel faults panic. VMA policy for arbitrary mappings is not implemented. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
 | Pipe semantics | Reads are non-blocking; full writes fail. Endpoint lifetime/refcount behavior across process exit and fork is not comprehensively tested. |
 | User-program ABI | The embedded hello path and six-argument anonymous `mmap` are tested. File-backed `mmap` and most standalone binaries remain unverified as executable programs. |
 | Dynamic linking and disk `exec` | No verified dynamic loader or runtime loading of packaged programs. |
 | IPC beyond pipes | Capability/message IPC APIs are not covered by the integration test. |
-| OOM behavior | There is no verified graceful out-of-memory recovery or OOM killer. |
+| OOM behavior | User stack and CoW faults return SIGBUS through `oom_check_frames()`; kernel heap and page-table exhaustion still panic, and there is no OOM killer or swapping. |
 | Network and power management | Not implemented/verified as end-to-end features. |
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
 | Secure Boot | No signing tooling or enrollment procedure exists; an unsigned image is the only tested path. The signature record is validated but never populated. |
-| TPM and measured boot | No TPM driver or PCR use exists; the event-log field is validated but never populated. |
-| USB | No xHCI, HID, or mass-storage support; USB input and storage are untested. |
-| AHCI and NVMe | Storage is ATA/IDE only; AHCI is absent and NVMe is a PCI probe stub. |
+| TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
+| USB | xHCI bring-up, root-port enumeration, and boot-protocol HID keyboard input are verified on `q35`; report-protocol HID, hubs, mass storage, hotplug, and physical controllers are unimplemented or untested. |
+| AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
+| Block-layer coverage | `make storage-test` reads and writes raw fixture sectors only; it does not mount a filesystem, so VFS/Btrfs reads remain unasserted. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| q35, KVM, and swtpm | Only the SeaBIOS `pc` and OVMF profiles are exercised. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) under TCG only. `/dev/kvm`, `q35`, `swtpm`, and physical machines are not exercised in CI. |
+| q35, KVM, and swtpm | SeaBIOS `pc` and `q35` are exercised by `make platform-test`/`make smoke-test`; `make interrupt-test` covers the q35 LAPIC timer, `make storage-test` covers ATA on `pc` and AHCI on `q35`, and `make usb-test` covers q35 xHCI enumeration plus boot-protocol HID input; KVM and `swtpm` profiles remain unexercised. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and the phase-2 `make usb-test` bring-up/enumeration/HID-input baseline under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification
@@ -120,6 +157,13 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-26 | Completed K2b phase 2: a boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `usbhid.c` translates the 8-byte report into the shared keyboard ring. `make usb-test` now boots with `-nodefaults`, injects `help`, and asserts `[usbhid]` markers plus the shell's `Commands:` output. Fixed initial kernel-task stack alignment. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Completed K2b phase 1: the xHCI driver resets/starts the controller, runs polled command/event rings, resets root ports, and enumerates the `q35` keyboard and mass-storage device through descriptors and `SET_CONFIGURATION`; `make usb-test` now asserts enumeration. HID input, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Started K2b phase 0: added the xHCI PCI probe, the `USB_TEST` profile with a `q35`/`qemu-xhci`/`usb-kbd`/`usb-storage` fixture, and the `make usb-test` baseline (probe, shell, untouched fixture); added it to CI. No enumeration, HID, or mass storage yet. |
+| 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, with the block-device layer and 64-entry write-back block cache exercised by `make storage-test` (fixture read/write, >256-sector transfers, cache hit/invalidate/writeback/eviction, host-side read-only fixture verification) and `make storage-absent-test`; added `make storage-test` to CI. Documented the AHCI direct-map ABAR alias, the 32-bit PRD limit, and the storage-gate scratch region. |
+| 2026-11-20 | Completed K0: controlled OOM checks (`kernel/mm/oom_handler.{c,h}`, `make memory-test`), user-mode fault-injection suite (`user_prog/mtest.c`), kernel allocator self-test (`kernel/mm/memtest.c`), NX/W^X enforcement, and SMEP. Added `make memory-test` to the CI gate matrix and updated ROADMAP/STATUS_MATRIX evidence. |
+| 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
+| 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
 | 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
 | 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |
 | 2026-11-17 | Completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |

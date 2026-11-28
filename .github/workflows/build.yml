@@ -78,6 +78,24 @@ jobs:
           - name: Bootloader faults (make bootloader-test)
             target: bootloader-test
             timeout: 15
+          - name: ACPI fixtures (make acpi-test)
+            target: acpi-test
+            timeout: 10
+          - name: Platform discovery (make platform-test)
+            target: platform-test
+            timeout: 20
+          - name: Interrupts and timers (make interrupt-test)
+            target: interrupt-test
+            timeout: 25
+          - name: Memory hardening (make memory-test)
+            target: memory-test
+            timeout: 25
+          - name: Storage transports (make storage-test)
+            target: storage-test
+            timeout: 25
+          - name: USB xHCI keyboard input (make usb-test)
+            target: usb-test
+            timeout: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -104,6 +122,9 @@ jobs:
           name: test-logs-${{ matrix.target }}
           path: |
             build/log/
+            build/interrupt/log/
+            build/memory/log/
+            build/storage-test/log/
           retention-days: 7
 
   release:

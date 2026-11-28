@@ -141,6 +141,10 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
             serial_puts("[elf] Program header filesz > memsz\n");
             return -1;
         }
+        if ((phdr.p_flags & 3) == 3) {
+            serial_puts("[elf] Rejecting writable+executable segment (W^X)\n");
+            return -1;
+        }
 
         uint64_t seg_vaddr = phdr.p_vaddr + load_bias;
         serial_printf("[elf] Loading segment %d: vaddr=0x%lx, filesz=%lu, memsz=%lu\n",
@@ -309,6 +313,10 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
 
         if (phdr->p_filesz > phdr->p_memsz) {
             serial_puts("[elf] Program header filesz > memsz\n");
+            return -1;
+        }
+        if ((phdr->p_flags & 3) == 3) {
+            serial_puts("[elf] Rejecting writable+executable segment (W^X)\n");
             return -1;
         }
 
@@ -599,7 +607,7 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     }
 
     /* Map the stack region if not already mapped */
-    uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE;
+    uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
     uint64_t stack_page_start = (argv_ptr & ~0xFFFULL);
     uint64_t stack_page_end = ((stack_base + 0xFFFULL) & ~0xFFFULL);
 

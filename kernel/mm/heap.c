@@ -4,12 +4,19 @@
 
 /* Simple Heap Allocator using first-fit algorithm */
 
-#define HEAP_START      0xFFFF800001000000  /* 1 GB virtual offset from kernel start */
+/* The direct map covers physical 0..4 GiB at KERNEL_BASE, so the heap must
+ * live above that window. Placing it inside the direct map lets any
+ * `paddr + KERNEL_BASE` alias of a heap frame in that range (notably
+ * physical 16 MiB, which previously backed the heap) silently overwrite the
+ * heap itself. Keep the arena immediately after the direct map. */
+#define HEAP_START      0xFFFF800100000000ULL  /* KERNEL_BASE + 4 GiB */
 #define HEAP_SIZE       (4 * 1024 * 1024)   /* 4 MB heap */
 #define HEAP_MIN_BLOCK  32                  /* Minimum allocation size */
+#define HEAP_MAGIC      0x4E4F5641U         /* "NOVA" block marker */
 
 /* Block header */
 typedef struct block {
+    uint32_t magic;         /* HEAP_MAGIC for a live block header */
     uint32_t size;          /* Size including header */
     uint32_t free;          /* 1 if free, 0 if allocated */
     struct block* next;     /* Next block in list */
@@ -21,6 +28,7 @@ static uint32_t heap_used = 0;
 /* Initialize heap with one large free block */
 void heap_init(void) {
     serial_puts("[heap] heap_init start\n");
+    heap_start->magic = HEAP_MAGIC;
     heap_start->size = HEAP_SIZE;
     heap_start->free = 1;
     heap_start->next = 0;
@@ -44,6 +52,7 @@ void* malloc(uint32_t size) {
             /* Split block if there's enough space */
             if (block->size > needed + HEAP_MIN_BLOCK) {
                 block_t* next = (block_t*)((uint8_t*)block + needed);
+                next->magic = HEAP_MAGIC;
                 next->size = block->size - needed;
                 next->free = 1;
                 next->next = block->next;
@@ -62,30 +71,49 @@ void* malloc(uint32_t size) {
     return 0; /* Out of memory */
 }
 
-/* Free memory */
+/* Free memory. Invalid pointers and duplicate frees are ignored instead of
+ * corrupting the heap, so a buggy or hostile caller cannot bring down the
+ * kernel with a malformed free. */
 void free(void* ptr) {
     if (!ptr) return;
-    
-    block_t* block = (block_t*)((uint8_t*)ptr - sizeof(block_t));
-    /* Only update accounting if block was previously allocated */
-    if (!block->free) {
-        if (heap_used >= block->size) heap_used -= block->size;
-        else heap_used = 0;
+
+    uintptr_t address = (uintptr_t)ptr;
+    if (address < HEAP_START + sizeof(block_t) ||
+        address >= HEAP_START + HEAP_SIZE ||
+        (address & 7U) != 0) {
+        serial_puts("[heap] invalid free ignored\n");
+        return;
     }
+
+    block_t* block = (block_t*)((uint8_t*)ptr - sizeof(block_t));
+    if (block->magic != HEAP_MAGIC ||
+        block->size < sizeof(block_t) ||
+        block->size > HEAP_SIZE) {
+        serial_puts("[heap] invalid free ignored\n");
+        return;
+    }
+    if (block->free) {
+        serial_puts("[heap] duplicate free ignored\n");
+        return;
+    }
+
+    if (heap_used >= block->size) heap_used -= block->size;
+    else heap_used = 0;
     block->free = 1;
-    
+
     /* Coalesce with next block if free */
-    if (block->next && block->next->free) {
+    if (block->next && block->next->magic == HEAP_MAGIC &&
+        block->next->free) {
         block->size += block->next->size;
         block->next = block->next->next;
     }
-    
+
     /* Coalesce with previous block if free (linear search, could optimize) */
     block_t* prev = heap_start;
     while (prev && prev->next != block) {
         prev = prev->next;
     }
-    
+
     if (prev && prev->free) {
         prev->size += block->size;
         prev->next = block->next;

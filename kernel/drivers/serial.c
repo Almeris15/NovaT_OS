@@ -1,5 +1,6 @@
 #include <drivers/serial.h>
 #include <stdarg.h>
+#include <stdint.h>
 
 static inline void outb(uint16_t port, uint8_t value) {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
@@ -39,107 +40,140 @@ void serial_puts(const char* str) {
     }
 }
 
+/* Emit an unsigned value in the given base. When `prefix` is set a "0x" is
+ * written first (the historical behaviour of the bare %x/%lx formats that the
+ * kernel logs rely on). Explicit-width formats such as %02x/%08x suppress the
+ * prefix so callers can build padded fields like "00:1f.3". */
+static void serial_print_unsigned(uint64_t value, unsigned base, int width,
+                                  char pad, int prefix) {
+    const char digits[] = "0123456789abcdef";
+    char buf[32];
+    int len = 0;
+
+    if (value == 0) {
+        buf[len++] = '0';
+    } else {
+        while (value > 0) {
+            buf[len++] = digits[value % base];
+            value /= base;
+        }
+    }
+
+    if (prefix) {
+        serial_puts("0x");
+    }
+    for (int i = len; i < width; i++) {
+        serial_putc(pad);
+    }
+    for (int i = len - 1; i >= 0; i--) {
+        serial_putc(buf[i]);
+    }
+}
+
+static void serial_print_signed(int64_t value, int width, char pad) {
+    uint64_t magnitude;
+    int negative = value < 0;
+
+    if (negative) {
+        /* Negate in unsigned space so INT64_MIN does not overflow. */
+        magnitude = (uint64_t)(-(value + 1)) + 1;
+    } else {
+        magnitude = (uint64_t)value;
+    }
+
+    /* Reserve one column for the sign when a width is requested. */
+    if (negative && width > 0) {
+        width--;
+    }
+    if (negative) {
+        serial_putc('-');
+    }
+    serial_print_unsigned(magnitude, 10, width, pad, 0);
+}
+
 void serial_printf(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    
+
     for (const char* p = fmt; *p; p++) {
         if (*p == '%' && *(p + 1)) {
             p++;
-            /* Support length prefix 'l' for 64-bit values (e.g. %lu, %ld, %lx) */
-            if (*p == 'l' && *(p + 1)) {
+
+            /* Parse zero padding and field width ("%02x", "%08x"). */
+            int zero_pad = 0;
+            int width = 0;
+            int have_width = 0;
+            if (*p == '0' && p[1] >= '0' && p[1] <= '9') {
+                zero_pad = 1;
                 p++;
-                switch (*p) {
-                    case 'd': {
-                        long val = va_arg(args, long);
-                        if (val < 0) { serial_putc('-'); val = -val; }
-                        char buf[32] = {0}; int idx = 0;
-                        if (val == 0) buf[idx++] = '0';
-                        while (val > 0) { buf[idx++] = '0' + (val % 10); val /= 10; }
-                        for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
-                        break;
-                    }
-                    case 'u': {
-                        unsigned long val = va_arg(args, unsigned long);
-                        char buf[32] = {0}; int idx = 0;
-                        if (val == 0) buf[idx++] = '0';
-                        while (val > 0) { buf[idx++] = '0' + (val % 10); val /= 10; }
-                        for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
-                        break;
-                    }
-                    case 'x': {
-                        uint64_t value = va_arg(args, uint64_t);
-                        const char hex[] = "0123456789abcdef";
-                        char buf[20] = {0};
-                        int idx = 0;
-                        if (value == 0) {
-                            serial_puts("0x0");
-                        } else {
-                            while (value > 0) {
-                                buf[idx++] = hex[value & 0xF];
-                                value >>= 4;
-                            }
-                            serial_puts("0x");
-                            for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
-                        }
-                        break;
-                    }
-                    default:
-                        /* fall-through to default handling below */
-                        break;
-                }
-                continue;
+                have_width = 1;
+            }
+            while (*p >= '0' && *p <= '9') {
+                width = width * 10 + (*p - '0');
+                p++;
+                have_width = 1;
             }
 
+            /* Optional length modifiers. */
+            int long_arg = 0;
+            int long_long_arg = 0;
+            if (*p == 'l') {
+                p++;
+                long_arg = 1;
+                if (*p == 'l') {
+                    p++;
+                    long_arg = 0;
+                    long_long_arg = 1;
+                }
+            } else if (*p == 'z') {
+                p++;
+                long_arg = 1;
+            }
+
+            char pad = zero_pad ? '0' : ' ';
+            uint64_t value;
+
             switch (*p) {
-                case 'd': {
-                    int value = va_arg(args, int);
-                    if (value < 0) {
-                        serial_putc('-');
-                        value = -value;
-                    }
-                    char buf[16] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        buf[idx++] = '0';
+                case 'd':
+                case 'i': {
+                    int64_t signed_value;
+                    if (long_long_arg) {
+                        signed_value = va_arg(args, long long);
+                    } else if (long_arg) {
+                        signed_value = va_arg(args, long);
                     } else {
-                        while (value > 0) {
-                            buf[idx++] = '0' + (value % 10);
-                            value /= 10;
-                        }
+                        signed_value = va_arg(args, int);
                     }
-                    for (int i = idx - 1; i >= 0; i--) {
-                        serial_putc(buf[i]);
-                    }
+                    serial_print_signed(signed_value, width, pad);
                     break;
                 }
-                case 'u': {
-                    unsigned int value = va_arg(args, unsigned int);
-                    char buf[16] = {0}; int idx = 0;
-                    if (value == 0) buf[idx++] = '0';
-                    while (value > 0) { buf[idx++] = '0' + (value % 10); value /= 10; }
-                    for (int i = idx - 1; i >= 0; i--) serial_putc(buf[i]);
-                    break;
-                }
-                case 'x': {
-                    uint64_t value = va_arg(args, uint64_t);
-                    const char hex[] = "0123456789abcdef";
-                    char buf[20] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        serial_puts("0x0");
+                case 'u':
+                    if (long_long_arg) {
+                        value = va_arg(args, unsigned long long);
+                    } else if (long_arg) {
+                        value = va_arg(args, unsigned long);
                     } else {
-                        while (value > 0) {
-                            buf[idx++] = hex[value & 0xF];
-                            value >>= 4;
-                        }
-                        serial_puts("0x");
-                        for (int i = idx - 1; i >= 0; i--) {
-                            serial_putc(buf[i]);
-                        }
+                        value = va_arg(args, unsigned int);
                     }
+                    serial_print_unsigned(value, 10, width, pad, 0);
                     break;
-                }
+                case 'x':
+                case 'X':
+                    if (long_long_arg) {
+                        value = va_arg(args, unsigned long long);
+                    } else if (long_arg) {
+                        value = va_arg(args, unsigned long);
+                    } else {
+                        value = va_arg(args, unsigned int);
+                    }
+                    /* Preserve the "0x" prefix only for bare %x/%lx; explicit
+                     * widths are formatted as plain padded fields. */
+                    serial_print_unsigned(value, 16, width, pad, !have_width);
+                    break;
+                case 'p':
+                    value = (uintptr_t)va_arg(args, void*);
+                    serial_print_unsigned(value, 16, width, pad, 1);
+                    break;
                 case 's': {
                     const char* str = va_arg(args, const char*);
                     if (str) serial_puts(str);
@@ -166,6 +200,6 @@ void serial_printf(const char* fmt, ...) {
             serial_putc(*p);
         }
     }
-    
+
     va_end(args);
 }

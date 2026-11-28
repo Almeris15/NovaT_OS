@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# NovaT_OS Bootable USB/ISO Creation Script
-# Creates a hybrid bootable image
+# Copy the BIOS disk image for manual deployment.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -19,7 +18,7 @@ if [[ ! -f "$BUILD_DIR/os.img" ]]; then
     exit 1
 fi
 
-# Create bootable image (1.44MB floppy format, already bootable)
+# Copy the raw BIOS disk image without changing its format.
 echo "[USB] Creating bootable USB/CD image..."
 cp "$BUILD_DIR/os.img" "$USB_OUTPUT"
 

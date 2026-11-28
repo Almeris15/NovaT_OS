@@ -96,6 +96,12 @@ typedef struct task {
     int exit_code;             /* Exit status code when EXITING */
     uint64_t user_stack_top;   /* User-mode stack top address */
     uint64_t user_stack_base;  /* User-mode stack base (lowest address) */
+
+    /* User resume context captured at `syscall` entry. A ring-3 task that
+     * yields or blocks inside a syscall is resumed at the instruction after
+     * the syscall with syscall_retval in RAX. */
+    context_t syscall_context;
+    uint64_t syscall_retval;
     
     /* Process group and session for job control */
     uint32_t pgid;             /* Process Group ID */
@@ -143,9 +149,10 @@ void task_delete(uint32_t pid);
 void task_sleep_ms(uint32_t ms);
 void task_block_current(void* wait_obj);
 void task_unblock(task_t* task);
-void task_reap(void);  /* Clean up exiting tasks */
 
 /* Scheduler hooks */
+task_t* task_pick_next(task_t* current);
+void task_wake_expired(uint64_t now);
 uint64_t scheduler_tick(irq_frame_t* frame);
 void scheduler_start(task_t* first_task);
 task_t* task_next_ready_after(task_t* start);
