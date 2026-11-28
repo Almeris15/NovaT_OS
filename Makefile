@@ -30,6 +30,7 @@ MEMORY_BUILD_DIR ?= $(BUILD_DIR)/memory
 SCHEDULER_BUILD_DIR ?= $(BUILD_DIR)/scheduler
 STORAGE_BUILD_DIR ?= $(BUILD_DIR)/storage
 STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
+USB_TEST_BUILD_DIR ?= $(BUILD_DIR)/usb-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -94,6 +95,10 @@ STORAGE_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_TEST)),$(STORAGE_TEST))
 $(error STORAGE_TEST must be 0 or 1)
 endif
+USB_TEST ?= 0
+ifneq ($(filter 0 1,$(USB_TEST)),$(USB_TEST))
+$(error USB_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -118,6 +123,7 @@ CFLAGS += -DMEMORY_TEST=$(MEMORY_TEST)
 CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
 CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
 CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
+CFLAGS += -DUSB_TEST=$(USB_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -142,7 +148,9 @@ FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
+	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
+	$(DRIVERS_DIR)/usbtest.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
@@ -253,6 +261,8 @@ RECORD_VERSIONS_SCHEDULER = BUILD_DIR='$(SCHEDULER_BUILD_DIR)' $(RECORD_VERSIONS
 RECORD_VERSIONS_STORAGE = BUILD_DIR='$(STORAGE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_STORAGE_TEST = BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_USB_TEST = BUILD_DIR='$(USB_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -528,6 +538,18 @@ storage-test:
 	@$(MAKE) BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' STORAGE_TEST=1 all
 	@TEST_TARGET=storage-test $(RECORD_VERSIONS_STORAGE_TEST)
 	@BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-test.sh
+
+# K2b xHCI test. Rebuilds with USB_TEST=1 and boots `q35` with qemu-xhci, a
+# USB keyboard and a USB mass-storage fixture under `-nodefaults`. Phase 2
+# asserts controller bring-up, root-port enumeration of both devices, boot-
+# protocol HID keyboard input reaching the shell, a clean boot and an untouched
+# fixture; later phases extend the required markers to report-protocol HID and
+# BOT/SCSI I/O.
+.PHONY: usb-test
+usb-test:
+	@$(MAKE) BUILD_DIR='$(USB_TEST_BUILD_DIR)' USB_TEST=1 all
+	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
+	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
 
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section

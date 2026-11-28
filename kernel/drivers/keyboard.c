@@ -27,11 +27,24 @@ static uint8_t shift_pressed = 0;
 static uint8_t ctrl_pressed = 0;
 static uint8_t alt_pressed = 0;
 
+/* Secondary input source (USB HID) refills the ring when the shell polls. */
+static keyboard_poll_fn_t poll_hook = 0;
+
 /* I/O helpers */
 static inline uint8_t inb(uint16_t port) {
     uint8_t value;
     __asm__ __volatile__("inb %1, %0" : "=a" (value) : "Nd" (port));
     return value;
+}
+
+static inline uint64_t irq_save(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; popq %0; cli" : "=r" (flags) :: "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags) {
+    __asm__ __volatile__("pushq %0; popfq" :: "r" (flags) : "memory", "cc");
 }
 
 /* Keyboard IRQ handler (IRQ1) */
@@ -98,9 +111,28 @@ void keyboard_init(void) {
     alt_pressed = 0;
 }
 
-/* Check if key available */
+/* Check if key available. Polling the secondary source here means a shell that
+ * spins on keyboard_getchar_nb() accepts USB HID reports without an extra
+ * kernel task or IRQ path. */
 uint8_t keyboard_available(void) {
+    if (poll_hook) poll_hook();
     return buffer_count > 0;
+}
+
+void keyboard_set_poll_hook(keyboard_poll_fn_t hook) {
+    poll_hook = hook;
+}
+
+void keyboard_inject_char(char ch) {
+    if (ch == 0) return;
+
+    uint64_t flags = irq_save();
+    if (buffer_count < 255) {
+        key_buffer[buffer_tail] = ch;
+        buffer_tail = (buffer_tail + 1) % 256;
+        buffer_count++;
+    }
+    irq_restore(flags);
 }
 
 /* Get next key (blocking) */

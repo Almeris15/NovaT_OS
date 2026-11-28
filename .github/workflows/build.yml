@@ -93,6 +93,9 @@ jobs:
           - name: Storage transports (make storage-test)
             target: storage-test
             timeout: 25
+          - name: USB xHCI keyboard input (make usb-test)
+            target: usb-test
+            timeout: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

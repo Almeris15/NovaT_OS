@@ -1,6 +1,5 @@
 pub mod acpi;
 pub mod nvme;
-pub mod xhci;
 pub mod i915;
 pub mod hda;
 pub mod ata;

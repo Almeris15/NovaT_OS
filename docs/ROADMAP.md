@@ -111,13 +111,14 @@ Parallel work:
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
-| G10 USB | `make usb-test` | Planned | xHCI keyboard and mass storage in QEMU and on hardware |
+| G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
 
-CI runs G0–G4, G1b/G1c, and the active G5 storage gate on every push: build and
-toolchain-lock check, then one job each for `make test`, `make uefi-smoke-test`,
-`make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`,
-`make interrupt-test`, and `make storage-test`. The remaining gates are added when
-their targets exist.
+CI runs G0-G4, G1b/G1c, the active G5 storage gate, and the K2b phase-2 USB
+input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
+`make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+`make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
+`make storage-test`, and `make usb-test`. The remaining gates are added when their
+targets exist.
 
 ## P — Platform and boot
 
@@ -292,13 +293,26 @@ committed storage path until the S-track Btrfs work needs it.
 
 ### K2b — USB
 
-**State:** No xHCI controller or USB stack; input is PS/2-only.
+**State:** Phase 2 complete: the kernel resets the xHCI controller, runs the
+command and event rings, resets root ports, and enumerates attached devices
+through `SET_CONFIGURATION` (device and configuration descriptors). A
+boot-protocol HID keyboard is switched to boot mode, assigned an interrupt-IN
+endpoint, armed with one polled transfer, and its 8-byte reports are translated
+into the shared keyboard ring. `make usb-test` boots `q35` with `qemu-xhci`, a
+USB keyboard, and a USB mass-storage fixture under `-nodefaults`, so the USB
+keyboard is the only input source; it requires both devices to enumerate,
+injects `help`, and requires the `[usbhid]` markers plus the shell's
+`Commands:` output. Report-protocol HID, hub support, mass storage, and hotplug
+are not implemented yet.
 
-- [ ] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
+- [x] Phase 0: PCI probe and a `make usb-test` boot baseline.
+- [x] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
+- [x] HID keyboard boot protocol (phase 2): boot-mode request, interrupt-IN endpoint, report translation, shell input.
+- [ ] HID keyboard report protocol.
 - [ ] Hub support.
-- [ ] HID keyboard, boot and report protocols.
 - [ ] USB mass storage (BOT/SCSI).
-- [ ] `q35` + `qemu-xhci` profile and a hotplug test.
+- [x] `q35` + `qemu-xhci` boot profile with keyboard and mass-storage fixture.
+- [ ] Hotplug test.
 
 **Acceptance:** Planned G10 passes in QEMU and on the H0/H1 machines.
 
@@ -547,11 +561,17 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
 | 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
 | 2026-11-23 | K2a maps the AHCI ABAR uncached at its direct-map alias in the kernel half instead of identity-mapping it, so user address spaces never inherit a supervisor MMIO mapping. Bus-master IDE PRD entries stay 32-bit, so buffers whose physical range exceeds 4 GiB are rejected rather than truncated. The storage self-test writes only fixture LBAs 1024–1039 and the host verifies the read-only sectors are unchanged. |
+| 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
+| 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
+| 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-26 | Completed K2b phase 2: the xHCI driver switches a boot-protocol keyboard to boot mode, configures its interrupt-IN endpoint, and arms polled reports; `usbhid.c` translates the 8-byte boot report and injects characters into the shared keyboard ring. `make usb-test` starts with `-nodefaults`, injects `help` through the monitor, and requires `[usbhid]` markers and the shell's `Commands:` output. Also fixed initial kernel-task stack alignment after an aligned SSE spill in `serial_printf()` faulted. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Completed K2b phase 1: the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Started K2b phase 0: the kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain. |
 | 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, a range-checked block-device layer, and a 64-entry write-back block cache; `make storage-test` verifies fixture reads/writes, transfers above the 256-sector command limit, and cache hit/invalidate/writeback/eviction behavior, while `make storage-absent-test` keeps the storage-absent boot path. Hardened PRD/PRDT limits, CAP.NP port decoding, DMA completion checks, AHCI link polling, and dirty-eviction error handling. |
 | 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
 | 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |

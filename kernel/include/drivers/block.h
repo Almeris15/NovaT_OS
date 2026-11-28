@@ -32,6 +32,9 @@ void block_init(void);
 /* Register block device */
 int block_register(const char* name, block_ops_t* ops, void* ctx, uint32_t sector_size);
 
+/* Remove a block device. The caller must invalidate any cache entries first. */
+int block_unregister(const char* name);
+
 /* Enumerate registered devices */
 int block_get_count(void);
 const char* block_get_name(int index);

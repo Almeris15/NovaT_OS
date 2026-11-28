@@ -1,6 +1,6 @@
 # NovaT_OS Architecture Documentation
 
-**Last Updated:** November 24, 2026
+**Last Updated:** November 25, 2026
 
 ---
 
@@ -70,7 +70,7 @@ NovaT_OS/
 │   │       ├── btrfs.c       # Btrfs superblock, inode lookup
 │   │       ├── btrfs_tree.c  # B-tree navigation
 │   │       └── btrfs_trans.c # Transaction layer (WAL + extent allocation)
-│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, NVMe
+│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, NVMe, xHCI, USB HID
 │   ├── exec/                 # ELF loader and user mode
 │   │   ├── elf.c             # ELF64 loader
 │   │   └── usermode.c/.h     # User-mode transitions (iretq frame setup)
@@ -250,13 +250,14 @@ the shared kernel initialization after control reaches `kmain_init()`.
 │  8.  LAPIC init (q35 profile)            │  - Map and enable the local APIC
 │  9.  vfs_init(), syscall_init()          │  - VFS tables and syscall MSRs
 │ 10.  Block cache/block/ATA/AHCI          │  - Register ata0+ or ahci0+; storage is optional
-│ 11.  btrfs_init()                        │  - Register Btrfs; no root mount
-│ 12.  devfs_init(), register DevFS/MemFS  │  - Mount at /dev and /mem
-│ 13.  IRQ0/IRQ1 handlers, keyboard_init() │  - IRQs still masked at the PIC
-│ 14.  timer_init(); LAPIC timer if ready  │  - PIT ~100 Hz, or LAPIC at 100 Hz
-│ 15.  display_front_page()                │  - Framebuffer splash (VGA fallback)
-│ 16.  scheduler_bootstrap()               │  - Signal, CoW, KGDB and the task set
-│ 17.  Unmask IRQ0 (PIT only) and IRQ1     │  - Default profile starts the shell
+│ 11.  xhci_init()                         │  - Reset/start controller; enumerate and arm HID
+│ 12.  btrfs_init()                        │  - Register Btrfs; no root mount
+│ 13.  devfs_init(), register DevFS/MemFS  │  - Mount at /dev and /mem
+│ 14.  IRQ0/IRQ1 handlers, keyboard_init() │  - IRQs still masked at the PIC
+│ 15.  timer_init(); LAPIC timer if ready  │  - PIT ~100 Hz, or LAPIC at 100 Hz
+│ 16.  display_front_page()                │  - Framebuffer splash (VGA fallback)
+│ 17.  scheduler_bootstrap()               │  - Signal, CoW, KGDB and the task set
+│ 18.  Unmask IRQ0 (PIT only) and IRQ1     │  - Default profile starts the shell
 └──────────────────────────────────────────┘
 ```
 
@@ -894,8 +895,12 @@ Physical disks, hotplug, and Btrfs reads are not covered.
 
 - Four VT slots and the `devfs_tty_switch()`/`devfs_tty_get_active()` helpers are
   implemented.
-- The keyboard driver is verified end-to-end by `make interrupt-test`, but
-  keyboard-driven VT switching is not wired up or tested.
+- The PS/2 keyboard driver is verified end-to-end by `make interrupt-test`; a
+  boot-protocol USB HID keyboard is verified by `make usb-test`. `usbhid.c`
+  translates the 8-byte boot report and injects characters into the same key ring
+  through `keyboard_inject_char()`, and `keyboard_available()` calls a registered
+  poll hook so the shell drains xHCI events without a separate USB task or IRQ
+  path. Keyboard-driven VT switching is not wired up or tested.
 
 ### Framebuffer
 
@@ -919,8 +924,15 @@ ACPI tables are parsed by `kernel/drivers/acpi.c` during normal boot
 the host bridge, VGA device, and an injected `pci-testdev`; `make acpi-test`
 validates the parser against host-side synthetic and malformed tables.
 
-NVMe is a PCI probe stub with no I/O path, and there is no xHCI, i915, or HDA
-driver in the current source tree.
+NVMe is a PCI probe stub with no I/O path. `kernel/drivers/xhci.c` resets and
+starts the xHCI controller, runs polled command and event rings, resets root
+ports, and enumerates attached devices through device/configuration descriptors
+and `SET_CONFIGURATION`. A boot-protocol HID keyboard is switched to boot mode,
+configured with an interrupt-IN endpoint, and polled; `kernel/drivers/usbhid.c`
+translates reports into the shared keyboard ring, and `make usb-test` injects
+`help` to prove the path reaches the shell. Report-protocol HID, hubs, and USB
+mass storage are not implemented yet, so USB storage remains unusable by the
+storage stack. There is no i915 or HDA driver in the current source tree.
 
 ---
 
@@ -1181,6 +1193,9 @@ kernel/
 ├── drivers/block.c               Block device layer
 ├── drivers/block_cache.c         64-entry write-back LRU block cache
 ├── drivers/storagetest.c         STORAGE_TEST=1 fixture self-test
+├── drivers/xhci.c                xHCI bring-up, rings, port reset, enumeration, HID endpoints
+├── drivers/usbhid.c              HID boot-report parsing and keyboard injection
+├── drivers/usbtest.c             USB_TEST=1 controller/HID self-test
 ├── drivers/console.c             VGA text mode
 ├── drivers/framebuffer.c         Framebuffer support
 ├── drivers/keyboard.c            PS/2 keyboard handler
@@ -1265,6 +1280,9 @@ current verified/unverified boundary and known limitations.
 
 | Date | Changes |
 | ---------- | ------- |
+| 2026-11-26 | Documented K2b phase 2: boot-protocol HID keyboard setup (boot-mode request, interrupt-IN endpoint, polled transfer), report translation into the shared keyboard ring, the keyboard poll hook, `make usb-test` key injection, and the remaining report-protocol/hub/mass-storage limitation. Also documented the kernel-task stack-alignment fix. |
+| 2026-11-25 | Documented K2b phase 1: xHCI controller reset/start, polled command and event rings, root-port reset, descriptor-based enumeration and `SET_CONFIGURATION`, the operational-base port addressing, and the remaining no-HID/no-mass-storage limitation. |
+| 2026-11-25 | Documented the K2b phase-0 xHCI PCI probe (boot step, driver source map, and the explicit no-enumeration limitation) and removed the stale Rust xHCI stub from the source map. |
 | 2026-11-24 | Corrected the source map and header paths (APIC source, Btrfs headers under `include/fs`, MemFS in `vfs.c`), the 4 MiB heap/`HEAP_START` address, IST2/NMI and LAPIC timer-vector documentation, the boot sequence (framebuffer, ACPI/PCI, LAPIC, IRQ1 unmask), the stale IRQ1-masked and PCI/ACPI-untested claims, the Btrfs node-cache description, the task/syscall fields and public header paths, and the build-variable/target lists; also removed the stray code fence around the PCI paragraph. |
 | 2026-11-23 | Documented the K2a storage path: ATA PIO/bus-master DMA and the AHCI driver, a context-based block layer with range checks, the block cache's dirty-write-back and failed-writeback retention, optional-storage boot, and the `make storage-test` fixture/cache coverage; corrected the init sequence and driver status. |
 | 2026-11-16 | Documented firmware-backed reservations, address-space reclamation, bounded stack demand paging, and six-argument mmap integration coverage. |

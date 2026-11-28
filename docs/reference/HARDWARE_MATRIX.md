@@ -45,7 +45,7 @@ These are test profiles, not physical machines:
 | ------- | -------- | ------- | -------- | ------- | ----- | ------ |
 | BIOS baseline | SeaBIOS | `pc` | TCG | IDE raw disk | PS/2 | Tested (`make smoke-test`) |
 | UEFI baseline | OVMF | `pc` | TCG | FAT16 removable media | PS/2 | Tested (`make uefi-smoke-test`) |
-| `q35` | SeaBIOS/OVMF | `q35` | TCG | AHCI, xHCI | USB HID | Planned |
+| `q35` | SeaBIOS | `q35` | TCG | AHCI, xHCI | PS/2, USB HID boot | Tested (`make platform-test`, `make interrupt-test`, `make usb-test`) |
 | KVM | SeaBIOS/OVMF | host-dependent | KVM | AHCI | USB HID | Planned |
 | `swtpm` | OVMF | `q35` | TCG | AHCI | USB HID | Planned |
 

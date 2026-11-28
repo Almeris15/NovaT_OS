@@ -69,6 +69,22 @@ const char* block_get_name(int index) {
     return devices[index].name;
 }
 
+int block_unregister(const char* name) {
+    if (!name) return -1;
+
+    for (int i = 0; i < device_count; i++) {
+        if (strcmp(devices[i].name, name) != 0) continue;
+
+        for (int j = i; j < device_count - 1; j++) {
+            devices[j] = devices[j + 1];
+        }
+        device_count--;
+        memset(&devices[device_count], 0, sizeof(devices[device_count]));
+        return 0;
+    }
+    return -1;
+}
+
 uint32_t block_get_sector_size(const char* device) {
     for (int i = 0; i < device_count; i++) {
         if (strcmp(devices[i].name, device) == 0) {

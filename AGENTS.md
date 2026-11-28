@@ -4,7 +4,8 @@
 
 Experimental 64-bit x86 operating system with a C monolithic kernel. The BIOS and
 UEFI loaders reach the kernel shell in separate QEMU profiles. Physical hardware,
-USB, Secure Boot/TPM, writable Btrfs, and standalone user programs are not verified.
+physical USB controllers, USB mass storage and hubs, Secure Boot/TPM, writable
+Btrfs, and standalone user programs are not verified.
 
 Read `docs/ROADMAP.md` before starting non-trivial work: it defines the committed
 scope, non-goals, track IDs (`P`, `K`, `S`, `U`, `H`, `T`, `R`), release gates, and
@@ -48,6 +49,9 @@ make interrupt-test
 
 # Memory-hardening fault-injection gate (allocator, NX/W^X, controlled OOM)
 make memory-test
+
+# USB xHCI bring-up, enumeration, and boot-protocol HID keyboard input
+make usb-test
 
 # User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
 make test
@@ -102,14 +106,19 @@ make debug        # Launch paused for GDB (port 1234)
 - `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
 - `make storage-test` builds with `STORAGE_TEST=1` and boots a two-disk fixture on `pc` (ATA PIO + bus-master DMA) and `q35` (AHCI), requiring fixture read/write, a >256-sector transfer, and cache hit/invalidate/writeback/eviction markers; the host then verifies the read-only fixture sectors are unchanged
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires `[shell] ready` with no block device registered
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and `make storage-absent-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, and `make storage-test`; each job uploads its logs and provenance
+- `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, a clean boot, and an untouched fixture
+- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and `make usb-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
 Planned gates that do not exist yet (do not cite them as passing):
-`make storage-crash-test`, `make secureboot-test`, `make measured-boot-test`,
-`make usb-test`.
+`make storage-crash-test`, `make secureboot-test`, `make measured-boot-test`.
+
+`make usb-test` exists but currently verifies only the K2b phase-2 xHCI bring-up,
+root-port enumeration/configuration, boot-protocol HID keyboard input, a clean
+`q35` boot with USB devices attached, and an untouched USB fixture; it does not
+yet cover report-protocol HID, hubs, hotplug, or USB mass storage.
 
 ## Debugging
 
@@ -150,7 +159,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   - `kernel/mm/` – frame allocator, heap, VMM, paging, CoW
   - `kernel/task/` – tasks, scheduler, signals, sync, pipes
   - `kernel/fs/` – VFS, DevFS/MemFS, Btrfs
-  - `kernel/drivers/` – ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe
+  - `kernel/drivers/` – ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe, xHCI, USB HID
   - `kernel/ipc/` – capability, endpoint, message, portal sources (not all compiled)
   - `kernel/exec/` – ELF loader and user-mode transition
   - `kernel/shell/` – kernel shell
@@ -167,6 +176,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `USERMODE_TEST=1` | 0 | Run the embedded user-mode integration profile |
 | `INTERRUPT_TEST=1` | 0 | Add boot-time exception/spurious-IRQ self-tests |
 | `INTERRUPT_STRESS_SECONDS` | 60 | Timer-stress window for `make interrupt-test` |
+| `USB_TEST=1` | 0 | Add USB self-test markers and HID keyboard checks for `make usb-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -186,9 +196,13 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   timing and sync-primitive contention are unverified.
 - AHCI is verified on the `q35` QEMU profile and ATA PIO/bus-master DMA on `pc`
   (`make storage-test`); physical disks, hotplug, and DMA above 4 GiB are untested.
-  There is no xHCI/USB driver, and the NVMe source is a PCI probe stub.
+  xHCI is initialized and enumerates root-port devices, and a boot-protocol HID
+  keyboard feeds the shell on `q35`; report-protocol HID, hubs, USB mass storage,
+  and physical controllers are unimplemented or untested. The NVMe source is a PCI
+  probe stub.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
-  QEMU-injected PS/2 scancodes end-to-end; physical keyboards are untested.
+  QEMU-injected PS/2 scancodes end-to-end; `make usb-test` verifies QEMU-injected
+  USB HID boot-protocol keys. Physical keyboards are untested.
 - No Secure Boot signing, TPM driver, or measured boot.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.

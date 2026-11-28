@@ -38,7 +38,13 @@ task_t* task_create(const char* name) {
         return NULL;
     }
     task->stack_size = 8192;
-    task->context.rsp = (uint64_t)task->stack + task->stack_size - sizeof(uint64_t);
+    /* The heap only guarantees 8-byte alignment. Align the initial stack top
+     * to 16 bytes, then leave the 8-byte gap a normal `call` would leave so
+     * the entry function sees the SysV x86-64 stack alignment (rsp % 16 == 8).
+     * Without this, aligned SSE spills in variadic helpers such as
+     * serial_printf() fault on the first kernel task. */
+    uint64_t stack_top = ((uint64_t)task->stack + task->stack_size) & ~0xFULL;
+    task->context.rsp = stack_top - sizeof(uint64_t);
     task->context.rbp = task->context.rsp;
     task->context.rflags = 0x202;
 

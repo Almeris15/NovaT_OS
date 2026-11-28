@@ -21,6 +21,8 @@
 #include <drivers/ata.h>
 #include <drivers/ahci.h>
 #include <drivers/storagetest.h>
+#include <drivers/usbtest.h>
+#include <drivers/xhci.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
@@ -344,6 +346,16 @@ void kmain_init(const boot_params_t* boot_params) {
 
 #if defined(STORAGE_TEST) && STORAGE_TEST
     storage_selftest();
+#endif
+
+#ifndef MINIMAL
+    /* Bring up the xHCI host controller and enumerate root-port devices.
+     * USB is optional: a machine without a controller must still reach the
+     * shell, and the class drivers are added in later K2b phases. */
+    (void)xhci_init();
+#if defined(USB_TEST) && USB_TEST
+    usbtest_run();
+#endif
 #endif
 
     /* Initialize filesystems now that heap is available */
