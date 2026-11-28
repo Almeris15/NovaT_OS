@@ -163,6 +163,9 @@ static int hid_keyboard_count;
 static int hid_report_count;
 static int hub_count;
 static uint32_t pending_port_changes;
+/* Last connection state per root port (index 1..max_ports). Used to ignore
+ * stale port-status-change events left over from the initial scan. */
+static uint8_t port_connected[XHCI_MAX_PORTS + 1];
 static uint32_t hub_poll_ticks;
 
 /* Guards xhci_poll() against re-entry if a timer IRQ preempts a poll and the
@@ -702,7 +705,9 @@ static void xhci_handle_transfer_event(const xhci_trb_t* event) {
 static void xhci_dispatch_event(const xhci_trb_t* event) {
     uint32_t type = XHCI_TRB_TYPE(event->control);
     if (type == XHCI_TRB_PORT_STATUS_CHANGE) {
-        xhci_note_port_change((uint8_t)XHCI_TRB_PORT_ID(event->control));
+        /* The port ID lives in the event parameter bits 31:24, not in the
+         * control field (which carries the slot ID for command events). */
+        xhci_note_port_change((uint8_t)((event->parameter >> 24) & 0xFFu));
     } else if (type == XHCI_TRB_TRANSFER_EVENT) {
         xhci_handle_transfer_event(event);
     }
@@ -1636,14 +1641,27 @@ static int xhci_reset_port(uint8_t port) {
 }
 
 static void xhci_process_port_change(uint8_t port) {
+    if (port < 1 || port > xhci.max_ports || port > XHCI_MAX_PORTS) return;
+
     uint32_t reg = XHCI_PORT_REG(xhci.caplen, port, XHCI_PORTSC);
     uint32_t portsc = xhci_read32(reg);
 
     if (!(portsc & XHCI_PORTSC_CCS)) {
-        xhci_release_root_port(port);
+        if (port_connected[port]) {
+            port_connected[port] = 0;
+            xhci_release_root_port(port);
+        }
         xhci_write32(reg, XHCI_PORTSC_CHANGE_BITS);
         return;
     }
+
+    /* Initial attach events stay queued until the shell first polls. If the
+     * port is already known to be connected, this event is stale. */
+    if (port_connected[port]) {
+        xhci_write32(reg, XHCI_PORTSC_CHANGE_BITS);
+        return;
+    }
+    port_connected[port] = 1;
 
     /* A connect can arrive while a stale root device is still recorded (for
      * example after a QEMU device_del/device_add pair). Release it first. */
@@ -1672,7 +1690,10 @@ static void xhci_scan_ports(void) {
     for (uint8_t port = 1; port <= xhci.max_ports; port++) {
         uint32_t reg = XHCI_PORT_REG(xhci.caplen, port, XHCI_PORTSC);
         uint32_t portsc = xhci_read32(reg);
-        if (!(portsc & XHCI_PORTSC_CCS)) continue;
+        if (!(portsc & XHCI_PORTSC_CCS)) {
+            port_connected[port] = 0;
+            continue;
+        }
 
         uint8_t speed = (uint8_t)XHCI_PORTSC_SPEED(portsc);
         serial_printf("[usb] port %u: device attached (speed %u)\n",
@@ -1680,6 +1701,7 @@ static void xhci_scan_ports(void) {
 
         if (xhci_reset_port(port) != 0) {
             serial_printf("[usb] port %u: reset failed\n", port);
+            port_connected[port] = 0;
             continue;
         }
 
@@ -1687,6 +1709,7 @@ static void xhci_scan_ports(void) {
         speed = (uint8_t)XHCI_PORTSC_SPEED(portsc);
         if (!(portsc & XHCI_PORTSC_PED) || speed == 0) {
             serial_printf("[usb] port %u: not enabled after reset\n", port);
+            port_connected[port] = 0;
             continue;
         }
 
@@ -1697,6 +1720,8 @@ static void xhci_scan_ports(void) {
 
         if (xhci_enumerate_device(port, speed, 0, 0, 0, 0, 1, NULL) != 0) {
             serial_printf("[usb] port %u: enumeration failed\n", port);
+        } else {
+            port_connected[port] = 1;
         }
     }
 
@@ -1796,6 +1821,7 @@ int xhci_init(void) {
     hid_report_count = 0;
     hub_count = 0;
     pending_port_changes = 0;
+    memset(port_connected, 0, sizeof(port_connected));
     hub_poll_ticks = 0;
 
     uint8_t bus = 0, device = 0, func = 0;
@@ -1820,6 +1846,7 @@ int xhci_init(void) {
     xhci.rt_off = xhci_read32(XHCI_CAP_RTSOFF) & ~0x1Fu;
     xhci.max_slots = (uint8_t)XHCI_HCS1_MAX_SLOTS(hcs1);
     xhci.max_ports = (uint8_t)XHCI_HCS1_MAX_PORTS(hcs1);
+    if (xhci.max_ports > XHCI_MAX_PORTS) xhci.max_ports = XHCI_MAX_PORTS;
     xhci.csz = (hcc1 & XHCI_HCC1_CSZ) ? 1 : 0;
 
     if (xhci.caplen < 0x20 || xhci.max_slots == 0 || xhci.max_slots > XHCI_MAX_SLOTS ||

@@ -160,6 +160,25 @@ static int msc_test_unit_ready(usbmsc_dev_t* m) {
     return msc_command(m, cdb, sizeof(cdb), 0, NULL, 0);
 }
 
+/* Consume a pending unit-attention condition. A re-attached disk commonly
+ * reports "medium may have changed" on its first TEST UNIT READY. */
+static void msc_request_sense(usbmsc_dev_t* m) {
+    uint8_t cdb[6];
+    uint8_t response[18];
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = USB_SCSI_REQUEST_SENSE;
+    cdb[4] = sizeof(response);
+    (void)msc_command(m, cdb, sizeof(cdb), 1, response, sizeof(response));
+}
+
+static int msc_wait_ready(usbmsc_dev_t* m) {
+    for (int attempt = 0; attempt < 10; attempt++) {
+        if (msc_test_unit_ready(m) == 0) return 0;
+        msc_request_sense(m);
+    }
+    return -1;
+}
+
 static int msc_read_capacity(usbmsc_dev_t* m, uint32_t* last_lba,
                              uint32_t* block_size) {
     uint8_t cdb[10];
@@ -332,7 +351,7 @@ void* usbmsc_attach(const usb_msc_transport_t* transport, uint8_t interface,
         (void)msc_bot_reset(m);
         if (msc_inquiry(m) != 0) goto fail;
     }
-    if (msc_test_unit_ready(m) != 0) goto fail;
+    if (msc_wait_ready(m) != 0) goto fail;
 
     uint32_t last_lba = 0;
     uint32_t block_size = 0;

@@ -293,28 +293,36 @@ committed storage path until the S-track Btrfs work needs it.
 
 ### K2b — USB
 
-**State:** Phase 2 complete: the kernel resets the xHCI controller, runs the
-command and event rings, resets root ports, and enumerates attached devices
-through `SET_CONFIGURATION` (device and configuration descriptors). A
-boot-protocol HID keyboard is switched to boot mode, assigned an interrupt-IN
-endpoint, armed with one polled transfer, and its 8-byte reports are translated
-into the shared keyboard ring. `make usb-test` boots `q35` with `qemu-xhci`, a
-USB keyboard, and a USB mass-storage fixture under `-nodefaults`, so the USB
-keyboard is the only input source; it requires both devices to enumerate,
-injects `help`, and requires the `[usbhid]` markers plus the shell's
-`Commands:` output. Report-protocol HID, hub support, mass storage, and hotplug
-are not implemented yet.
+**State:** Phase 3 complete in QEMU: the kernel resets the xHCI controller, runs
+the command and event rings, resets root ports, and enumerates attached devices
+through `SET_CONFIGURATION` (device and configuration descriptors). Hubs are
+configured and their downstream ports scanned, including the transaction
+translator for full/low-speed children of a high-speed hub. A boot-protocol HID
+keyboard is switched to boot mode and can also use report protocol after its
+report descriptor is parsed; its interrupt-IN endpoint is armed with one polled
+transfer and reports are translated into the shared keyboard ring. A BOT/SCSI
+mass-storage device is registered with the block layer as `usb0`, `usb1`, ...,
+and supports read, write, capacity, and synchronize-cache commands. `make
+usb-test` boots `q35` with `qemu-xhci`, a USB 2.0 hub, a USB keyboard behind
+that hub, and a USB mass-storage fixture under `-nodefaults`, so the USB
+keyboard is the only input source. It requires the controller, hub, report
+protocol, and BOT/SCSI paths to pass, injects `help`, hot-unplugs and re-plugs
+both the disk and the keyboard, types `help` again, and verifies the fixture is
+otherwise byte-identical. Physical controllers, isochronous/audio/video/
+network classes, and more than one hub tier in a physical topology remain
+untested.
 
 - [x] Phase 0: PCI probe and a `make usb-test` boot baseline.
 - [x] xHCI initialization: command/event rings, TRBs, port reset, device enumeration.
 - [x] HID keyboard boot protocol (phase 2): boot-mode request, interrupt-IN endpoint, report translation, shell input.
-- [ ] HID keyboard report protocol.
-- [ ] Hub support.
-- [ ] USB mass storage (BOT/SCSI).
+- [x] HID keyboard report protocol: report-descriptor parsing, numbered-report layout, report-protocol setup with boot fallback.
+- [x] Hub support: hub descriptor, port power/enable/reset, downstream enumeration, transaction translator for full/low-speed children.
+- [x] USB mass storage (BOT/SCSI): CBW/CSW, INQUIRY, TEST UNIT READY with unit-attention retry, READ CAPACITY, READ/WRITE(10), SYNCHRONIZE CACHE, block registration.
 - [x] `q35` + `qemu-xhci` boot profile with keyboard and mass-storage fixture.
-- [ ] Hotplug test.
+- [x] Hotplug test: root-port disk unplug/replug and hub-attached keyboard unplug/replug through the QEMU monitor.
 
-**Acceptance:** Planned G10 passes in QEMU and on the H0/H1 machines.
+**Acceptance:** Planned G10 passes in QEMU; H0/H1 physical USB validation remains
+open.
 
 ## S — Storage
 

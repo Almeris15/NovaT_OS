@@ -208,7 +208,8 @@ run_profile() {
     -nodefaults \
     -vga std \
     -drive "if=ide,index=0,media=disk,format=raw,file=$img_path" \
-    -drive "if=none,id=usbfix,format=raw,file=$fixture,cache=writethrough" \
+    -blockdev "driver=file,filename=$fixture,node-name=usbfix-file" \
+    -blockdev "driver=raw,file=usbfix-file,node-name=usbfix" \
     -device qemu-xhci,id=xhci,p2=4,p3=4 \
     -device usb-hub,id=hub0,bus=xhci.0,port=1 \
     -device usb-kbd,id=kbd0,bus=xhci.0,port=1.1 \
@@ -349,7 +350,8 @@ run_profile() {
 
   require_marker "$serial_log" "[usb] xHCI controller found at"
   require_marker "$serial_log" "[usb] xHCI running"
-  require_marker "$serial_log" "[usb] hub with"
+  require_pattern "$serial_log" '\[usb\] slot [0-9]+: hub with [0-9]+ ports ready' \
+    "hub descriptor setup"
   require_marker "$serial_log" "HID report keyboard ready"
   require_pattern "$serial_log" 'HID report protocol id=[0-9]+ len=[0-9]+' \
     "HID report-protocol setup"
