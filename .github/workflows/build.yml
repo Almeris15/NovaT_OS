@@ -96,6 +96,9 @@ jobs:
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
+          - name: Secure Boot (make secureboot-test)
+            target: secureboot-test
+            timeout: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

@@ -1,6 +1,6 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-28
+**Last verified:** 2026-11-29
 
 ## Release gates
 
@@ -48,17 +48,21 @@ Active gates:
   `[usbhid]` markers and the shell's `Commands:` output, `[shell] ready`, and a
   byte-identical fixture. Report-protocol HID, BOT/SCSI I/O, hubs, hotplug, and
   physical controllers are not covered yet.
+- `make secureboot-test` builds and signs a UEFI kernel, verifies the detached
+  RSA-2048/SHA-256 signature, boots the signed image, and rejects missing,
+  truncated, modified, and foreign-key signatures. When OVMF firmware keys and
+  enrollment tools are available, it also proves that a signed loader boots under
+  firmware-enforced Secure Boot and an unsigned loader is rejected.
 
 Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 
 - `make storage-crash-test` — write, reboot, interrupted commit, corrupt image.
-- `make secureboot-test` — signed image boots with Secure Boot enforcing.
 - `make measured-boot-test` — PCR values reproduce and the event log is complete.
 
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
 `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
 `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, and `make usb-test` in parallel jobs. Each job uploads its
+`make storage-test`, `make usb-test`, and `make secureboot-test` in parallel jobs. Each job uploads its
 logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
@@ -91,7 +95,7 @@ specific path, not the subsystem as a whole.
 | APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. The local APIC is enabled on `q35` and its timer drives the 100 Hz tick; legacy IRQs still arrive through the PIC via LINT0 virtual-wire mode, and I/O APIC redirection entries stay masked. |
 | ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
 | PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
-| Secure Boot | No | No | No | Signing tooling deferred (T0 in ROADMAP D-track). Key generation, signature storage, and loader verification not yet implemented. See [ROADMAP.md](ROADMAP.md) for deferred-feature dependencies. |
+| Secure Boot | Yes | Yes (UEFI) | Yes | `make secureboot-test` verifies loader and kernel signature enforcement, including signed/unsigned loader checks with OVMF firmware enrollment. Physical firmware enrollment and BIOS signing remain unverified. |
 | TPM 2.0 / measured boot | Partial | No | No | ACPI table parsed (platform class/CA/SF discovered); no driver/PCR/RNG. TCG2 event-log fields reserved but unpopulated. Deferred until T1 driver implemented; see [ROADMAP.md](ROADMAP.md) for entry criteria. |
 | Event Log / Measured Boot Record | Partial | No | No | `tcg2_event_log*` fields exist in boot-contract v3 (P1). Loader measurement path not connected to PCRs yet. TCG2 log populated by firmware→loader→kernel once TPM driver complete. |
 | Hardware support matrix | No | N/A | No | Physical reference machines unverified (H0). Two-disk fixture tested in QEMU only. See [ROADMAP.md](ROADMAP.md) H-track for per-machine documentation requirements and firmware settings. |
@@ -137,7 +141,7 @@ specific path, not the subsystem as a whole.
 | Network and power management | Not implemented/verified as end-to-end features. |
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
-| Secure Boot | No signing tooling or enrollment procedure exists; an unsigned image is the only tested path. The signature record is validated but never populated. |
+| Secure Boot | UEFI loader/kernel signing and OVMF enforcement are verified by `make secureboot-test`; physical-machine setup, a Microsoft/third-party signed shim, and BIOS signing remain unverified. |
 | TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
 | USB | xHCI bring-up, root-port enumeration, and boot-protocol HID keyboard input are verified on `q35`; report-protocol HID, hubs, mass storage, hotplug, and physical controllers are unimplemented or untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |

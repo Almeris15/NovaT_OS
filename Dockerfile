@@ -37,6 +37,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   procps           - ps command used by smoke-test.sh
 #   xorriso          - ISO image creation (make iso)
 #   ovmf             - UEFI firmware for uefi-smoke-test
+#   sbsigntool       - sbsign/sbverify for the Secure Boot gate (T0)
+#   python3-virt-firmware - virt-fw-vars OVMF variable enrollment (T0)
+#   openssl          - PK/KEK/db key generation for the Secure Boot gate (T0)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     binutils \
@@ -52,6 +55,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dosfstools \
     procps \
     xorriso \
+    sbsigntool \
+    python3-virt-firmware \
+    openssl \
     && rm -rf /var/lib/apt/lists/*
 
 # NovaT_OS builds with -ffreestanding -nostdlib, so the host gcc/binutils

@@ -38,6 +38,23 @@ def main():
         if import_contents is None or any(import_contents):
             raise SystemExit("EFI application unexpectedly contains imports")
     struct.pack_into("<II", image, import_directory, 0, 0)
+
+    # Drop the COFF symbol and string table the linker appends after the last
+    # section. Firmware never loads it, but sbsign only covers the PE image, so
+    # leaving it in produces a signed loader with unauthenticated trailing bytes
+    # ("gaps between PE/COFF sections").
+    section_count = struct.unpack_from("<H", image, pe_offset + 6)[0]
+    section_table = optional + optional_size
+    image_end = 0
+    for index in range(section_count):
+        section = section_table + index * 40
+        raw_size, raw_offset = struct.unpack_from("<II", image, section + 16)
+        if raw_size:
+            image_end = max(image_end, raw_offset + raw_size)
+    if image_end and image_end < len(image):
+        del image[image_end:]
+    struct.pack_into("<II", image, pe_offset + 8, 0, 0)
+
     path.write_bytes(image)
 
 

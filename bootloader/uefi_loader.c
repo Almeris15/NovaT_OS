@@ -1,5 +1,9 @@
 #include <stdint.h>
 #include "kernel/boot/boot_contract.h"
+/* Project-owned public key compiled into the loader image. The build generates
+ * this header from the signing key (`scripts/python/novat-sign.py`), so a
+ * loader can never be built without a trusted key to check the kernel against. */
+#include "trusted_kernel_key.h"
 
 #define EFIAPI __attribute__((ms_abi))
 #define EFI_ERROR_BIT (1ULL << 63)
@@ -258,6 +262,278 @@ static EFI_STATUS fail(const char* message, EFI_STATUS status) {
     return status;
 }
 
+/* ============================================================
+ * Kernel image authentication (T0)
+ *
+ * The kernel file is signed with the project RSA-2048 key (PKCS#1 v1.5 over
+ * SHA-256). Verification happens before ExitBootServices, and the loader
+ * refuses to hand off an image whose signature is missing or wrong. This is
+ * the loader half of the Secure Boot chain: firmware authenticates
+ * BOOTX64.EFI, the loader authenticates kernel.bin.
+ * ============================================================ */
+
+#define RSA_LIMBS 32
+#define RSA_WIDE_LIMBS (RSA_LIMBS * 2)
+#define SHA256_DIGEST_BYTES 32
+#define RSA_EXPONENT 65537U
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t length;
+    uint8_t block[64];
+    uint32_t used;
+} sha256_context;
+
+static const uint32_t sha256_k[64] = {
+    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U,
+    0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+    0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U,
+    0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
+    0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+    0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+    0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU,
+    0x5b9cca4fU, 0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+    0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
+};
+
+static uint32_t rotr32(uint32_t value, uint32_t bits) {
+    return (value >> bits) | (value << (32U - bits));
+}
+
+static void sha256_compress(sha256_context* ctx, const uint8_t* block) {
+    uint32_t w[64];
+    for (uint32_t i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+    }
+    for (uint32_t i = 16; i < 64; ++i) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
+    uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t choose = (e & f) ^ (~e & g);
+        uint32_t temp1 = h + s1 + choose + sha256_k[i] + w[i];
+        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = s0 + majority;
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
+    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+static void sha256_init(sha256_context* ctx) {
+    ctx->state[0] = 0x6a09e667U; ctx->state[1] = 0xbb67ae85U;
+    ctx->state[2] = 0x3c6ef372U; ctx->state[3] = 0xa54ff53aU;
+    ctx->state[4] = 0x510e527fU; ctx->state[5] = 0x9b05688cU;
+    ctx->state[6] = 0x1f83d9abU; ctx->state[7] = 0x5be0cd19U;
+    ctx->length = 0;
+    ctx->used = 0;
+}
+
+static void sha256_update(sha256_context* ctx, const void* data, uint64_t length) {
+    const uint8_t* bytes = data;
+    ctx->length += length;
+    while (length > 0) {
+        uint32_t take = 64U - ctx->used;
+        if (take > length) take = (uint32_t)length;
+        for (uint32_t i = 0; i < take; ++i) ctx->block[ctx->used + i] = bytes[i];
+        ctx->used += take;
+        bytes += take;
+        length -= take;
+        if (ctx->used == 64U) {
+            sha256_compress(ctx, ctx->block);
+            ctx->used = 0;
+        }
+    }
+}
+
+static void sha256_final(sha256_context* ctx, uint8_t out[SHA256_DIGEST_BYTES]) {
+    uint64_t bits = ctx->length * 8U;
+    uint8_t pad = 0x80;
+    sha256_update(ctx, &pad, 1);
+    uint8_t zero = 0;
+    while (ctx->used != 56U) sha256_update(ctx, &zero, 1);
+    uint8_t length_bytes[8];
+    for (uint32_t i = 0; i < 8; ++i) {
+        length_bytes[7 - i] = (uint8_t)(bits >> (i * 8));
+    }
+    sha256_update(ctx, length_bytes, 8);
+    for (uint32_t i = 0; i < 8; ++i) {
+        out[i * 4] = (uint8_t)(ctx->state[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(ctx->state[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(ctx->state[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)ctx->state[i];
+    }
+}
+
+/* Convert 256 big-endian bytes into 32 little-endian 64-bit limbs. */
+static void bn_from_be(const uint8_t* bytes, uint64_t* limbs) {
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) {
+        uint64_t value = 0;
+        for (uint32_t j = 0; j < 8; ++j) value = (value << 8) | bytes[i * 8 + j];
+        limbs[RSA_LIMBS - 1 - i] = value;
+    }
+}
+
+static void bn_to_be(const uint64_t* limbs, uint8_t* bytes) {
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) {
+        uint64_t value = limbs[RSA_LIMBS - 1 - i];
+        for (uint32_t j = 0; j < 8; ++j) {
+            bytes[i * 8 + j] = (uint8_t)(value >> (56U - j * 8U));
+        }
+    }
+}
+
+/* out[64] = a[32] * b[32] (schoolbook, 128-bit accumulators). */
+static void bn_mul(const uint64_t* a, const uint64_t* b, uint64_t* out) {
+    for (uint32_t i = 0; i < RSA_WIDE_LIMBS; ++i) out[i] = 0;
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) {
+        uint64_t carry = 0;
+        for (uint32_t j = 0; j < RSA_LIMBS; ++j) {
+            __uint128_t acc = (__uint128_t)a[i] * b[j] + out[i + j] + carry;
+            out[i + j] = (uint64_t)acc;
+            carry = (uint64_t)(acc >> 64);
+        }
+        out[i + RSA_LIMBS] = carry;
+    }
+}
+
+/* 1 when the 33-limb value `wide` is greater than or equal to `n`. */
+static int bn_ge(const uint64_t* wide, const uint64_t* n) {
+    if (wide[RSA_LIMBS] != 0) return 1;
+    for (int i = RSA_LIMBS - 1; i >= 0; --i) {
+        if (wide[i] > n[i]) return 1;
+        if (wide[i] < n[i]) return 0;
+    }
+    return 1;
+}
+
+/* Compare two 32-limb values: -1, 0, or 1. */
+static int bn_cmp32(const uint64_t* a, const uint64_t* b) {
+    for (int i = RSA_LIMBS - 1; i >= 0; --i) {
+        if (a[i] > b[i]) return 1;
+        if (a[i] < b[i]) return -1;
+    }
+    return 0;
+}
+
+/* wide -= n, valid when wide >= n. */
+static void bn_sub(uint64_t* wide, const uint64_t* n) {
+    uint64_t borrow = 0;
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) {
+        __uint128_t diff = (__uint128_t)wide[i] - n[i] - borrow;
+        wide[i] = (uint64_t)diff;
+        borrow = (uint64_t)((diff >> 64) & 1U);
+    }
+    wide[RSA_LIMBS] -= borrow;
+}
+
+/* Reduce a 4096-bit product modulo n by shift-and-subtract. Simple, constant
+ * shape, and small enough for a boot path: 17 reductions per verification. */
+static void bn_mod_reduce(const uint64_t* wide, const uint64_t* n, uint64_t* out) {
+    uint64_t remainder[RSA_LIMBS + 1];
+    for (uint32_t i = 0; i <= RSA_LIMBS; ++i) remainder[i] = 0;
+    for (int bit = RSA_WIDE_LIMBS * 64 - 1; bit >= 0; --bit) {
+        uint64_t carry = (wide[bit / 64] >> (bit % 64)) & 1U;
+        for (uint32_t i = 0; i <= RSA_LIMBS; ++i) {
+            uint64_t next = remainder[i] >> 63;
+            remainder[i] = (remainder[i] << 1) | carry;
+            carry = next;
+        }
+        if (bn_ge(remainder, n)) bn_sub(remainder, n);
+    }
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) out[i] = remainder[i];
+}
+
+static void bn_mod_mul(const uint64_t* a, const uint64_t* b, const uint64_t* n,
+                       uint64_t* out) {
+    uint64_t wide[RSA_WIDE_LIMBS];
+    bn_mul(a, b, wide);
+    bn_mod_reduce(wide, n, out);
+}
+
+/* out = base^65537 mod n. */
+static void bn_modexp_65537(const uint64_t* base, const uint64_t* n, uint64_t* out) {
+    uint64_t acc[RSA_LIMBS];
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) acc[i] = base[i];
+    for (int bit = 15; bit >= 0; --bit) {
+        bn_mod_mul(acc, acc, n, acc);
+        if ((RSA_EXPONENT >> bit) & 1U) bn_mod_mul(acc, base, n, acc);
+    }
+    for (uint32_t i = 0; i < RSA_LIMBS; ++i) out[i] = acc[i];
+}
+
+/* Verify an RSA-2048 PKCS#1 v1.5 / SHA-256 signature over `message`. */
+static int rsa2048_sha256_verify(const uint8_t* message, uint64_t length,
+                                 const uint8_t* signature) {
+    static const uint8_t digest_info[19] = {
+        0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+        0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+    };
+    uint8_t digest[SHA256_DIGEST_BYTES];
+    sha256_context ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, message, length);
+    sha256_final(&ctx, digest);
+
+    uint64_t modulus[RSA_LIMBS];
+    uint64_t value[RSA_LIMBS];
+    bn_from_be(novat_kernel_key_modulus, modulus);
+    bn_from_be(signature, value);
+    /* s >= n can never be a valid signature. */
+    if (bn_cmp32(value, modulus) >= 0) return 0;
+
+    uint64_t recovered_limbs[RSA_LIMBS];
+    bn_modexp_65537(value, modulus, recovered_limbs);
+    uint8_t recovered[BOOT_SIG_RSA2048_BYTES];
+    bn_to_be(recovered_limbs, recovered);
+
+    uint8_t expected[BOOT_SIG_RSA2048_BYTES];
+    uint32_t padding = BOOT_SIG_RSA2048_BYTES - 3U - sizeof(digest_info) -
+                       SHA256_DIGEST_BYTES;
+    expected[0] = 0x00;
+    expected[1] = 0x01;
+    for (uint32_t i = 0; i < padding; ++i) expected[2 + i] = 0xFF;
+    expected[2 + padding] = 0x00;
+    for (uint32_t i = 0; i < sizeof(digest_info); ++i) {
+        expected[3 + padding + i] = digest_info[i];
+    }
+    for (uint32_t i = 0; i < SHA256_DIGEST_BYTES; ++i) {
+        expected[3 + padding + sizeof(digest_info) + i] = digest[i];
+    }
+
+    uint8_t difference = 0;
+    for (uint32_t i = 0; i < BOOT_SIG_RSA2048_BYTES; ++i) {
+        difference |= (uint8_t)(recovered[i] ^ expected[i]);
+    }
+    return difference == 0;
+}
+
+/* Validate a detached signature blob and the image it covers. */
+static int verify_kernel_signature(const uint8_t* image, uint64_t image_size,
+                                   const uint8_t* blob) {
+    novat_sig_header_t header;
+    for (uint32_t i = 0; i < sizeof(header); ++i) ((uint8_t*)&header)[i] = blob[i];
+    if (header.magic != BOOT_SIG_MAGIC ||
+        header.version != BOOT_SIG_FORMAT_VERSION ||
+        header.algorithm != BOOT_SIG_ALG_RSA2048_SHA256 ||
+        header.image_size != image_size) {
+        return 0;
+    }
+    return rsa2048_sha256_verify(image, image_size,
+                                 blob + sizeof(novat_sig_header_t));
+}
+
+
 static int allocate_pages(EFI_BOOT_SERVICES* bs, uint32_t policy,
                           uint64_t address, uint64_t pages, void** result) {
     EFI_STATUS status = bs->allocate_pages(policy, EFI_LOADER_DATA, pages, &address);
@@ -289,6 +565,53 @@ static int read_kernel(EFI_BOOT_SERVICES* bs, EFI_HANDLE image_handle,
     if (status != 0 || !kernel_file) return 0;
     *root_out = root;
     *kernel_file_out = kernel_file;
+    return 1;
+}
+
+/* Read the detached signature blob (`\kernel.sig`) into a loader page. */
+static int read_signature_blob(EFI_BOOT_SERVICES* bs, EFI_FILE_PROTOCOL* root,
+                               void** blob_out) {
+    static EFI_CHAR16 signature_path[] = {
+        '\\', 'k', 'e', 'r', 'n', 'e', 'l', '.', 's', 'i', 'g', 0
+    };
+    EFI_FILE_PROTOCOL* signature_file = 0;
+    if (root->open(root, &signature_file, signature_path, 1, 0) != 0 ||
+        !signature_file) {
+        return 0;
+    }
+
+    uint64_t info_size = 0;
+    EFI_STATUS status = signature_file->get_info(
+        signature_file, &file_info_guid, &info_size, 0);
+    if (status != EFI_BUFFER_TOO_SMALL || info_size < sizeof(EFI_FILE_INFO)) {
+        signature_file->close(signature_file);
+        return 0;
+    }
+    EFI_FILE_INFO* file_info = 0;
+    status = bs->allocate_pool(EFI_LOADER_DATA, info_size, (void**)&file_info);
+    if (status != 0) {
+        signature_file->close(signature_file);
+        return 0;
+    }
+    status = signature_file->get_info(
+        signature_file, &file_info_guid, &info_size, file_info);
+    uint64_t file_size = file_info->file_size;
+    bs->free_pool(file_info);
+    if (status != 0 || file_size != BOOT_SIG_BLOB_SIZE) {
+        signature_file->close(signature_file);
+        return 0;
+    }
+
+    void* blob = 0;
+    if (!allocate_pages(bs, EFI_ALLOCATE_MAX_ADDRESS, UEFI_MAX_ADDRESS, 1, &blob)) {
+        signature_file->close(signature_file);
+        return 0;
+    }
+    uint64_t read_size = file_size;
+    status = signature_file->read(signature_file, &read_size, blob);
+    signature_file->close(signature_file);
+    if (status != 0 || read_size != file_size) return 0;
+    *blob_out = blob;
     return 1;
 }
 
@@ -558,16 +881,31 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     }
     status = kernel_file->read(kernel_file, &kernel_bytes, kernel);
     kernel_file->close(kernel_file);
-    ((EFI_FILE_PROTOCOL*)root_interface)->close(
-        (EFI_FILE_PROTOCOL*)root_interface);
     if (status != 0 || kernel_bytes != KERNEL_IMAGE_SIZE) {
         return fail("kernel read failed or was short", status);
     }
 
-    const uint32_t* signature = kernel;
-    if (signature[0] != BOOT_PARAMS_MAGIC || signature[1] != 1) {
+    const uint32_t* kernel_header = kernel;
+    if (kernel_header[0] != BOOT_PARAMS_MAGIC || kernel_header[1] != 1) {
         return fail("kernel signature is invalid", 1);
     }
+
+    /* Authenticate the kernel image before it can run. A missing, malformed, or
+     * mismatched signature is fatal: the loader never hands off an unverified
+     * image on the UEFI path. */
+    void* signature_blob = 0;
+    if (!read_signature_blob(bs, (EFI_FILE_PROTOCOL*)root_interface,
+                             &signature_blob)) {
+        ((EFI_FILE_PROTOCOL*)root_interface)->close(
+            (EFI_FILE_PROTOCOL*)root_interface);
+        return fail("kernel signature is missing or unreadable", 1);
+    }
+    ((EFI_FILE_PROTOCOL*)root_interface)->close(
+        (EFI_FILE_PROTOCOL*)root_interface);
+    if (!verify_kernel_signature(kernel, KERNEL_IMAGE_SIZE, signature_blob)) {
+        return fail("kernel signature verification failed", 1);
+    }
+    print_ascii("NovaT UEFI loader: kernel signature verified\r\n");
 
     uint64_t page_table = setup_page_tables(bs);
     if (!page_table) return fail("cannot allocate page tables", 1);
@@ -626,8 +964,17 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     parameters->kernel_entry = KERNEL_ENTRY;
     parameters->boot_source = BOOT_SOURCE_UEFI;
     parameters->reserved = 0;
-    /* `signature` and `tcg2_event_log` stay zeroed: signing arrives with T0 and
-     * the event log with T2. GOP data is captured before boot services exit. */
+    /* The loader verified this blob against the trusted key before it left boot
+     * services; the kernel re-validates the record's bounds. `tcg2_event_log`
+     * stays zeroed: the event log arrives with T2. GOP data is captured before
+     * boot services exit. */
+    parameters->signature.present = 1;
+    parameters->signature.algorithm = BOOT_SIG_ALG_RSA2048_SHA256;
+    parameters->signature.image_base = UEFI_KERNEL_START;
+    parameters->signature.image_size = KERNEL_IMAGE_SIZE;
+    parameters->signature.signature = (uint64_t)(uintptr_t)signature_blob;
+    parameters->signature.signature_size = BOOT_SIG_BLOB_SIZE;
+    parameters->signature.reserved = 0;
     fill_framebuffer_info(bs, &parameters->fb);
 
     print_ascii("NovaT UEFI loader: exiting boot services\r\n");

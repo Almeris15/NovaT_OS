@@ -194,7 +194,9 @@ POSIX or Linux-compatible behavior.
   a boot-protocol HID keyboard is verified by `make usb-test`, but report-protocol
   HID, hubs, USB mass storage, and physical controllers are not implemented yet.
   NVMe is a PCI probe stub.
-- No Secure Boot signing, TPM driver, or measured boot support exists yet.
+- Secure Boot is implemented for UEFI: `make secureboot-test` verifies signed kernels,
+  rejects invalid signatures, and exercises OVMF firmware-enforced loader enrollment.
+  TPM 2.0 and measured boot remain unimplemented.
 - IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
   PS/2 input; `make usb-test` verifies injected USB HID boot-protocol input.
   Physical keyboards and non-US layouts are untested.

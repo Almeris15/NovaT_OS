@@ -17,6 +17,12 @@ HOST_LD ?= ld
 HOST_OBJCOPY ?= objcopy
 OVMF ?= /usr/share/qemu/OVMF.fd
 
+# Secure Boot (T0) kernel signing key. The default is the committed QEMU test
+# key (tests/secureboot/keys/README.md); a release build overrides it with the
+# project key, e.g. `make SECUREBOOT_KEY=/secure/novatos/kernel.key`.
+SECUREBOOT_KEY ?= tests/secureboot/keys/kernel-test.key
+SIGN_TOOL := scripts/python/novat-sign.py
+
 # Directories
 BUILD_DIR ?= build
 BUILD_LOG_DIR := $(BUILD_DIR)/log
@@ -53,6 +59,9 @@ BOOT_BIN := $(BUILD_DIR)/boot.bin
 EFI_BOOT := $(BUILD_DIR)/bootx64.efi
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 KERNEL_BIN := $(BUILD_DIR)/kernel.bin
+# Detached kernel signature (T0) and the loader's compiled-in trusted key.
+KERNEL_SIG := $(BUILD_DIR)/kernel.sig
+TRUSTED_KEY_HEADER := $(BUILD_DIR)/trusted_kernel_key.h
 OS_IMG ?= $(BUILD_DIR)/os.img
 UEFI_IMG ?= $(BUILD_DIR)/uefi.img
 UEFI_TEST_STALE_KEY ?= 0
@@ -106,6 +115,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(KERNEL_DIR) \
 	-I$(KERNEL_DIR)/boot \
 	-I$(KERNEL_DIR)/include \
+	-I$(KERNEL_DIR)/include/lib \
 	-I$(KERNEL_DIR)/include/task \
 	-I$(KERNEL_DIR)/include/drivers \
 	-I$(KERNEL_DIR)/include/mm \
@@ -354,6 +364,18 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@$(OBJCOPY) -O binary $< $@
 	@echo "[OBJCOPY] ✓ Kernel binary created successfully"
 
+# T0 Secure Boot: sign the kernel image and render the public key the loader
+# compiles in. PKCS#1 v1.5 is deterministic, so the same key and image produce
+# the same blob. The signature is detached and shipped next to the kernel.
+$(TRUSTED_KEY_HEADER): $(SECUREBOOT_KEY) $(SIGN_TOOL) | $(BUILD_DIR)
+	@echo "[SIGN] Rendering trusted kernel key header from $(SECUREBOOT_KEY)"
+	@python3 $(SIGN_TOOL) pubkey-header --key '$(SECUREBOOT_KEY)' --out '$@'
+
+$(KERNEL_SIG): $(KERNEL_BIN) $(SECUREBOOT_KEY) $(SIGN_TOOL) | $(BUILD_DIR)
+	@echo "[SIGN] Signing kernel image: $@"
+	@python3 $(SIGN_TOOL) sign --key '$(SECUREBOOT_KEY)' \
+	  --input '$(KERNEL_BIN)' --output '$@'
+
 # Link kernel
 $(KERNEL_ELF): $(ALL_OBJECTS) $(RUST_LIBS)
 	@echo "[LD] Linking kernel: $@"
@@ -551,6 +573,19 @@ usb-test:
 	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
 	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
 
+# T0 Secure Boot gate. The build signs the kernel with the project key and
+# compiles the matching public key into the loader; the loader verifies the
+# kernel before handoff. The test boots the signed image, then requires the
+# loader to reject a missing, truncated, mismatched, or foreign-key signature.
+.PHONY: secureboot-test
+secureboot-test: $(UEFI_IMG) $(KERNEL_SIG) $(TRUSTED_KEY_HEADER)
+	@TEST_TARGET=secureboot-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(UEFI_IMG)' KERNEL_BIN='$(KERNEL_BIN)' \
+	  KERNEL_SIG='$(KERNEL_SIG)' UEFI_APP='$(UEFI_APP)' \
+	  SIGN_TOOL='$(SIGN_TOOL)' SECUREBOOT_KEY='$(SECUREBOOT_KEY)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/secureboot-test.sh
+
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
 # relocations and addends that objcopy drops. `-x` is required: without it,
@@ -575,7 +610,7 @@ set -e; \
  echo "[UEFI] Compiling x86-64 EFI application ($(1))"; \
  $(HOST_CC) -m64 -mabi=ms -mno-red-zone -ffreestanding -fshort-wchar \
    -fno-stack-protector -fno-builtin -fpie \
-   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. \
+   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. -I'$(BUILD_DIR)' \
    -DKERNEL_IMAGE_SIZE=$$kernel_bytes \
    -DKERNEL_MEMORY_END=0x$$kernel_memory_end \
    -DKERNEL_ENTRY=0x$$kernel_entry \
@@ -593,15 +628,16 @@ set -e; \
  python3 scripts/python/finalize-efi-image.py '$(1)'
 endef
 
-$(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot/boot_contract.h \
+$(UEFI_APP): $(KERNEL_BIN) $(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
+	kernel/boot/boot_contract.h \
 	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
 
-$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
+$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) $(KERNEL_SIG) scripts/python/create-uefi-image.py
 	@echo "[UEFI] Creating FAT removable-media image: $@"
 	@python3 scripts/python/create-uefi-image.py \
-	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
+	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$(KERNEL_SIG)' '$@'
 
 # Fault-injected loader variants exercised by `make uefi-map-test`. Faults 1
 # and 2 must be rejected; fault 3 mutates the map and must recover via the
@@ -609,14 +645,15 @@ $(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
 UEFI_MAP_FAULTS := 1 2 3
 UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
 
-$(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \
+$(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) $(KERNEL_SIG) \
+	$(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
 	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
 	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
 	@$(call BUILD_UEFI_APP,$(BUILD_DIR)/uefi-mapfault-$*.efi,$*)
 	@python3 scripts/python/create-uefi-image.py \
-	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$@'
+	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$(KERNEL_SIG)' '$@'
 
 .PHONY: uefi-map-test
 uefi-map-test: $(UEFI_MAP_FAULT_IMAGES)

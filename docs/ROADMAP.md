@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-11-28
+**Last updated:** 2026-11-29
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -78,7 +78,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 - **Storage:** ATA/AHCI block transport verified; Btrfs registered but unmounted
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
-- **Security:** Secure Boot deferred (T0), TPM parser present but driver not implemented (T1),
+- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
   measured boot reserved fields unpopulated (T2)
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
@@ -178,15 +178,15 @@ Parallel work:
 | G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent. Btrfs mount is not covered yet. |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
-| G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
+| G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
 
-CI runs G0-G4, G1b/G1c, the active G5 storage gate, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, the active G5 storage gate, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, and `make usb-test`. The remaining gates are added when their
+`make storage-test`, `make usb-test`, and `make secureboot-test`. The remaining gates are added when their
 targets exist.
 
 ## CI Test Coverage Mapping
@@ -200,8 +200,9 @@ targets exist.
 | bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
 | storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
+| secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
-**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions; they validate the system rejects or recovers correctly. Gates G8 (Secure Boot) and G9 (Measured boot) remain pending until T0/T2 implementation complete.
+**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions; they validate the system rejects or recovers correctly. G9 (Measured boot) remains pending until T2 implementation completes.
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, and `make usb-test`. The remaining gates are added when their
 targets exist.
@@ -577,17 +578,17 @@ its runners can host. q35's firmware settings, device topology, and serial conso
 
 ### T0 — Secure Boot
 
-**State:** Deferred (G8). No signing tooling, key management, or loader-side verification implemented yet.
+**State:** Implemented and tested (G8). QEMU/OVMF loader and firmware-enforcement paths are covered.
 
-- [ ] Key generation tooling for project-owned keys (loader + kernel)
-- [ ] Key storage and secure rotation procedures
-- [ ] Sign `BOOTX64.EFI` and kernel image; embed public key in UEFI capsule or BIOS flash
-- [ ] Loader verifies kernel signature before handoff
-- [ ] Setup-mode enrollment tool for physical machine firmware (SPI/UEFI)
-- [ ] Recovery document for compromised keys per machine model
-- [ ] Negative test: unsigned or modified kernel rejected with diagnostic
+- [x] Key generation tooling for project-owned kernel keys and loader PK/KEK/db keys
+- [x] Key storage and secure rotation procedures documented
+- [x] Sign `BOOTX64.EFI` and kernel image; embed the kernel public key in the loader
+- [x] Loader verifies kernel signature before handoff
+- [x] Setup-mode enrollment tool for OVMF and documented physical firmware procedure
+- [x] Recovery and rotation documentation for compromised keys
+- [x] Negative tests for missing, truncated, modified, and foreign-key signatures
 
-**Acceptance:** Planned G8 passes. Requires T1 TPM driver first for PCR validation; can run in QEMU with `-set secureboot=on` once tooling complete. BIOS path unaffected.
+**Acceptance:** `make secureboot-test` passes in Docker/OVMF, including signed-loader boot and rejection of unsigned loaders under firmware enforcement, plus fail-closed kernel signature cases. BIOS is unaffected. Physical-machine enrollment remains part of H0/H1.
 
 ### T1 — TPM 2.0
 
