@@ -108,22 +108,25 @@ are not installed into the boot image.
 
 ### VirtualBox (experimental BIOS testing)
 
-VirtualBox is not yet a verified project test profile. The steps below are a
-manual experiment using the BIOS raw disk image; they do not establish general
-VirtualBox compatibility. Do not use the ISO target for booting.
+The supported VirtualBox profile is BIOS only, for VirtualBox **7.2.22 or later**.
+VirtualBox 7.2.22+ is the only VM version range covered by this profile; EFI,
+older VirtualBox releases, VMware, QEMU, and physical compatibility are separate
+concerns. Do not use the ISO target for booting.
 
 On Windows, from PowerShell in the repository root, build and run the known QEMU
 BIOS smoke test first. This also produces `build\os.img`:
 
 ```powershell
 docker run --rm -v "${PWD}:/src" novatos-build make smoke-test
-
-VBoxManage convertfromraw "build\os.img" "build\NovaT_OS-vbox.vdi" --format VDI
-# or with full path eg. "C:\Program Files\Oracle\VirtualBox\VboxManage.exe"
+make virtualbox-vm
 ```
 
-If that VDI filename already exists or VirtualBox reports that it is not unique,
-choose a different output filename. In VirtualBox 7.x:
+`make virtualbox-vm` verifies the VirtualBox version, converts `build/os.img` to
+`build/NovaT_OS-vbox.vdi`, and creates a BIOS/PIIX3 VM named
+`NovaT_OS-VirtualBox-BIOS`. It records COM1 output at
+`build/log/virtualbox-serial.log`.
+
+Manual configuration equivalent:
 
 1. Create a VM with type **Other/Unknown (64-bit)**, one CPU, and 128 MiB RAM.
 2. Choose **Do not add a virtual hard disk** in the creation wizard.
@@ -139,6 +142,20 @@ For serial diagnostics, enable COM1 and select **Raw File**, using an absolute
 host path for the log file. The shell's `/mem` files are volatile; this test does
 not verify persistent disk writes. If the VM fails to boot or accept input, record
 the VirtualBox version, firmware setting, storage controller, and serial output.
+
+The profile defaults to ACPI, I/O APIC, and HPET enabled. Legacy PIT and PS/2
+keyboard paths remain active as fallbacks. The exact settings are recorded in
+`build/log/virtualbox-profile.txt` and the machine-readable configuration in
+`build/log/virtualbox-machine.txt`.
+Set `VBOX_HOST_CPU` with the physical/host processor name when creating the
+evidence profile, for example `VBOX_HOST_CPU="AMD Ryzen 7 7735HS" make virtualbox-vm`.
+
+Run `make virtualbox-test` to start the VM headlessly and require `[shell] ready`
+within 60 seconds. Use `VBOX_IOAPIC=off VBOX_HPET=off make virtualbox-vm` to create
+a legacy fallback variant. Use `VBOX_ACPI=off` only for a diagnostic isolation run.
+Run `make virtualbox-storage-test` for the first ATA PIO/bus-master DMA storage
+profile: it rebuilds the storage-self-test kernel and attaches a deterministic
+4 MiB IDE fixture as the secondary master.
 
 ## Kernel shell
 

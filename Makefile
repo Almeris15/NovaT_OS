@@ -708,6 +708,30 @@ debug-int: $(OS_IMG)
 	@mkdir -p $(BUILD_DIR)/log
 	@$(QEMU) $(QEMU_FLAGS) -d int,cpu_reset -D $(BUILD_DIR)/log/qemu_int.log 2>&1 | head -100
 
+# Create a repeatable VirtualBox 7.2.22+ BIOS/PIIX3 profile.
+.PHONY: virtualbox-vm virtualbox-image
+virtualbox-image: $(OS_IMG)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+
+virtualbox-vm: virtualbox-image
+
+.PHONY: virtualbox-test
+virtualbox-test: $(OS_IMG)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' VBOX_START=1 \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+
+.PHONY: virtualbox-storage-test
+virtualbox-storage-test:
+	@$(MAKE) BUILD_DIR='build/virtualbox-storage' STORAGE_TEST=1 all
+	@mkdir -p build/virtualbox-storage/fixture
+	@python3 scripts/python/create-storage-fixture.py \
+	  --output build/virtualbox-storage/fixture/fixture.img --size-mb 4
+	@BUILD_DIR='build/virtualbox-storage' \
+	  OS_IMG='build/virtualbox-storage/os.img' \
+	  VBOX_FIXTURE_PATH='build/virtualbox-storage/fixture/fixture.img' \
+	  VBOX_START=1 \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+
 # Run in QEMU with UEFI (OVMF)
 .PHONY: run-uefi
 run-uefi: uefi-img

@@ -564,9 +564,11 @@ compatibility is inferred from the matrix.
 
 ### H2 — VM matrix
 
-**State:** BIOS `pc` (SeaBIOS) and UEFI `q35` (OVMF) profiles are implemented and tested in CI; KVM and `swtpm` profiles not yet integrated.
+**State:** BIOS `pc` (SeaBIOS) and UEFI `q35` (OVMF) profiles are implemented and tested in CI; VirtualBox 7.2.22+ has a BIOS/PIIX3 profile helper but remains manual-evidence pending. KVM and `swtpm` profiles are not integrated.
 
 - [x] `q35` profile: AHCI, xHCI keyboard, boot-tested with OVMF 128 MiB
+- [ ] VirtualBox 7.2.22+ BIOS profile: 128 MiB, PIIX3/440FX, IDE disk, BIOS,
+  ACPI + I/O APIC + HPET enabled, PIT/PS/2 fallback variants, COM1 raw file
 - [ ] KVM profile when available (requires host support and testing)
 - [ ] `swtpm` profile for T1/T2 (TPM driver implementation dependent)
 - [x] Additional memory sizes verified: 64, 128, 256 MiB in QEMU smoke tests

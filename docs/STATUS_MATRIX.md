@@ -120,7 +120,7 @@ specific path, not the subsystem as a whole.
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
-| q35, KVM, swtpm | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix verified (AHCI/xHCI keyboard on q35). KVM profile pending host support; swtpm requires TPM driver (T1). See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
+| q35, KVM, swtpm, VirtualBox | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix includes the q35 QEMU profile. The VirtualBox 7.2.22+ BIOS/PIIX3 profile helper is implemented, but user-hosted boot evidence is pending; KVM and swtpm remain pending. See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
 
 ## What the tests do not establish
 
@@ -131,6 +131,7 @@ specific path, not the subsystem as a whole.
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
 | Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; QEMU-injected USB HID boot-protocol keys are verified end-to-end by `make usb-test`. A physical keyboard, USB report-protocol HID, and non-US layouts are not covered. |
 | Scheduler policy | `make scheduler-test` verifies deadline sleep, input bounds, timer-driven equal-priority fairness, priority selection, task exit/wait, and a 60-second stress run. `make storage-absent-test` reaches the shell with no IDE device. Mutex/semaphore contention is not covered by a dedicated runtime stress test; physical scheduling behavior remains unverified. |
+| VirtualBox profile | The 7.2.22+ BIOS/PIIX3 helper can create and headlessly test a VM with ACPI/I/O APIC/HPET and COM1 logging, plus an IDE ATA PIO/DMA fixture. Actual VirtualBox version, boot, keyboard, and storage evidence must be captured on the host; older releases and EFI/AHCI/NVMe modes are unsupported. |
 | User page-fault policy | Demand allocation is restricted to the declared downward-growing user stack, with an 8 MiB limit and a bottom guard page. `make test` verifies guard-page rejection; other invalid user faults terminate the task, while kernel faults panic. VMA policy for arbitrary mappings is not implemented. |
 | Signal contexts | The test covers a self-sent signal delivered at a syscall-return boundary. Delivery from asynchronous/timer or fault contexts is not established. |
 | Pipe semantics | Reads are non-blocking; full writes fail. Endpoint lifetime/refcount behavior across process exit and fork is not comprehensively tested. |

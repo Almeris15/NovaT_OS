@@ -48,6 +48,7 @@ These are test profiles, not physical machines:
 | `q35` | SeaBIOS | `q35` | TCG | AHCI, xHCI | PS/2, USB HID boot | Tested (`make platform-test`, `make interrupt-test`, `make usb-test`) |
 | KVM | SeaBIOS/OVMF | host-dependent | KVM | AHCI | USB HID | Planned |
 | `swtpm` | OVMF | `q35` | TCG | AHCI | USB HID | Planned |
+| VirtualBox 7.2.22+ BIOS | BIOS | PIIX3/440FX | TCG or host virtualization | IDE PIIX4 disk | PS/2 | ACPI/I/O APIC/HPET enabled by default; legacy PIT/PS/2 fallback variants; boot evidence pending |
 
 ## Adding a machine
 
