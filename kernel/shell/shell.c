@@ -2,10 +2,10 @@
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
 #include <arch/x86_64/syscall.h>
 #include <arch/x86_64/idt.h>
 #include <mm/paging.h>

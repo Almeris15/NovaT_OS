@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <drivers/console.h>
 #include <drivers/framebuffer.h>
-#include <debug.h>
+#include <lib/debug.h>
 #include <mm/paging.h>
 #include <drivers/timer.h>
 #include <mm/heap.h>

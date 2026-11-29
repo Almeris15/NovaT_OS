@@ -9,7 +9,7 @@
 #include <task/signal.h>
 #include <arch/x86_64/cpuid.h>
 #include <arch/x86_64/msr.h>
-#include <string.h>
+#include <lib/string.h>
 
 static page_table_t* kernel_page_table = NULL;
 static page_table_t kernel_page_table_storage;

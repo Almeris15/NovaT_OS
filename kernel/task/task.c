@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+#include <lib/string.h>
 #include <stdlib.h>
 #include <drivers/serial.h>
 #include <task/task.h>

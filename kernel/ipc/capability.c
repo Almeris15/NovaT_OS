@@ -3,7 +3,7 @@
 #include <arch/x86_64/syscall.h>
 #include <mm/heap.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 #include <panic.h>
 
 static cap_kernel_t cap_kernel = { .endpoints = NULL, .next_obj_id = 1 };

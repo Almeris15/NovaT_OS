@@ -5,7 +5,7 @@
 #include <mm/heap.h>
 #include <mm/paging.h>
 #include <mm/vmm.h>
-#include <string.h>
+#include <lib/string.h>
 
 #ifndef STORAGE_ABSENT
 #define STORAGE_ABSENT 0

@@ -1,6 +1,6 @@
 #include <drivers/block.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 
 #define BLOCK_MAX_DEVICES 8
 

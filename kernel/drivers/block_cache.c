@@ -2,7 +2,7 @@
 #include <drivers/block.h>
 #include <drivers/serial.h>
 #include <mm/heap.h>
-#include <string.h>
+#include <lib/string.h>
 
 typedef struct {
     char device[32];

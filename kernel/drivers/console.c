@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+#include <lib/string.h>
 #include <drivers/framebuffer.h>
 #include <drivers/serial.h>
 

@@ -1,7 +1,7 @@
-#include "pipe.h"
+#include <task/pipe.h>
 #include <mm/heap.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 
 pipe_t pipes[PIPE_MAX_PIPES];
 static int pipes_used = 0;

@@ -1,5 +1,5 @@
-#include <crypto.h>
-#include <string.h>
+#include <lib/crypto.h>
+#include <lib/string.h>
 
 /* BLAKE2B IV constants */
 static const uint64_t blake2b_iv[8] = {

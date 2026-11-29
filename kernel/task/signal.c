@@ -1,7 +1,7 @@
 #include <task/signal.h>
 #include <task/task.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/vmm.h>
 
 /* Global signal names for debugging */

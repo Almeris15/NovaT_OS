@@ -1,7 +1,7 @@
 #include <exec/elf.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/heap.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>

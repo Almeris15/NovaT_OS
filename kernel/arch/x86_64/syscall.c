@@ -7,7 +7,7 @@
 #include <exec/elf.h>
 #include <mm/vmm.h>
 #include <mm/heap.h>
-#include <string.h>
+#include <lib/string.h>
 #include <task/signal.h>
 #include <task/pipe.h>
 #include <mm/cow.h>

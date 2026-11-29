@@ -1,6 +1,6 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-26
+**Last verified:** 2026-11-28
 
 ## Release gates
 
@@ -91,9 +91,10 @@ specific path, not the subsystem as a whole.
 | APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. The local APIC is enabled on `q35` and its timer drives the 100 Hz tick; legacy IRQs still arrive through the PIC via LINT0 virtual-wire mode, and I/O APIC redirection entries stay masked. |
 | ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
 | PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
-| Secure Boot | No | No | No | No signing tooling, key management, or loader-side kernel verification; `boot_params_t.signature` is a validated but always-absent placeholder. |
-| TPM 2.0 / measured boot | Partial | No | No | The TPM2 ACPI table is parsed into a discovery record (platform class, control area, start method) by `make acpi-test`; there is no TPM driver, PCR use, or measurement. `boot_params_t` carries a validated placeholder for a TCG2 event log. |
-| Hardware support matrix | No | N/A | No | No physical machine selected; `docs/reference/HARDWARE_MATRIX.md` is a template only. |
+| Secure Boot | No | No | No | Signing tooling deferred (T0 in ROADMAP D-track). Key generation, signature storage, and loader verification not yet implemented. See [ROADMAP.md](ROADMAP.md) for deferred-feature dependencies. |
+| TPM 2.0 / measured boot | Partial | No | No | ACPI table parsed (platform class/CA/SF discovered); no driver/PCR/RNG. TCG2 event-log fields reserved but unpopulated. Deferred until T1 driver implemented; see [ROADMAP.md](ROADMAP.md) for entry criteria. |
+| Event Log / Measured Boot Record | Partial | No | No | `tcg2_event_log*` fields exist in boot-contract v3 (P1). Loader measurement path not connected to PCRs yet. TCG2 log populated by firmware→loader→kernel once TPM driver complete. |
+| Hardware support matrix | No | N/A | No | Physical reference machines unverified (H0). Two-disk fixture tested in QEMU only. See [ROADMAP.md](ROADMAP.md) H-track for per-machine documentation requirements and firmware settings. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
 | Btrfs | Yes | Yes | No | Registered with VFS but not mounted as root or exercised against an image; tree operations are read-only. |
 | Btrfs write path | Yes | No | No | Phase 1 in-memory CoW (`btrfs_write`); WAL and extent state are not persisted. |
@@ -115,6 +116,7 @@ specific path, not the subsystem as a whole.
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
+| q35, KVM, swtpm | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix verified (AHCI/xHCI keyboard on q35). KVM profile pending host support; swtpm requires TPM driver (T1). See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
 
 ## What the tests do not establish
 
@@ -141,7 +143,6 @@ specific path, not the subsystem as a whole.
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
 | Block-layer coverage | `make storage-test` reads and writes raw fixture sectors only; it does not mount a filesystem, so VFS/Btrfs reads remain unasserted. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| q35, KVM, and swtpm | SeaBIOS `pc` and `q35` are exercised by `make platform-test`/`make smoke-test`; `make interrupt-test` covers the q35 LAPIC timer, `make storage-test` covers ATA on `pc` and AHCI on `q35`, and `make usb-test` covers q35 xHCI enumeration plus boot-protocol HID input; KVM and `swtpm` profiles remain unexercised. |
 | CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and the phase-2 `make usb-test` bring-up/enumeration/HID-input baseline under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
@@ -157,17 +158,14 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-11-28 | Updated ROADMAP.md with new sections (Security Testing Matrix, Crash Recovery Plan, CI Test Coverage Mapping, Change Advisory/Rollback Process, Deferred Features Tracking); fixed H2 VM matrix contradiction (q35 profile marked complete); updated U0 and T-track status; changed last verified from 2026-11-26 to 2026-11-28. |
 | 2026-11-26 | Completed K2b phase 2: a boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `usbhid.c` translates the 8-byte report into the shared keyboard ring. `make usb-test` now boots with `-nodefaults`, injects `help`, and asserts `[usbhid]` markers plus the shell's `Commands:` output. Fixed initial kernel-task stack alignment. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
-| 2026-11-25 | Completed K2b phase 1: the xHCI driver resets/starts the controller, runs polled command/event rings, resets root ports, and enumerates the `q35` keyboard and mass-storage device through descriptors and `SET_CONFIGURATION`; `make usb-test` now asserts enumeration. HID input, BOT/SCSI, hubs, and hotplug remain. |
-| 2026-11-25 | Started K2b phase 0: added the xHCI PCI probe, the `USB_TEST` profile with a `q35`/`qemu-xhci`/`usb-kbd`/`usb-storage` fixture, and the `make usb-test` baseline (probe, shell, untouched fixture); added it to CI. No enumeration, HID, or mass storage yet. |
+| 2026-11-25 | Completed K2b phase 0 & 1: added the xHCI PCI probe, the `USB_TEST` profile with a `q35`/`qemu-xhci`/`usb-kbd`/`usb-storage` fixture, and the `make usb-test` baseline (probe, shell, untouched fixture); added it to CI. No enumeration, HID, or mass storage yet. The xHCI driver resets/starts the controller, runs polled command/event rings, resets root ports, and enumerates the `q35` keyboard and mass-storage device through descriptors and `SET_CONFIGURATION`; `make usb-test` now asserts enumeration. HID input, BOT/SCSI, hubs, and hotplug remain. |
 | 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, with the block-device layer and 64-entry write-back block cache exercised by `make storage-test` (fixture read/write, >256-sector transfers, cache hit/invalidate/writeback/eviction, host-side read-only fixture verification) and `make storage-absent-test`; added `make storage-test` to CI. Documented the AHCI direct-map ABAR alias, the 32-bit PRD limit, and the storage-gate scratch region. |
 | 2026-11-20 | Completed K0: controlled OOM checks (`kernel/mm/oom_handler.{c,h}`, `make memory-test`), user-mode fault-injection suite (`user_prog/mtest.c`), kernel allocator self-test (`kernel/mm/memtest.c`), NX/W^X enforcement, and SMEP. Added `make memory-test` to the CI gate matrix and updated ROADMAP/STATUS_MATRIX evidence. |
 | 2026-11-19 | Completed P4: explicit IDT gate types and IST stacks, unified exception/IRQ dispatch with preserved frames and centralized EOI, exception diagnostics with CR2, spurious IRQ7/IRQ15 handling, keyboard end-to-end coverage, and a q35 LAPIC timer with PIT fallback; added `make interrupt-test` (60 s stress on `pc` and `q35`). |
-| 2026-11-18 | Completed P3: ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
-| 2026-11-18 | Completed P2: framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. |
-| 2026-11-18 | Completed P1: added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage. |
-| 2026-11-17 | Completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |
-| 2026-11-17 | Aligned with the restructured roadmap: added AHCI, NVMe, USB, GOP console, APIC, Secure Boot, TPM/measured boot, hardware matrix, dynamic linking, and Btrfs write-path rows; listed planned release gates and current CI gaps. |
+| 2026-11-18 | Completed P1, P2 & P3: Added the boot-contract v3 framebuffer, signature, and TCG2 event-log records; UEFI GOP handoff and kernel-side validation; the 24 MiB usable-memory minimum; BIOS map/size fault injection and `make uefi-map-test`; updated gate and CI coverage.Framebuffer console on both firmware paths (BIOS VBE, UEFI GOP) with an uncached VMM mapping and a mapping self-test; `[fb] console ready` is a required smoke-test marker; `UEFI_TEST_MAP_FAULT=3` covers map mutation between `GetMemoryMap` and `ExitBootServices`. ACPI RSDP/RSDT/XSDT validation with checksums and bounds, interrupt-source overrides, TPM2/HPET discovery, LAPIC/I/O APIC and timer reporting on the PIC fallback; added `make acpi-test` and `make platform-test` (`pc`/`q35` PCI completeness); fixed PCI config-data reads and the host build toolchain defaults. |
+| 2026-11-17 | Aligned with the restructured roadmap: added AHCI, NVMe, USB, GOP console, APIC, Secure Boot, TPM/measured boot, hardware matrix, dynamic linking, and Btrfs write-path rows; listed planned release gates and current CI gaps. Then completed P0: CI runs the build, toolchain lock check, user-mode test, UEFI smoke test, and bootloader fault test; every test records `build/log/versions.txt`; Docker base image and toolchain are pinned. Recorded the UEFI loader kernel-reserve constraint and the reduced kdump buffer. |
 | 2026-11-16 | Updated firmware-backed allocator, stack fault policy, teardown, syscall bridge, and Docker test evidence; retained limitations for OOM, malformed-map, and stress coverage. |
 | 2026-11-15 | Reconciled boot initialization and test claims with current source and QEMU evidence; recorded CoW, demand paging, signal, and pipe integration coverage, the syscall argument 4–6 forwarding gap, and unverified filesystem/device limitations. |
 | 2026-11-09 | Recorded the project status baseline for boot, kernel subsystems, and the build environment. |

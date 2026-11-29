@@ -1,7 +1,7 @@
-#include <debug.h>
+#include <lib/debug.h>
 #include <drivers/serial.h>
 #include <stdarg.h>
-#include <string.h>
+#include <lib/string.h>
 
 /* Current log level */
 static log_level_t current_log_level = LOG_INFO;

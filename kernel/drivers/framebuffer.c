@@ -1,5 +1,5 @@
 #include <drivers/framebuffer.h>
-#include <string.h>
+#include <lib/string.h>
 #include <stdarg.h>
 
 /* Simple 8x16 font bitmap (ASCII 32-126 + extended) */

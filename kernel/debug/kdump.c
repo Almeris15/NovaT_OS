@@ -1,5 +1,5 @@
 #include <debug/kdump.h>
-#include <debug.h>
+#include <lib/debug.h>
 #include <drivers/serial.h>
 #include <task/task.h>
 #include <panic.h>
@@ -7,7 +7,7 @@
 #include <arch/x86_64/apic.h>
 #include <arch/x86_64/cpuid.h>
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 #include <stdarg.h>
 #include <stdbool.h>
 

@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 #include <drivers/serial.h>
 
 /* Simple Heap Allocator using first-fit algorithm */

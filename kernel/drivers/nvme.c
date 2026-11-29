@@ -4,7 +4,7 @@
 #include <mm/heap.h>
 #include <mm/paging.h>
 #include <stddef.h>
-#include <debug.h>
+#include <lib/debug.h>
 
 static uint32_t nvme_read_dword(nvme_controller_t* ctrl, uint32_t offset) {
     return ((volatile uint32_t*)(ctrl->mmio + offset))[0];

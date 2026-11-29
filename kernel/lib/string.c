@@ -1,4 +1,4 @@
-#include <string.h>
+#include <lib/string.h>
 
 void* memset(void* dest, int c, size_t n) {
     unsigned char* p = (unsigned char*)dest;

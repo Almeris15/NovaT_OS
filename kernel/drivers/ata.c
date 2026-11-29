@@ -5,7 +5,7 @@
 #include <mm/heap.h>
 #include <mm/paging.h>
 #include <mm/vmm.h>
-#include <string.h>
+#include <lib/string.h>
 
 #define ATA_MAX_DRIVES 4
 #define ATA_TIMEOUT    1000000

@@ -3,7 +3,7 @@
 #include <drivers/console.h>
 #include <task/task.h>
 #include <drivers/serial.h>
-#include <debug.h>
+#include <lib/debug.h>
 #include <fs/devfs.h>
 
 /* Forward declaration for scheduler_tick */

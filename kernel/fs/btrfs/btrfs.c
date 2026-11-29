@@ -1,14 +1,14 @@
-#include "btrfs.h"
-#include "btrfs_tree.h"
+#include <fs/btrfs.h>
+#include <fs/btrfs_tree.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
 #include <fs/vfs.h>
 #include <mm/heap.h>
 #include <panic.h>
-#include <string.h>
+#include <lib/string.h>
 #include <crypto.h>
-#include "btrfs_trans.h"
+#include <fs/btrfs_trans.h>
 
 btrfs_fs_t btrfs_fs;
 btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];

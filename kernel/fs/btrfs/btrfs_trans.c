@@ -3,12 +3,12 @@
  * Write-Ahead Logging (WAL) + extent allocation + superblock atomic update
  */
 
-#include "btrfs.h"
-#include "btrfs_tree.h"
+#include <fs/btrfs.h>
+#include <fs/btrfs_tree.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 #include <crypto.h>
 #include <stddef.h>
 

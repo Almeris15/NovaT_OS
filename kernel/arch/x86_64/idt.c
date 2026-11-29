@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>
 #include <drivers/serial.h>

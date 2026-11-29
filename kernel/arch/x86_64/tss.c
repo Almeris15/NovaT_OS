@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 #include <arch/x86_64/tss.h>
 
 /* 64-bit TSS structure (minimal, with RSP0 and IST entries) */

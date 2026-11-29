@@ -1,9 +1,9 @@
 #include <fs/vfs.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
 #include <fs/devfs.h>
 #include <drivers/serial.h>
 #include <mm/heap.h>
-#include <string.h>
+#include <lib/string.h>
 #include <task/pipe.h>
 #include <task/task.h>
 #include <task/signal.h>

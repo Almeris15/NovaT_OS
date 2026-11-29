@@ -1,4 +1,4 @@
-#include "sync.h"
+#include <task/sync.h>
 #include <task/task.h>
 #include <drivers/serial.h>
 #include <arch/x86_64/syscall.h>
