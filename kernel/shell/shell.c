@@ -16,6 +16,75 @@
 
 static char current_dir[MAX_PATH] = "/";  /* Track current working directory */
 
+/* Shell environment. Stored as NAME=VALUE strings copied into a fixed table so
+ * exec can hand a stable envp vector to user programs. Defaults match the
+ * packaged user-program layout under /bin. */
+#define SHELL_ENV_MAX 16
+#define SHELL_ENV_ENTRY_MAX 128
+
+static char shell_env_store[SHELL_ENV_MAX][SHELL_ENV_ENTRY_MAX];
+static char* shell_env_table[SHELL_ENV_MAX + 1];
+static int shell_env_count;
+static int shell_env_ready;
+
+static int shell_env_index(const char* name) {
+    size_t n = strlen(name);
+    for (int i = 0; i < shell_env_count; i++) {
+        if (strncmp(shell_env_table[i], name, n) == 0 && shell_env_table[i][n] == '=')
+            return i;
+    }
+    return -1;
+}
+
+static const char* shell_env_get(const char* name) {
+    int idx = shell_env_index(name);
+    if (idx < 0) return NULL;
+    return shell_env_table[idx] + strlen(name) + 1;
+}
+
+static int shell_env_set(const char* name, const char* value) {
+    if (!name || !name[0] || !value) return -1;
+    size_t nlen = strlen(name);
+    size_t vlen = strlen(value);
+    for (size_t i = 0; i < nlen; i++) {
+        if (name[i] == '=') return -1;
+    }
+    if (nlen + 1 + vlen + 1 > SHELL_ENV_ENTRY_MAX) return -1;
+
+    int idx = shell_env_index(name);
+    if (idx < 0) {
+        if (shell_env_count >= SHELL_ENV_MAX) return -1;
+        idx = shell_env_count++;
+        shell_env_table[idx] = shell_env_store[idx];
+        shell_env_table[shell_env_count] = NULL;
+    }
+    char* dst = shell_env_store[idx];
+    memcpy(dst, name, nlen);
+    dst[nlen] = '=';
+    memcpy(dst + nlen + 1, value, vlen + 1);
+    return 0;
+}
+
+static int shell_env_unset(const char* name) {
+    int idx = shell_env_index(name);
+    if (idx < 0) return -1;
+    /* Keep the vector dense: move the last entry into the freed slot. */
+    shell_env_count--;
+    if (idx != shell_env_count) {
+        shell_env_table[idx] = shell_env_table[shell_env_count];
+    }
+    shell_env_table[shell_env_count] = NULL;
+    return 0;
+}
+
+static void shell_env_init(void) {
+    if (shell_env_ready) return;
+    shell_env_ready = 1;
+    shell_env_set("PATH", "/bin");
+    shell_env_set("HOME", "/");
+    shell_env_set("USER", "root");
+}
+
 static void shell_prompt(void) {
     console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
     console_printf("nova:%s> ", current_dir);
@@ -100,7 +169,10 @@ static void cmd_help(void) {
     console_write("  touch <path>    - Create empty file (use /mem/...)\n");
     console_write("  rm <path>       - Remove file (use /mem/...)\n");
     console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
-    console_write("  exec <path>     - Execute ELF64 user program\n");
+    console_write("  exec <path> [args...] - Execute ELF64 user program from /bin or /mem\n");
+    console_write("  env             - List environment variables\n");
+    console_write("  setenv NAME VAL - Set an environment variable\n");
+    console_write("  unsetenv NAME   - Remove an environment variable\n");
     console_write("  kill <pid> [sig] - Send signal to process (default SIGTERM)\n");
     console_write("  testpipe        - Test pipe functionality\n");
     console_write("  testdev         - Test /dev/ device files\n");
@@ -221,20 +293,88 @@ static void cmd_echo(int argc, char* argv[]) {
     vfs_close(fd);
 }
 
+/* Resolve a bare program name through PATH; paths containing '/' are used as
+ * given. Falls back to the original name when nothing matches so the exec
+ * syscall can report a failure. */
+static int shell_resolve_program(const char* name, char* out, size_t out_len) {
+    if (!name || !name[0] || !out || out_len == 0) return -1;
+    if (strchr(name, '/')) {
+        if (strlen(name) + 1 > out_len) return -1;
+        memcpy(out, name, strlen(name) + 1);
+        return 0;
+    }
+    const char* path = shell_env_get("PATH");
+    if (!path || !path[0]) path = "/bin";
+    size_t nlen = strlen(name);
+    while (*path) {
+        const char* end = path;
+        while (*end && *end != ':') end++;
+        size_t dlen = (size_t)(end - path);
+        if (dlen + 1 + nlen + 1 <= out_len) {
+            memcpy(out, path, dlen);
+            out[dlen] = '/';
+            memcpy(out + dlen + 1, name, nlen + 1);
+            vfs_stat_t st;
+            if (vfs_stat(out, &st) == 0 && (st.mode & 0xF000) == VFS_TYPE_FILE)
+                return 0;
+        }
+        if (*end != ':') break;
+        path = end + 1;
+    }
+    if (nlen + 1 > out_len) return -1;
+    memcpy(out, name, nlen + 1);
+    return 0;
+}
+
 static void cmd_exec(int argc, char* argv[]) {
     if (argc < 1 || !argv[0] || !argv[0][0]) {
         console_write("exec: missing path\n");
         return;
     }
-    const char* path = argv[0];
-    int prog_argc = argc - 1;  /* argc counts the command name, subtract it */
-    const char** prog_argv = (const char**)&argv[1];
-    
-    int rc = sys_exec_with_args(path, prog_argc, prog_argv);
+    char resolved[MAX_PATH];
+    if (shell_resolve_program(argv[0], resolved, sizeof(resolved)) != 0) {
+        console_write("exec: path too long\n");
+        return;
+    }
+    /* argv[0] is the program path: pass the whole vector through so the user
+     * program sees its own name followed by the supplied arguments. */
+    int prog_argc = argc;
+    const char** prog_argv = (const char**)argv;
+
+    int rc = sys_exec_with_args_env(resolved, prog_argc, prog_argv,
+                                    shell_env_count,
+                                    (const char**)(const void*)shell_env_table);
     if (rc != 0) {
         console_write("exec: failed to load program\n");
     } else {
         console_write("exec: program loaded; will enter user mode on schedule\n");
+    }
+}
+
+static void cmd_env(void) {
+    for (int i = 0; i < shell_env_count; i++) {
+        console_write(shell_env_table[i]);
+        console_write("\n");
+    }
+}
+
+static void cmd_setenv(int argc, char* argv[]) {
+    if (argc < 3) {
+        console_write("setenv: usage: setenv NAME VALUE\n");
+        return;
+    }
+    if (shell_env_set(argv[1], argv[2]) != 0) {
+        console_write("setenv: invalid name or environment full\n");
+    }
+}
+
+static void cmd_unsetenv(int argc, char* argv[]) {
+    if (argc < 2) {
+        console_write("unsetenv: usage: unsetenv NAME\n");
+        return;
+    }
+    if (shell_env_unset(argv[1]) != 0) {
+        console_write("unsetenv: variable not found\n");
     }
 }
 
@@ -527,6 +667,7 @@ static void cmd_bg(int argc, char* argv[]) {
 void shell_run(void) {
     char line[SHELL_BUF];
     char* argv[8];
+    shell_env_init();
     serial_puts("[shell] ready\n");
     console_write("Simple shell. Type 'help'.\n");
     for (;;) {
@@ -557,6 +698,9 @@ void shell_run(void) {
             }
             continue;
         }
+        if (strcmp(argv[0], "env") == 0) { cmd_env(); continue; }
+        if (strcmp(argv[0], "setenv") == 0) { cmd_setenv(argc, argv); continue; }
+        if (strcmp(argv[0], "unsetenv") == 0) { cmd_unsetenv(argc, argv); continue; }
         if (strcmp(argv[0], "kill") == 0) {
             /* Pass all argv starting from index 1 (PID and optional signal) */
             if (argc > 1) {

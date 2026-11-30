@@ -44,6 +44,7 @@ typedef uint32_t pid_t;
 #define SYS_IPC_CALL   32
 #define SYS_IPC_NOTIFY 33
 #define SYS_SIGRETURN  61
+#define SYS_EXEC_WITH_ARGS_ENV 62
 
 typedef int64_t off_t;
 #define PROT_NONE   0x0
@@ -185,6 +186,7 @@ int stat(const char* path, vfs_stat_t* st);
 int unlink(const char* path);
 int exec(const char* path);
 int exec_with_args(const char* path, int argc, const char** argv);
+int exec_with_env(const char* path, int argc, const char** argv, int envc, const char** envp);
 int fork(void);
 int wait(int* status_out);
 int kill(pid_t pid, int signum);
@@ -271,6 +273,7 @@ void* memset(void* s, int c, size_t n);
 const char* getenv(const char* name);
 int setenv(const char* name, const char* value, int overwrite);
 int unsetenv(const char* name);
+void __libc_init_env(char** envp);
 int putenv(char* string);
 
 /* Additional string functions */

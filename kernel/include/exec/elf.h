@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "task.h"
+#include <task.h>
 
 /* Basic ELF header structures */
 typedef struct {
@@ -217,6 +217,8 @@ typedef struct {
 int elf_load(const char* path, task_t* task, uint64_t* entry_out);
 int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
                        int argc, const char** argv);
+int elf_load_with_args_env(const char* path, task_t* task, uint64_t* entry_out,
+                           int argc, const char** argv, int envc, const char** envp);
 
 /* Load ELF from an in-memory buffer (for embedded user programs). */
 int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* entry_out);

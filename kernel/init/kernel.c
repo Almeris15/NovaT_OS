@@ -27,6 +27,7 @@
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
 #include <exec/elf.h>
+#include <exec/user_archive.h>
 #include "boot_contract.h"
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
@@ -377,6 +378,9 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] about to memfs_register_vfs\n");
     memfs_register_vfs();
     serial_puts("[init] memfs_register_vfs\n");
+    serial_puts("[init] about to user_archive_init\n");
+    user_archive_init();
+    serial_puts("[init] user_archive_init done\n");
 #endif
 
     /* Install IRQ handlers BEFORE initializing hardware */

@@ -39,6 +39,26 @@ static int is_user_ptr(const void* ptr, uint64_t len) {
     return 1;
 }
 
+/* Validate an argv/envp-style user array and every string it references. */
+static int validate_user_string_array(const char** array, int count) {
+    if (count < 0 || count > 64) return 0;
+    if (count == 0) return 1;
+    if (!is_user_ptr(array, (uint64_t)count * sizeof(char*))) return 0;
+    for (int i = 0; i < count; i++) {
+        const char* s = array[i];
+        if (!s) continue;
+        if (!is_user_ptr(s, 1)) return 0;
+        uint64_t len = 0;
+        while (len < 4096) {
+            if (s[len] == '\0') break;
+            if ((len & 0xFFF) == 0 && !is_user_ptr(s + len, 1)) return 0;
+            len++;
+        }
+        if (len == 4096) return 0;
+    }
+    return 1;
+}
+
 /* MSR for syscall */
 #define MSR_EFER  0xC0000080
 #define MSR_STAR  0xC0000081
@@ -128,7 +148,16 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
 
         case SYS_EXEC_WITH_ARGS:
             if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            if (!validate_user_string_array((const char**)arg3, (int)arg2)) return -1;
             return sys_exec_with_args((const char*)arg1, (int)arg2, (const char**)arg3);
+
+        case SYS_EXEC_WITH_ARGS_ENV:
+            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+            if (!validate_user_string_array((const char**)arg3, (int)arg2)) return -1;
+            if (!validate_user_string_array((const char**)arg5, (int)arg4)) return -1;
+            return sys_exec_with_args_env((const char*)arg1, (int)arg2,
+                                          (const char**)arg3, (int)arg4,
+                                          (const char**)arg5);
 
         case SYS_FORK:
             return sys_fork(saved_context, user_rsp);
@@ -306,6 +335,17 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
                                        saved_context);
     if (saved_context) {
         saved_context->rax = result;
+        /* A successful exec replaced this task's image: return straight to
+         * the new user entry instead of the instruction after `syscall`. */
+        if (result == 0 && caller && caller->pending_user_entry &&
+            (syscall_num == SYS_EXEC || syscall_num == SYS_EXEC_WITH_ARGS ||
+             syscall_num == SYS_EXEC_WITH_ARGS_ENV)) {
+            caller->pending_user_entry = 0;
+            saved_context->rcx = caller->context.rip;
+            saved_context->r11 = caller->context.rflags | 0x200;
+            user_rsp = caller->context.rsp;
+            return result;
+        }
         if (syscall_num != SYS_EXIT && syscall_num != SYS_YIELD) {
             signal_deliver(saved_context, &user_rsp, result);
         }
@@ -379,35 +419,38 @@ int sys_unlink(const char* path) {
     return vfs_unlink(path);
 }
 
-int sys_exec(const char* path) {
+static int sys_exec_common(const char* path, int argc, const char** argv,
+                           int envc, const char** envp) {
     task_t* t = task_current();
     if (!t) return -1;
     /* Prepare user mode */
     if (task_set_usermode(t) != 0) return -1;
     if (t->ring != 3 || !t->page_table) return -1;
     uint64_t entry = 0;
-    if (elf_load(path, t, &entry) != 0) return -1;
-    /* elf_load stashes AT_PHDR/PHNUM/PHENT in r10-r12 for the with_args
-     * path; plain exec builds no auxv stack, so clear the carriers. */
-    t->context.r10 = 0;
-    t->context.r11 = 0;
-    t->context.r12 = 0;
-    /* Switch to user page table; next schedule jump will use entry */
+    if (elf_load_with_args_env(path, t, &entry, argc, argv, envc, envp) != 0) {
+        return -1;
+    }
+    /* Stage the new image for the next scheduler entry. A kernel-mode caller
+     * (the shell) returns to its loop for one more turn; the timer or the next
+     * sys_yield() then resumes at the new user entry point. */
+    t->syscall_context = t->context;
+    t->syscall_retval = 0;
+    t->pending_user_entry = 1;
     vmm_switch_page_table((page_table_t*)t->page_table);
     return 0;
 }
 
+int sys_exec(const char* path) {
+    return sys_exec_common(path, 0, NULL, 0, NULL);
+}
+
 int sys_exec_with_args(const char* path, int argc, const char** argv) {
-    task_t* t = task_current();
-    if (!t) return -1;
-    /* Prepare user mode */
-    if (task_set_usermode(t) != 0) return -1;
-    if (t->ring != 3 || !t->page_table) return -1;
-    uint64_t entry = 0;
-    if (elf_load_with_args(path, t, &entry, argc, argv) != 0) return -1;
-    /* Switch to user page table; next schedule jump will use entry */
-    vmm_switch_page_table((page_table_t*)t->page_table);
-    return 0;
+    return sys_exec_common(path, argc, argv, 0, NULL);
+}
+
+int sys_exec_with_args_env(const char* path, int argc, const char** argv,
+                           int envc, const char** envp) {
+    return sys_exec_common(path, argc, argv, envc, envp);
 }
 
 int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp_value) {

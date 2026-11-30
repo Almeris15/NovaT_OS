@@ -1,10 +1,50 @@
 #include <exec/elf.h>
 #include <fs/btrfs.h>
+#include <fs/vfs.h>
 #include <drivers/serial.h>
 #include <lib/string.h>
 #include <mm/heap.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>
+
+/* Read a memfs-backed (/bin or /mem) program into a heap buffer. */
+static int elf_read_memfs_image(const char* path, uint8_t** out, size_t* out_size) {
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0) {
+        serial_printf("[elf] Cannot stat %s\n", path);
+        return -1;
+    }
+    if (st.size == 0 || st.size > 16ULL * 1024 * 1024) {
+        serial_printf("[elf] Invalid program size for %s\n", path);
+        return -1;
+    }
+    uint8_t* image = (uint8_t*)malloc((size_t)st.size);
+    if (!image) {
+        serial_puts("[elf] OOM reading program\n");
+        return -1;
+    }
+    int fd = vfs_open(path);
+    if (fd < 0) {
+        serial_printf("[elf] Cannot open %s\n", path);
+        free(image);
+        return -1;
+    }
+    uint32_t total = 0;
+    while (total < st.size) {
+        int n = vfs_read(fd, image + total, (uint32_t)(st.size - total));
+        if (n <= 0) break;
+        total += (uint32_t)n;
+    }
+    vfs_close(fd);
+    if (total != st.size) {
+        serial_printf("[elf] Short read for %s\n", path);
+        free(image);
+        return -1;
+    }
+    *out = image;
+    *out_size = (size_t)st.size;
+    return 0;
+}
 
 static int copy_to_address_space(page_table_t* page_table, uint64_t dest,
                                  const void* src, size_t size) {
@@ -29,6 +69,17 @@ static int copy_to_address_space(page_table_t* page_table, uint64_t dest,
 int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     if (!task || !entry_out) {
         return -1;
+    }
+
+    /* Programs installed in the in-memory /bin (or /mem) filesystem are
+     * loaded from their archive image instead of a Btrfs path. */
+    if (vfs_is_memfs_path(path)) {
+        uint8_t* image = NULL;
+        size_t image_size = 0;
+        if (elf_read_memfs_image(path, &image, &image_size) != 0) return -1;
+        int rc = elf_load_from_memory(image, image_size, task, entry_out);
+        free(image);
+        return rc;
     }
 
     /* Open ELF file and read header */
@@ -564,164 +615,155 @@ int dlclose(void* handle) {
     return 0;
 }
 
-/* ELF loader with argc/argv support */
-/* Marshals command-line arguments on user stack following x86-64 ABI: */
-/* rdi = argc, rsi = pointer to argv array on stack */
-int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
-                       int argc, const char** argv) {
-    if (!task || !entry_out || argc < 0) {
-        return -1;
-    }
-
-    /* First load the ELF binary normally */
-    if (elf_load(path, task, entry_out) != 0) {
-        return -1;
-    }
-
-    /* Calculate total stack space needed:
-       - argv array: (argc+1)*8 bytes (pointers + NULL terminator)
-       - argv strings: sum of all string lengths + null terminators
-       - Padding for alignment */
-    uint32_t argv_size = (argc + 1) * 8;  /* pointer array + NULL */
-    uint32_t strings_size = 0;
-    for (int i = 0; i < argc; i++) {
-        if (argv[i]) {
-            strings_size += strlen(argv[i]) + 1;  /* include null terminator */
-        }
-    }
-    uint32_t total_stack_needed = argv_size + strings_size;
-
-    /* User stack typically grows from high addresses downward.
-       Use a safe default: 0x7FFF0000 as stack base (can grow down from there)
-       Place argv data near top of user space, working downward */
-    uint64_t stack_base = 0x7FFF0000;
-    /* Prevent underflow and ensure argv area stays in user space */
-    if ((uint64_t)total_stack_needed >= stack_base) {
-        serial_puts("[elf] argv data too large for stack\n");
-        return -1;
-    }
-    uint64_t argv_ptr = stack_base - total_stack_needed;
-    if (argv_ptr + total_stack_needed >= KERNEL_BASE) {
-        serial_puts("[elf] argv placement would cross into kernel space\n");
-        return -1;
-    }
-
-    /* Map the stack region if not already mapped */
+/* Map (or clear) the user stack range used for the initial stack image. */
+static int elf_map_stack_pages(task_t* task, uint64_t start, uint64_t end) {
     uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
-    uint64_t stack_page_start = (argv_ptr & ~0xFFFULL);
-    uint64_t stack_page_end = ((stack_base + 0xFFFULL) & ~0xFFFULL);
-
-    for (uint64_t va = stack_page_start; va < stack_page_end; va += 4096ULL) {
-        /* Check if page already mapped before allocating */
-        uint64_t existing = vmm_get_physical((page_table_t*)task->page_table, va);
-        if (!existing) {
-            uint64_t paddr = paging_alloc_frame();
-            if (!paddr) {
-                serial_puts("[elf] OOM mapping argv stack\n");
-                return -1;
-            }
-            if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
-                if (paging_free_frame(paddr) != 0) {
-                    serial_puts("[elf] Failed to release unmapped argv stack frame\n");
-                }
-                serial_puts("[elf] vmm_map_page failed for argv stack\n");
-                return -1;
-            }
-            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+    page_table_t* pt = (page_table_t*)task->page_table;
+    for (uint64_t va = start; va < end; va += 4096ULL) {
+        /* Only reuse a page that is already user-accessible. The kernel's low
+         * identity map covers this range with supervisor-only huge pages, so a
+         * plain vmm_get_physical() hit must still be replaced by a real user
+         * mapping (vmm_map_page splits the huge page). */
+        uint64_t existing = vmm_is_user_accessible(pt, va) ?
+                            vmm_get_physical(pt, va) : 0;
+        if (existing) {
+            memset((void*)(existing + KERNEL_BASE), 0, 4096);
+            continue;
         }
+        uint64_t paddr = paging_alloc_frame();
+        if (!paddr) {
+            serial_puts("[elf] OOM mapping argument stack\n");
+            return -1;
+        }
+        if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
+            if (paging_free_frame(paddr) != 0) {
+                serial_puts("[elf] Failed to release unmapped argument stack frame\n");
+            }
+            serial_puts("[elf] vmm_map_page failed for argument stack\n");
+            return -1;
+        }
+        memset((void*)(paddr + KERNEL_BASE), 0, 4096);
     }
+    return 0;
+}
 
-    /* musl/Linux startup needs a full initial stack image:
-       argc | argv[] NULL | envp[] NULL | auxv[] AT_NULL, with rsp -> argc.
-       Layout below argv strings: [argc][argv ptrs][envp NULL][auxv pairs]. */
-    /* 10 auxv pairs: PHDR, PHENT, PHNUM, ENTRY, UID, EUID, GID, EGID, SECURE, NULL */
-    uint64_t auxv_size = 10 * 16;
-    uint64_t envp_size = 8;  /* single NULL */
-    uint64_t stack_frame = 8 + argv_size + envp_size + auxv_size; /* argc + arrays */
-    uint32_t total_with_aux = total_stack_needed + (uint32_t)(8 + envp_size + auxv_size);
-    total_with_aux = (total_with_aux + 15) & ~15u; /* keep rsp 16-byte aligned for musl movaps */
-
-    if ((uint64_t)total_with_aux >= stack_base) {
-        serial_puts("[elf] argv+auxv too large for stack\n");
+/* Build the initial user stack image:
+ *
+ *   rsp -> argc
+ *          argv[0..argc-1], NULL
+ *          envp[0..envc-1], NULL
+ *          auxv pairs, AT_NULL
+ *          argv strings, envp strings
+ *
+ * The legacy entry ABI also receives rdi = argc, rsi = argv, rdx = envp.
+ * musl-style _start code ignores the registers and walks the stack image. */
+static int elf_setup_stack_args(task_t* task, uint64_t entry, int argc,
+                                const char** argv, int envc, const char** envp) {
+    if (argc < 0 || envc < 0 || argc > 64 || envc > 64) {
         return -1;
     }
-    /* Recompute base to include auxv frame below argv data */
-    argv_ptr = stack_base - total_with_aux;
-    if (argv_ptr + total_with_aux >= KERNEL_BASE) {
-        serial_puts("[elf] argv placement would cross into kernel space\n");
+
+    uint64_t argv_bytes = ((uint64_t)argc + 1) * sizeof(uint64_t);
+    uint64_t envp_bytes = ((uint64_t)envc + 1) * sizeof(uint64_t);
+    uint64_t strings_size = 0;
+    for (int i = 0; i < argc; i++) {
+        if (argv && argv[i]) strings_size += strlen(argv[i]) + 1;
+    }
+    for (int i = 0; i < envc; i++) {
+        if (envp && envp[i]) strings_size += strlen(envp[i]) + 1;
+    }
+
+    const uint64_t stack_base = 0x7FFF0000ULL;
+    const uint64_t auxv_bytes = 10 * 16;
+    uint64_t total = 8 + argv_bytes + envp_bytes + auxv_bytes + strings_size;
+    total = (total + 15) & ~15ULL; /* keep rsp 16-byte aligned for musl movaps */
+
+    if (total >= stack_base) {
+        serial_puts("[elf] argument stack image too large\n");
+        return -1;
+    }
+    uint64_t frame = stack_base - total;
+    uint64_t frame_page = frame & ~0xFFFULL;
+    if (frame_page < 0x100000ULL) {
+        serial_puts("[elf] argument stack placement is invalid\n");
+        return -1;
+    }
+    if (elf_map_stack_pages(task, frame_page, stack_base) != 0) {
         return -1;
     }
 
-    /* Remap stack region with enlarged size if needed */
-    {
-        uint64_t new_start = (argv_ptr & ~0xFFFULL);
-        for (uint64_t va = new_start; va < stack_page_start; va += 4096ULL) {
-            uint64_t paddr = paging_alloc_frame();
-            if (!paddr) { serial_puts("[elf] OOM mapping auxv stack\n"); return -1; }
-            if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
-                if (paging_free_frame(paddr) != 0) {
-                    serial_puts("[elf] Failed to release unmapped auxv stack frame\n");
-                }
-                serial_puts("[elf] vmm_map_page failed for auxv stack\n"); return -1;
-            }
-            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
-        }
-        stack_page_start = new_start;
-    }
-
-    /* Copy argv strings and pointers to stack */
-    uint64_t string_ptr = argv_ptr + stack_frame;  /* strings start after frame */
+    uint64_t argv_array = frame + 8;
+    uint64_t envp_array = argv_array + argv_bytes;
+    uint64_t auxv_addr = envp_array + envp_bytes;
+    uint64_t string_ptr = auxv_addr + auxv_bytes;
+    page_table_t* pt = (page_table_t*)task->page_table;
+    uint64_t null_value = 0;
     uint64_t argc_value = (uint64_t)argc;
-    if (copy_to_address_space((page_table_t*)task->page_table, argv_ptr,
-                              &argc_value, sizeof(argc_value)) != 0) {
+
+    if (copy_to_address_space(pt, frame, &argc_value, sizeof(argc_value)) != 0) {
         serial_puts("[elf] Failed to write argc to user stack\n");
         return -1;
     }
+
     for (int i = 0; i < argc; i++) {
-        if (argv[i]) {
-            size_t len = strlen(argv[i]) + 1;
-            /* Guard the destination size when copying argv strings */
-            size_t dest_size = (size_t)(stack_base - string_ptr);
-            if (len > dest_size) {
-                serial_puts("[elf] argv string too large\n");
-                return -1;
-            }
-            if (copy_to_address_space((page_table_t*)task->page_table,
-                                      string_ptr, argv[i], len) != 0) {
-                serial_puts("[elf] Failed to copy argv string\n");
-                return -1;
-            }
-            uint64_t arg_value = string_ptr;
-            if (copy_to_address_space((page_table_t*)task->page_table,
-                                      argv_ptr + 8 + (uint64_t)i * 8,
-                                      &arg_value, sizeof(arg_value)) != 0) {
-                serial_puts("[elf] Failed to write argv pointer\n");
-                return -1;
-            }
-            string_ptr += len;
-        } else {
-            uint64_t null_value = 0;
-            if (copy_to_address_space((page_table_t*)task->page_table,
-                                      argv_ptr + 8 + (uint64_t)i * 8,
-                                      &null_value, sizeof(null_value)) != 0) {
+        uint64_t slot = argv_array + (uint64_t)i * sizeof(uint64_t);
+        if (!argv || !argv[i]) {
+            if (copy_to_address_space(pt, slot, &null_value, sizeof(null_value)) != 0) {
                 serial_puts("[elf] Failed to write argv null pointer\n");
                 return -1;
             }
+            continue;
         }
+        size_t len = strlen(argv[i]) + 1;
+        if (string_ptr + len > stack_base) {
+            serial_puts("[elf] argv string too large\n");
+            return -1;
+        }
+        if (copy_to_address_space(pt, string_ptr, argv[i], len) != 0) {
+            serial_puts("[elf] Failed to copy argv string\n");
+            return -1;
+        }
+        uint64_t value = string_ptr;
+        if (copy_to_address_space(pt, slot, &value, sizeof(value)) != 0) {
+            serial_puts("[elf] Failed to write argv pointer\n");
+            return -1;
+        }
+        string_ptr += len;
     }
-    uint64_t null_value = 0;
-    if (copy_to_address_space((page_table_t*)task->page_table,
-                              argv_ptr + 8 + (uint64_t)argc * 8,
+    if (copy_to_address_space(pt, argv_array + (uint64_t)argc * sizeof(uint64_t),
                               &null_value, sizeof(null_value)) != 0) {
         serial_puts("[elf] Failed to terminate argv array\n");
         return -1;
     }
 
-    /* envp: empty (single NULL) */
-    uint64_t envp_addr = argv_ptr + 8 + argv_size;
-    if (copy_to_address_space((page_table_t*)task->page_table, envp_addr,
+    for (int i = 0; i < envc; i++) {
+        uint64_t slot = envp_array + (uint64_t)i * sizeof(uint64_t);
+        if (!envp || !envp[i]) {
+            if (copy_to_address_space(pt, slot, &null_value, sizeof(null_value)) != 0) {
+                serial_puts("[elf] Failed to write envp null pointer\n");
+                return -1;
+            }
+            continue;
+        }
+        size_t len = strlen(envp[i]) + 1;
+        if (string_ptr + len > stack_base) {
+            serial_puts("[elf] envp string too large\n");
+            return -1;
+        }
+        if (copy_to_address_space(pt, string_ptr, envp[i], len) != 0) {
+            serial_puts("[elf] Failed to copy envp string\n");
+            return -1;
+        }
+        uint64_t value = string_ptr;
+        if (copy_to_address_space(pt, slot, &value, sizeof(value)) != 0) {
+            serial_puts("[elf] Failed to write envp pointer\n");
+            return -1;
+        }
+        string_ptr += len;
+    }
+    if (copy_to_address_space(pt, envp_array + (uint64_t)envc * sizeof(uint64_t),
                               &null_value, sizeof(null_value)) != 0) {
-        serial_puts("[elf] Failed to write envp terminator\n");
+        serial_puts("[elf] Failed to terminate envp array\n");
         return -1;
     }
 
@@ -731,18 +773,17 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     uint64_t phent = task->context.r12;
     int ai = 0;
     elf_auxv_t auxv[10];
-    auxv[ai].a_type = AT_PHDR;  auxv[ai++].a_val = phdr;
-    auxv[ai].a_type = AT_PHENT; auxv[ai++].a_val = phent;
-    auxv[ai].a_type = AT_PHNUM; auxv[ai++].a_val = phnum;
-    auxv[ai].a_type = AT_ENTRY; auxv[ai++].a_val = *entry_out;
-    auxv[ai].a_type = AT_UID;   auxv[ai++].a_val = task->uid;
-    auxv[ai].a_type = AT_EUID;  auxv[ai++].a_val = task->uid;
-    auxv[ai].a_type = AT_GID;   auxv[ai++].a_val = task->gid;
-    auxv[ai].a_type = AT_EGID;  auxv[ai++].a_val = task->gid;
+    auxv[ai].a_type = AT_PHDR;   auxv[ai++].a_val = phdr;
+    auxv[ai].a_type = AT_PHENT;  auxv[ai++].a_val = phent;
+    auxv[ai].a_type = AT_PHNUM;  auxv[ai++].a_val = phnum;
+    auxv[ai].a_type = AT_ENTRY;  auxv[ai++].a_val = entry;
+    auxv[ai].a_type = AT_UID;    auxv[ai++].a_val = task->uid;
+    auxv[ai].a_type = AT_EUID;   auxv[ai++].a_val = task->uid;
+    auxv[ai].a_type = AT_GID;    auxv[ai++].a_val = task->gid;
+    auxv[ai].a_type = AT_EGID;   auxv[ai++].a_val = task->gid;
     auxv[ai].a_type = AT_SECURE; auxv[ai++].a_val = 0;
-    auxv[ai].a_type = AT_NULL;  auxv[ai++].a_val = 0;
-    if (copy_to_address_space((page_table_t*)task->page_table,
-                              envp_addr + envp_size, auxv, sizeof(auxv)) != 0) {
+    auxv[ai].a_type = AT_NULL;   auxv[ai++].a_val = 0;
+    if (copy_to_address_space(pt, auxv_addr, auxv, sizeof(auxv)) != 0) {
         serial_puts("[elf] Failed to write auxv\n");
         return -1;
     }
@@ -752,16 +793,31 @@ int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
     task->context.r11 = 0;
     task->context.r12 = 0;
 
-    /* Set x86-64 System V ABI calling convention for legacy entry point:
-       rdi = argc, rsi = &argv (pointer to argv array).
-       musl _start ignores registers and reads the stack image at rsp. */
-    task_set_args(task, argc, argv_ptr + 8);
-    task->context.rsp = argv_ptr;
-    task->context.rbp = argv_ptr;
+    /* Legacy register ABI plus the Linux-style stack image. */
+    task_set_args(task, argc, argv_array);
+    task->context.rdx = envp_array;
+    task->context.rsp = frame;
+    task->context.rbp = frame;
     task->user_stack_top = stack_base;
-    task->user_stack_base = stack_page_start;
+    task->user_stack_base = frame_page;
 
-    serial_printf("[elf] argc/argv/auxv marshaled: argc=%d, rsp=0x%lx, entry=0x%lx\n",
-                  argc, argv_ptr, *entry_out);
+    serial_printf("[elf] argc/argv/envp/auxv marshaled: argc=%d envc=%d rsp=0x%lx entry=0x%lx\n",
+                  argc, envc, frame, entry);
     return 0;
+}
+
+int elf_load_with_args_env(const char* path, task_t* task, uint64_t* entry_out,
+                           int argc, const char** argv, int envc, const char** envp) {
+    if (!task || !entry_out || argc < 0 || envc < 0) {
+        return -1;
+    }
+    if (elf_load(path, task, entry_out) != 0) {
+        return -1;
+    }
+    return elf_setup_stack_args(task, *entry_out, argc, argv, envc, envp);
+}
+
+int elf_load_with_args(const char* path, task_t* task, uint64_t* entry_out,
+                       int argc, const char** argv) {
+    return elf_load_with_args_env(path, task, entry_out, argc, argv, 0, NULL);
 }

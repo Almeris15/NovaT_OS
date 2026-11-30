@@ -56,7 +56,10 @@ make usb-test
 # User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
 make test
 
-# User programs (separate Makefile; not packaged into the OS image)
+# Packaged /bin launch check (argv/env through shell `exec`)
+make u0-test
+
+# User programs (separate Makefile; the root build packages a curated subset under /bin)
 make -C user_prog
 
 # Fast minimal build (for iteration/debugging)
@@ -79,8 +82,10 @@ make versions
 ```
 
 **Important**: User programs are built with a separate Makefile in `user_prog/`.
-They are not built or packaged by the root `make`; building both does not produce a
-verified runnable system.
+The root `make` packages a curated static subset (`hello`, `u0test`,
+`test_mmap`) into an embedded `/bin` archive because the BIOS loader stages the
+kernel in the 512 KiB window below `0xA0000`; the full `make -C user_prog` set is
+not packaged into the boot image.
 
 The Docker base image is pinned by digest. `toolchain.lock` records the gcc, ld,
 objcopy, nasm, QEMU, Python, and OVMF versions; regenerate it only inside the pinned
@@ -97,7 +102,8 @@ make debug        # Launch paused for GDB (port 1234)
 - `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
 - `make smoke-test` clean-builds the image and requires the serial `[shell] ready` and `[fb] console ready` markers within 60 seconds
-- `make test` runs the embedded ring-3 integration profile; it does not launch standalone binaries from disk
+- `make test` runs the embedded ring-3 integration profile and then injects `exec /bin/u0test alpha beta` through the shell, requiring deterministic `[U0] PASS` output from the packaged binary
+- `make u0-test` clean-builds and runs only the packaged `/bin` launch check (archive registration, argv forwarding, and `PATH`/`USER` delivery)
 - `make bootloader-test` checks stage-1 short reads, undersized disks, invalid kernel signatures, injected malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile
 - `make uefi-map-test` builds three fault-injected UEFI loaders: malformed-map and uncovered-kernel images must be rejected, and a map-mutation image must recover through the `ExitBootServices` retry to `[shell] ready`
 - `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
@@ -107,7 +113,7 @@ make debug        # Launch paused for GDB (port 1234)
 - `make storage-test` builds with `STORAGE_TEST=1` and boots a two-disk fixture on `pc` (ATA PIO + bus-master DMA) and `q35` (AHCI), requiring fixture read/write, a >256-sector transfer, and cache hit/invalidate/writeback/eviction markers; the host then verifies the read-only fixture sectors are unchanged
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires `[shell] ready` with no block device registered
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, a clean boot, and an untouched fixture
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
 - CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and `make usb-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`

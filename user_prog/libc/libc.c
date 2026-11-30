@@ -104,6 +104,11 @@ int exec_with_args(const char* path, int argc, const char** argv) {
     return (int)_syscall3(SYS_EXEC_WITH_ARGS, (uint64_t)path, (uint64_t)argc, (uint64_t)argv);
 }
 
+int exec_with_env(const char* path, int argc, const char** argv, int envc, const char** envp) {
+    return (int)_syscall5(SYS_EXEC_WITH_ARGS_ENV, (uint64_t)path, (uint64_t)argc,
+                          (uint64_t)argv, (uint64_t)envc, (uint64_t)envp);
+}
+
 int fork(void) {
     return (int)_syscall0(SYS_FORK);
 }
@@ -287,6 +292,23 @@ int putenv(char* string) {
     int rc = setenv(string, eq + 1, 1);
     *eq = '=';
     return rc;
+}
+
+/* Initialize the user-space environment table from the envp array supplied on
+ * the initial process stack. Programs call this before using getenv(). */
+void __libc_init_env(char** envp) {
+    for (int i = 0; envp && envp[i]; i++) {
+        const char* entry = envp[i];
+        char name[128];
+        size_t n = 0;
+        while (entry[n] && entry[n] != '=' && n + 1 < sizeof(name)) {
+            name[n] = entry[n];
+            n++;
+        }
+        if (entry[n] != '=') continue;
+        name[n] = '\0';
+        setenv(name, entry + n + 1, 1);
+    }
 }
 
 /* ============ String Functions ============ */

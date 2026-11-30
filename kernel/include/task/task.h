@@ -102,6 +102,10 @@ typedef struct task {
      * the syscall with syscall_retval in RAX. */
     context_t syscall_context;
     uint64_t syscall_retval;
+    /* Set by exec when a new user image has been staged for this task. A
+     * kernel-mode caller (the shell) enters it through the scheduler on the
+     * next yield; a user-mode caller is redirected on syscall return. */
+    int pending_user_entry;
     
     /* Process group and session for job control */
     uint32_t pgid;             /* Process Group ID */

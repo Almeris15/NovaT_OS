@@ -1,6 +1,6 @@
 # NovaT_OS User-Mode Programming Guide
 
-**Last Updated:** September 4, 2026
+**Last Updated:** November 30, 2026
 
 ---
 
@@ -8,13 +8,43 @@
 
 NovaT_OS supports **64-bit user-mode (Ring 3)** execution with:
 
-- **33+ system calls** via `SYSCALL/SYSRET` fast path (see `kernel/arch/x86_64/syscall.h`)
+- **60+ system calls** via the `SYSCALL` entry path (`IRETQ` return), see [SYSCALL_ABI.md](SYSCALL_ABI.md)
 - **Static linking** only (no dynamic loader yet)
 - **Demand paging** with stack auto-growth (up to 8MB)
 - **Signal framework** (20+ signals) delivered via `scheduler_tick()` and syscall return
 - **IPC**: Pipes, message queues, capability-based IPC
 - **Environment variables**: `getenv`/`setenv`/`unsetenv` shell builtins
 - **Filesystem access**: Btrfs (read-only) + MemFS (writable `/mem`) — see [ARCHITECTURE.md §7](../ARCHITECTURE.md#7-filesystem-architecture)
+
+---
+
+## Syscall ABI
+
+The authoritative description is [SYSCALL_ABI.md](SYSCALL_ABI.md). In brief:
+
+| Register | Purpose |
+| --- | --- |
+| `RAX` | System-call number on entry; return value on return |
+| `RDI` | Argument 1 |
+| `RSI` | Argument 2 |
+| `RDX` | Argument 3 |
+| `R10` | Argument 4 |
+| `R8` | Argument 5 |
+| `R9` | Argument 6 |
+
+`SYSCALL` clobbers `RCX` and `R11`; every other general-purpose register except
+`RAX` is preserved across the call. The kernel returns through `IRETQ`, which
+re-enables interrupts. Syscalls return `0` or a positive value on success and
+`-1` on failure unless the syscall documents otherwise (`mmap` uses
+`MAP_FAILED`). Pointer arguments are validated against the caller's page table
+before use, and `argv`/`envp` arrays are capped at 64 entries.
+
+For static ELF programs, `RDI`, `RSI`, and `RDX` are initialized as `argc`,
+`argv`, and `envp` at the process entry point, and the Linux-style argument
+block (`argc`, `argv`, `envp`, `auxv`) is placed on the initial user stack.
+`exec <path> [args...]` forwards the shell's arguments and environment
+(`PATH=/bin`, `HOME=/`, `USER=root` by default) through
+`SYS_EXEC_WITH_ARGS_ENV`.
 
 ---
 
@@ -27,8 +57,8 @@ NovaT_OS supports **64-bit user-mode (Ring 3)** execution with:
 // x86-64 System V ABI:
 //   rdi = argc
 //   rsi = argv (pointer to array of string pointers)
-//   rdx = envp (environment, currently unused)
-int main(int argc, char** argv) {
+//   rdx = envp (environment pointer; call __libc_init_env(envp) for getenv)
+int main(int argc, char** argv, char** envp) {
     // Your code here
     return 0;
 }
@@ -53,35 +83,47 @@ int main(int argc, char** argv) {
 
 ```bash
 cd user_prog
-make hello        # Creates build/hello.bin
+make hello        # Builds build/hello
 cd ..
+make              # Rebuilds the image and its embedded /bin archive
 make run          # Run in QEMU
-# In shell: exec /hello arg1 arg2
+# In shell: exec /bin/hello arg1 arg2
 ```
+
+The root `make` packages a curated subset (`hello`, `u0test`, `test_mmap`) under
+`/bin`; other programs built with `make -C user_prog` are not installed into the
+boot image.
 
 ---
 
 ## 2. System Call Reference
 
-### Syscall Numbers (`user_prog/libc/libc.h`)
+### Syscall Numbers
+
+`kernel/include/arch/x86_64/syscall.h` is the source of truth. The first
+group is:
 
 ```c
-#define SYS_EXIT    0
-#define SYS_WRITE   1
-#define SYS_READ    2
-#define SYS_GETPID  3
-#define SYS_YIELD   4
-#define SYS_OPEN    5
-#define SYS_CLOSE   6
-#define SYS_STAT    7
-#define SYS_UNLINK  8
-#define SYS_EXEC    9
-#define SYS_FORK    10
-#define SYS_WAIT    11
-#define SYS_KILL    12
-#define SYS_SIGNAL  13
-#define SYS_PIPE    14
-// ... more in kernel/arch/x86_64/syscall.h
+#define SYS_EXIT                  0
+#define SYS_WRITE                 1
+#define SYS_READ                  2
+#define SYS_GETPID                3
+#define SYS_YIELD                 4
+#define SYS_OPEN                  5
+#define SYS_CLOSE                 6
+#define SYS_STAT                  7
+#define SYS_UNLINK                8
+#define SYS_EXEC                  9
+#define SYS_EXEC_WITH_ARGS        10
+#define SYS_FORK                  11
+#define SYS_WAIT                  12
+#define SYS_KILL                  13
+#define SYS_SIGNAL                14
+#define SYS_PIPE                  15
+#define SYS_MMAP                  16
+#define SYS_MUNMAP                17
+/* ... plus process groups, mprotect, IPC, musl numbers, and ... */
+#define SYS_EXEC_WITH_ARGS_ENV    62   /* NovaT extension: explicit envp */
 ```
 
 ### Process Management
@@ -105,13 +147,16 @@ Creates child process with **copy-on-write** memory. Child gets identical memory
 #### `exec(const char* path)`
 
 ```c
-int exec(const char* path);  // Never returns on success
+int exec(const char* path);  // 0 on success, -1 on failure
 ```
 
 Loads and executes ELF64 binary at `path`. Replaces current process image.
 
-- Arguments/environment passed via `exec_with_args()` internally
-- On failure: returns -1
+- `exec_with_args(path, argc, argv)` keeps an explicit argument vector.
+- `exec_with_env(path, argc, argv, envc, envp)` (`SYS_EXEC_WITH_ARGS_ENV`) also
+  passes an environment. The shell uses it so the new image receives `argc`,
+  `argv`, and `envp`.
+- On failure: returns -1; on success the replaced caller does not resume.
 
 #### `wait(int* status_out)`
 
@@ -331,6 +376,11 @@ int unsetenv(const char* name);
 int putenv(char* string);
 ```
 
+The shell keeps a small environment (`PATH=/bin`, `HOME=/`, `USER=root` by
+default) and forwards it to a new image through
+`SYS_EXEC_WITH_ARGS_ENV`. Programs call `__libc_init_env(envp)` from `_start`
+before using `getenv`.
+
 ---
 
 ## 3. User-Space Libc (`user_prog/libc/`)
@@ -396,15 +446,16 @@ int snprintf(char* buf, size_t size, const char* fmt, ...);
 2. Iterates `PT_LOAD` segments
 3. Maps each segment into user page tables
 4. Zero-fills BSS (mem_size > file_size)
-5. Sets up user stack (demand-paged at `0x7FFFFFFFFFFF`)
-6. Sets `argc`/`argv` in registers per ABI
+5. Sets up the user stack (top `0x7FFFFFF000`, demand-paged on touch) and the
+   initial argument block at `0x7FFF0000`
+6. Sets `RDI`/`RSI`/`RDX` to `argc`/`argv`/`envp` per ABI
 7. Jumps to entry point via `iretq`
 
 ---
 
 ## 5. Shell Commands
 
-### Built-in Commands (18)
+### Built-in Commands
 
 | Command | Description |
 | --------- | ------------- |
@@ -422,7 +473,8 @@ int snprintf(char* buf, size_t size, const char* fmt, ...);
 | `touch <path>` | Create empty file (under `/mem/`) |
 | `rm <path>` | Remove file |
 | `echo [text] [> or >>] <path>` | Print or write to file |
-| `exec <path>` | Execute user program |
+| `exec <path> [args...]` | Execute user program from `/bin` or `/mem` |
+| `env` / `setenv` / `unsetenv` | List, set, or remove shell environment entries |
 | `kill <pid> [sig]` | Send signal (default SIGTERM) |
 | `testpipe` | Test pipe functionality |
 | `testdev` | Test /dev/ device files |
@@ -430,15 +482,14 @@ int snprintf(char* buf, size_t size, const char* fmt, ...);
 ### Running Programs
 
 ```bash
-> exec /hello arg1 arg2
-> exec /test_signals
-> exec /test_fork
-> exec /test_pipes
-> exec /test_args_env hello world
-> exec /calc 2 + 3
-> exec /fileutil copy /mem/a /mem/b
-> exec /editor
+> exec /bin/hello arg1 arg2
+> exec /bin/u0test alpha beta
+> exec /bin/test_mmap
 ```
+
+Bare names resolve through the shell's `PATH` (default `/bin`). Only the
+packaged subset is available under `/bin`; programs written to `/mem` can also
+be launched by path.
 
 ---
 
@@ -537,7 +588,7 @@ make run-serial
 | --------- | -------- |
 | Dynamic linking | ❌ Not implemented |
 | Threads / pthreads | ❌ Not implemented |
-| `mmap` / `munmap` | ❌ Not implemented |
+| `mmap` / `munmap` | ✅ Anonymous mappings via the six-argument ABI; file-backed `mmap` is unverified |
 | `select` / `poll` | ❌ Not implemented |
 | Networking | ❌ Not implemented |
 | Large file support (>4GB) | ❌ Limited by 32-bit size in some places |
@@ -566,7 +617,10 @@ make run-serial
    ```
 
 4. Build: `cd user_prog && make && cd ..`
-5. Run: `exec /myprog`
+5. To install it in the boot image, add the program name to
+   `PACKAGED_USER_PROGS` in the root `Makefile`, then rebuild; otherwise it is
+   only available under `user_prog/build/`.
+6. Run: `exec /bin/myprog` (or `exec myprog` with `PATH=/bin`).
 
 ---
 
@@ -608,6 +662,7 @@ getenv(name)         setenv(name, val, 1)  unsetenv(name)
 
 | Date | Changes |
 | ------ | --------- |
+| 2026-11-30 | Added the formal syscall ABI link, packaged `/bin` launch subset, `exec` argv/env, and corrected syscall numbers |
 | 2026-09-04 | Updated syscall count (33+), signal delivery description, added ARCHITECTURE.md cross-references |
 | 2026-09-02 | Initial user-mode programming guide |
 | 2026-11-09 | Typo and markdown warning change |

@@ -843,6 +843,14 @@ edd_parameters:
 
 ; ========== 32-bit Protected Mode ==========
 BITS 32
+
+; The BIOS stage loads the kernel into a 512 KiB staging window starting at
+; 0x20000. The window ends at the 0xA0000 legacy VGA/ROM hole, which is not
+; ordinary RAM, so anything larger cannot be staged and copied from real mode.
+%if KERNEL_BYTES > 0x80000
+%error "kernel image exceeds the 512 KiB BIOS staging window below 0xA0000"
+%endif
+
 protected_mode_start:
     cld
     ; Immediately set up data segments to avoid #GP on memory ops
@@ -853,8 +861,9 @@ protected_mode_start:
     mov gs, ax
     mov ss, ax
 
-    ; Set up a temporary stack
-    mov esp, 0x90000
+    ; Keep the temporary stack below the staging window (0x20000) so boot-time
+    ; pushes can never overwrite the loaded kernel image.
+    mov esp, 0x7C00
 
     ; Re-init serial in protected mode for logging
     mov dx, 0x3F8 + 1
@@ -873,14 +882,17 @@ protected_mode_start:
     mov al, 0x03
     out dx, al
 
-    ; Setup paging for long mode
-    call setup_page_tables
-
-    ; Copy kernel from 0x20000 to 0x100000
+    ; Copy the staged kernel to 1 MiB before programming the page tables.
+    ; The page-table area at 0x70000 overlaps the staging buffer, so the copy
+    ; has to happen first or the image is silently corrupted for kernels that
+    ; grow past 0x50000 bytes.
     mov esi, 0x20000
     mov edi, 0x100000
     mov ecx, KERNEL_BYTES
     rep movsb
+
+    ; Setup paging for long mode
+    call setup_page_tables
 
     ; Enable PAE (Physical Address Extension) for long mode
     mov eax, cr4

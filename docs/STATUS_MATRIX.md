@@ -10,7 +10,10 @@ Active gates:
   shell to print `[shell] ready` within 60 seconds.
 - `make test` runs the embedded user-mode integration profile and asserts hello output,
   fork/CoW isolation, demand paging, child-to-parent pipe transfer, ring-3 signal
-  handling and return, task exit, and shell readiness.
+  handling and return, task exit, shell readiness, and a packaged `/bin/u0test`
+  launch with forwarded argv and environment.
+- `make u0-test` clean-builds the image and runs only the packaged `/bin` launch
+  check (archive registration, argv/env delivery).
 - `make uefi-smoke-test` builds and boots the removable-media image with OVMF.
 - `make bootloader-test` checks short reads, undersized disks, invalid signatures,
   malformed E820 maps, missing usable memory, oversized image claims, reserved
@@ -115,11 +118,11 @@ specific path, not the subsystem as a whole.
 | Fork and copy-on-write | Yes | Yes | Yes (`make test`) | Child writes shared data; parent verifies its original value after the CoW fault. |
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
-| ELF loading | Yes | Yes | Yes (`make test`) | Embedded hello ELF is loaded from memory and entered in ring 3. |
+| ELF loading | Yes | Yes | Yes (`make test`) | The embedded hello ELF and `/bin/u0test` (from the static archive, loaded through VFS) are entered in ring 3; `make test`/`make u0-test` assert argv and environment delivery. |
 | Keyboard IRQ (IRQ1) | Yes | Yes | Yes (`make interrupt-test`) | IRQ1 is unmasked at scheduler start; injected PS/2 scancodes produce serial `[kbd]` markers and execute `help` in the shell. Physical keyboards remain untested. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
-| Standalone user programs packaged in image | No | No | No | `user_prog/Makefile` builds them separately; only the embedded hello image is packaged. |
+| Standalone user programs packaged in image | Yes | Yes | Yes (`make test`, `make u0-test`) | The clean build embeds the static `/bin` archive and the boot path registers it in memfs; shell `exec` launches `/bin/u0test` with argv and environment. Only the curated subset is packaged; runtime disk `exec` is unverified. |
 | q35, KVM, swtpm, VirtualBox | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix includes the q35 QEMU profile. The VirtualBox 7.2.22+ BIOS/PIIX3 profile helper is implemented, but user-hosted boot evidence is pending; KVM and swtpm remain pending. See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
 
 ## What the tests do not establish

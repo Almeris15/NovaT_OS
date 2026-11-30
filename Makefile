@@ -161,7 +161,7 @@ DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
-EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
+EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
 INIT_SRCS := $(INIT_DIR)/kernel.c
@@ -197,6 +197,15 @@ HELLO_EMBED_SYMS := $(subst -,_,$(subst /,_,$(HELLO_ELF)))
 MTEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(MTEST_ELF)))
 STEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(STEST_ELF)))
 
+# Static user-program archive packaged in every normal and test image.
+USER_ARCHIVE_BIN := $(BUILD_DIR)/user_archive.bin
+USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
+USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
+# A curated subset is packaged because the BIOS loader stages the kernel in the
+# 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
+PACKAGED_USER_PROGS := hello u0test test_mmap
+PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
+
 # The normal image embeds hello; the test profiles embed their own program so
 # the kernel has no unused user image.
 ifeq ($(MEMORY_TEST),1)
@@ -207,8 +216,14 @@ else
 EMBED_OBJECTS := $(HELLO_EMBED_O)
 endif
 
+ifeq ($(MINIMAL),1)
+STATIC_USER_OBJECTS :=
+else
+STATIC_USER_OBJECTS := $(USER_ARCHIVE_O)
+endif
+
 .PHONY: user_progs
-user_progs: $(EMBED_OBJECTS)
+user_progs: $(EMBED_OBJECTS) $(STATIC_USER_OBJECTS)
 
 $(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
 	@echo "[USER] Building user program: hello"
@@ -243,11 +258,29 @@ $(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
 	@objcopy --redefine-sym _binary_$(STEST_EMBED_SYMS)_start=_stest_embed_start --redefine-sym _binary_$(STEST_EMBED_SYMS)_end=_stest_embed_end $@
 	@echo "[EMBED] ✓ stest embedded (_stest_embed_start.._stest_embed_end)"
 
+$(USER_ARCHIVE_BIN): $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
+	@echo "[USER] Building packaged static user programs"
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' all
+	@set -e; \
+	 set --; \
+	 for prog in $(PACKAGED_USER_PROGS); do \
+	   file='$(PACKAGED_USER_BUILD_DIR)/'$$prog; \
+	   test -f "$$file" || { echo "[USER] Missing packaged binary: $$prog" >&2; exit 1; }; \
+	   set -- "$$@" -f "$$prog=$$file"; \
+	 done; \
+	 python3 scripts/python/mk-user-archive.py --output '$@' "$$@"
+
+$(USER_ARCHIVE_O): $(USER_ARCHIVE_BIN) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding static user-program archive"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_$(USER_ARCHIVE_SYMS)_start=_user_archive_start --redefine-sym _binary_$(USER_ARCHIVE_SYMS)_end=_user_archive_end $@
+	@echo "[EMBED] ✓ user archive embedded (_user_archive_start.._user_archive_end)"
+
 # Object files - flatten names (like asm objects) to keep pattern rules simple
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
 # All object files (includes the selected embedded user program)
-ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS)
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS) $(STATIC_USER_OBJECTS)
 
 # QEMU configuration (from toolchain.mk)
 # Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
@@ -491,7 +524,7 @@ smoke-test:
 	@$(MAKE) clean
 	@$(MAKE) all
 	@TEST_TARGET='$(if $(TEST_TARGET),$(TEST_TARGET),smoke-test)' $(RECORD_VERSIONS)
-	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' REQUIRE_U0='$(REQUIRE_U0)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
 
 bootloader-test: $(OS_IMG)
 	@TEST_TARGET=bootloader-test $(RECORD_VERSIONS)
@@ -815,6 +848,11 @@ user:
 .PHONY: test
 test:
 	@$(MAKE) USERMODE_TEST=1 TEST_TARGET=user-mode-test smoke-test
+
+# Deterministic packaged-user launch through the shell (U0).
+.PHONY: u0-test
+u0-test:
+	@$(MAKE) REQUIRE_U0=1 TEST_TARGET=u0-test smoke-test
 
 # Run in QEMU headless (foreground) - suitable for Docker/CI
 # Serial output is written to $(BUILD_DIR)/log/serial.log

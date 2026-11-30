@@ -85,8 +85,9 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make` | Build the BIOS kernel image (`build/os.img`). |
 | `make clean && make` | Clean BIOS image build. |
 | `make smoke-test` | Clean-build and boot the BIOS image; require `[shell] ready` within 60 seconds. |
-| `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, and shell scheduling. |
-| `make user` | Build standalone programs from `user_prog/`; does not package them into the OS image. |
+| `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, shell scheduling, and a packaged `/bin/u0test` launch with argv/env. |
+| `make u0-test` | Clean-build and run only the packaged `/bin` launch check (archive registration, argv forwarding, `PATH`/`USER` delivery). |
+| `make user` | Build all standalone programs from `user_prog/`; only a curated subset is packaged into the kernel image under `/bin`. |
 | `make user_progs` | Build the embedded hello ELF object used by the kernel image. |
 | `make bootloader-test` | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile. |
 | `make uefi-image` | Build the UEFI removable-media image. |
@@ -102,9 +103,11 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make debug` | Start QEMU paused for GDB on port 1234. |
 
 `make smoke-test` is a boot smoke test, not a filesystem or hardware test.
-`make test` uses the embedded hello executable; it does not prove that standalone
-programs can be launched from disk. The user programs have a separate Makefile and
-are not installed into the boot image.
+`make test` runs the embedded ring-3 profile and then injects
+`exec /bin/u0test alpha beta` through the shell, requiring deterministic
+`[U0] PASS` output from the packaged binary. Programs outside the curated
+subset (`hello`, `u0test`, `test_mmap`) are built by `make user` but are not
+installed into the boot image.
 
 ### VirtualBox (experimental BIOS testing)
 
@@ -223,8 +226,9 @@ POSIX or Linux-compatible behavior.
 - Scheduler deadlines, timer preemption, and a 60-second stress profile are verified
   by `make scheduler-test`; physical scheduling and sync-primitive contention remain
   unverified.
-- Standalone user programs are not packaged into the image; dynamic linking and
-  runtime disk `exec` are not verified.
+- A curated static subset (`hello`, `u0test`, `test_mmap`) is packaged under
+  `/bin`; other standalone programs are built separately but not installed.
+  Dynamic linking and runtime disk `exec` are not verified.
 - `make iso` and `make bootable` are not validated boot paths.
 
 ## Documentation
@@ -236,6 +240,7 @@ POSIX or Linux-compatible behavior.
 - [Documentation index](docs/README.md)
 - [Boot contract](docs/reference/BOOT_CONTRACT.md)
 - [User-mode programming](docs/reference/USER_MODE_PROGRAMMING.md)
+- [Syscall ABI](docs/reference/SYSCALL_ABI.md)
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
 - [Debugging](docs/reference/DEBUGGING.md)

@@ -14,6 +14,9 @@ The separate Makefile expects the cross-compiler configured in `user_prog/Makefi
 
 ## Execution status
 
-Examples in the source tree and older documentation may show commands such as `exec /hello` or `exec /test_signals`. These are intended examples, not a verified test procedure: the normal kernel boot path does not initialize the syscall interface, and there is no supported image-install workflow for these programs.
+Examples in the source tree and older documentation may use `exec /hello`.
+The supported U0 launch path is `exec /bin/<name> [args...]`; the clean kernel
+build packages the static binaries into an embedded `/bin` archive.
 
-Before treating a program as runnable, the project needs an image population step, a boot-integrated loader/syscall path, and end-to-end QEMU tests. See [User-Mode Guide](../docs/USER_MODE_GUIDE.md) and [Roadmap](../docs/ROADMAP.md).
+See [User-Mode Programming Guide](../docs/reference/USER_MODE_PROGRAMMING.md)
+and [Roadmap](../docs/ROADMAP.md).

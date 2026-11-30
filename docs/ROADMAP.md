@@ -511,19 +511,20 @@ failure.
 
 ### U0 — Static user model
 
-**State:** Ring-3 integration verified via `make test` (fork/CoW, demand paging, mmap, pipes, signals). Standalone binaries not packaged into boot image; shell exec with argv/env unimplemented.
+**State:** Ring-3 integration and static packaged-user launch are implemented. A clean BIOS/UEFI image embeds a curated static user-program archive under `/bin` (the BIOS stage cannot stage a full archive above the 0xA0000 hole; see `bootloader/boot.asm`); shell `exec` resolves bare names through `PATH` and forwards argv plus the shell environment.
 
 **Implemented:**
 
 - [x] Invalid ELF images terminate the task, not the kernel
 - [x] Anonymous mmap zero-fill and release exercised through tests
-- [ ] Syscall ABI formally documented (error conventions, register preservation rules)
-- [ ] Install `user_prog/` binaries into test image for deterministic launch tests
-- [ ] Shell `exec` with argv/env support
+- [x] Syscall ABI formally documented (error conventions, register preservation rules) in [`docs/reference/SYSCALL_ABI.md`](reference/SYSCALL_ABI.md)
+- [x] Install static `user_prog/` binaries into the test image for deterministic launch tests
+- [x] Shell `exec` with argv/env support (`env`, `setenv`, `unsetenv`)
 
-**Acceptance:** A clean build produces a test image containing the binaries; every
-launch test reports a deterministic result from the shell. Syscall ABI document
-and packaged binaries pending explicit documentation milestone.
+**Acceptance:** A clean build produces a test image containing the packaged
+binaries; `make test` injects `exec /bin/u0test alpha beta` through the shell and
+requires deterministic `[U0] PASS` output, argv forwarding, and environment
+delivery.
 
 ### U1 — Dynamic linking (deferred start)
 

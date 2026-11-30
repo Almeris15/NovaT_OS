@@ -96,6 +96,12 @@ int vfs_rmdir(const char* path);
 /* Create empty memfs file/dir (helper) */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode);
 
+/* Create a memfs file with initial contents (used for /bin at boot) */
+int vfs_create_mem_blob(const char* path, const void* data, uint32_t size, uint32_t mode);
+
+/* True when path belongs to the in-memory /mem or /bin filesystem */
+int vfs_is_memfs_path(const char* path);
+
 /* Register memfs under VFS and mount at /mem */
 int memfs_register_vfs(void);
 
