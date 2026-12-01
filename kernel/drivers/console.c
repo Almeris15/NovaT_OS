@@ -282,6 +282,16 @@ void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg)
 /* Simple printf-like function for debugging */
 #include <stdarg.h>
 
+/* console_printf used to write its literal text straight to the VGA/framebuffer
+ * cell, so format strings never reached the serial log while %s/%u arguments
+ * did. Route every character through the same mirroring path as console_write()
+ * so headless logs and gates see complete lines. */
+static void console_printf_char(char c) {
+    console_putchar(c);
+    if (c == '\n') serial_putc('\r');
+    serial_putc(c);
+}
+
 void console_printf(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -293,7 +303,7 @@ void console_printf(const char* fmt, ...) {
                 case 'd': {
                     int value = va_arg(args, int);
                     if (value < 0) {
-                        console_putchar('-');
+                        console_printf_char('-');
                         value = -value;
                     }
                     char buf[16] = {0};
@@ -307,7 +317,7 @@ void console_printf(const char* fmt, ...) {
                         }
                     }
                     for (int i = idx - 1; i >= 0; i--) {
-                        console_putchar(buf[i]);
+                        console_printf_char(buf[i]);
                     }
                     break;
                 }
@@ -324,7 +334,7 @@ void console_printf(const char* fmt, ...) {
                         }
                     }
                     for (int i = idx - 1; i >= 0; i--) {
-                        console_putchar(buf[i]);
+                        console_printf_char(buf[i]);
                     }
                     break;
                 }
@@ -342,7 +352,7 @@ void console_printf(const char* fmt, ...) {
                         }
                         console_write("0x");
                         for (int i = idx - 1; i >= 0; i--) {
-                            console_putchar(buf[i]);
+                            console_printf_char(buf[i]);
                         }
                     }
                     break;
@@ -361,7 +371,7 @@ void console_printf(const char* fmt, ...) {
                         }
                         console_write("0x");
                         for (int i = idx - 1; i >= 0; i--) {
-                            console_putchar(buf[i]);
+                            console_printf_char(buf[i]);
                         }
                     }
                     break;
@@ -373,20 +383,20 @@ void console_printf(const char* fmt, ...) {
                 }
                 case 'c': {
                     int ch = va_arg(args, int);
-                    console_putchar((char)ch);
+                    console_printf_char((char)ch);
                     break;
                 }
                 case '%': {
-                    console_putchar('%');
+                    console_printf_char('%');
                     break;
                 }
                 default:
-                    console_putchar('%');
-                    console_putchar(*p);
+                    console_printf_char('%');
+                    console_printf_char(*p);
                     break;
             }
         } else {
-            console_putchar(*p);
+            console_printf_char(*p);
         }
     }
 

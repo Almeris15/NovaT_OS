@@ -427,16 +427,15 @@ open.
 
 ### S0 — Btrfs read path
 
-**State:** Btrfs is registered with VFS but not mounted; tree code is read-only;
-Btrfs reads are unverified even though the ATA/AHCI block path beneath them is
-covered by `make storage-test`.
+**State:** Implemented and covered by `make btrfs-test`; reads are mounted
+read-only at `/disk`, while writes remain deferred to later storage tracks.
 
-- [ ] Fixture image generator with known files and metadata.
-- [ ] Mount read-only at `/` (or `/disk`), validate the superblock, reject
+- [x] Fixture image generator with known files and metadata.
+- [x] Mount read-only at `/` (or `/disk`), validate the superblock, reject
   unsupported feature flags.
-- [ ] Verify metadata and data checksums (BLAKE2b exists in `kernel/lib/crypto.c`).
-- [ ] Shell assertions: `ls`, `cat`, `stat`.
-- [ ] Corrupt or unsupported images fail safely with diagnostics.
+- [x] Verify metadata and data checksums (BLAKE2b exists in `kernel/lib/crypto.c`).
+- [x] Shell assertions: `ls`, `cat`, `stat`.
+- [x] Corrupt or unsupported images fail safely with diagnostics.
 
 **Acceptance:** A Btrfs fixture mounts read-only, `ls`/`cat`/`stat` succeed, and a
 corrupt fixture is rejected without panic. The raw transport path beneath it is

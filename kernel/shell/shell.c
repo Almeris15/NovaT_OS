@@ -166,6 +166,8 @@ static void cmd_help(void) {
     console_write("  pwd             - Print working directory\n");
     console_write("  mkdir <path>    - Create directory (use /mem/...)\n");
     console_write("  cat <path>      - Print file contents\n");
+    console_write("  stat <path>     - Show file type, mode, size and ownership\n");
+    console_write("  mount <dev> [path] - Mount a Btrfs image read-only (default /disk)\n");
     console_write("  touch <path>    - Create empty file (use /mem/...)\n");
     console_write("  rm <path>       - Remove file (use /mem/...)\n");
     console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
@@ -229,7 +231,45 @@ static void cmd_cat(const char* path) {
         buf[n] = '\0';
         console_write(buf);
     }
+    vfs_close(fd);
     free(buf);
+}
+
+static void cmd_stat(const char* path) {
+    if (!path || !path[0]) { console_write("stat: missing path\n"); return; }
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0) {
+        console_printf("stat: cannot stat %s\n", path);
+        return;
+    }
+    const char* type = "file";
+    if ((st.mode & 0xF000) == VFS_TYPE_DIR) type = "dir";
+    else if ((st.mode & 0xF000) == 0x6000) type = "device";
+    console_printf("  File: %s\n", path);
+    console_printf("  Type: %s  Mode: %x  Links: %u\n", type,
+                   (uint64_t)(st.mode & 0xFFF), (uint32_t)st.nlink);
+    console_printf("  Size: %u bytes  Uid: %u  Gid: %u\n",
+                   (uint32_t)st.size, (uint32_t)st.uid, (uint32_t)st.gid);
+}
+
+static void cmd_mount(const char* device, const char* path) {
+    if (!device || !device[0]) {
+        console_write("mount: usage: mount <device> [path]\n");
+        console_write("  devices: run 'ls /dev' or check the boot log for block device names\n");
+        return;
+    }
+    const char* target = (path && path[0]) ? path : "/disk";
+    if (btrfs_is_mounted()) {
+        console_write("mount: a filesystem is already mounted\n");
+        return;
+    }
+    btrfs_set_mount_path(target);
+    if (btrfs_mount(device) != 0) {
+        console_printf("mount: %s could not be mounted at %s\n", device, target);
+        return;
+    }
+    console_printf("mount: %s mounted read-only at %s (label \"%s\")\n",
+                   device, target, btrfs_fs.label);
 }
 
 static void cmd_touch(const char* path) {
@@ -686,6 +726,11 @@ void shell_run(void) {
         if (strcmp(argv[0], "cd") == 0) { cmd_cd(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "mkdir") == 0) { cmd_mkdir(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "cat") == 0) { cmd_cat(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "stat") == 0) { cmd_stat(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "mount") == 0) {
+            cmd_mount(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "touch") == 0) { cmd_touch(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "rm") == 0) { cmd_rm(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }

@@ -96,6 +96,9 @@ jobs:
           - name: Storage transports (make storage-test)
             target: storage-test
             timeout: 25
+          - name: Btrfs read path (make btrfs-test)
+            target: btrfs-test
+            timeout: 25
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -131,6 +134,7 @@ jobs:
             build/interrupt/log/
             build/memory/log/
             build/storage-test/log/
+            build/btrfs-test/log/
           retention-days: 7
 
   release:

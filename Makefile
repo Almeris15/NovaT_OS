@@ -37,6 +37,7 @@ SCHEDULER_BUILD_DIR ?= $(BUILD_DIR)/scheduler
 STORAGE_BUILD_DIR ?= $(BUILD_DIR)/storage
 STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
 USB_TEST_BUILD_DIR ?= $(BUILD_DIR)/usb-test
+BTRFS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -108,6 +109,10 @@ USB_TEST ?= 0
 ifneq ($(filter 0 1,$(USB_TEST)),$(USB_TEST))
 $(error USB_TEST must be 0 or 1)
 endif
+BTRFS_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_TEST)),$(BTRFS_TEST))
+$(error BTRFS_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -134,6 +139,7 @@ CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
 CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
 CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
 CFLAGS += -DUSB_TEST=$(USB_TEST)
+CFLAGS += -DBTRFS_TEST=$(BTRFS_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -154,7 +160,8 @@ MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
 	$(TASK_DIR)/schedtest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
-	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
+	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
+	$(FS_DIR)/btrfs/btrfs_selftest.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
@@ -306,6 +313,8 @@ RECORD_VERSIONS_STORAGE = BUILD_DIR='$(STORAGE_BUILD_DIR)' $(RECORD_VERSIONS_ENV
 RECORD_VERSIONS_STORAGE_TEST = BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_USB_TEST = BUILD_DIR='$(USB_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_TEST = BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -605,6 +614,17 @@ usb-test:
 	@$(MAKE) BUILD_DIR='$(USB_TEST_BUILD_DIR)' USB_TEST=1 all
 	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
 	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
+
+# S0 Btrfs read-path test. Rebuilds with BTRFS_TEST=1 and boots q35/AHCI with
+# one valid fixture plus four fault-injected images. The kernel mounts the
+# valid filesystem, exercises ls/cat/stat, checksums, seek and hole reads, and
+# requires every fault variant to be rejected without a panic. The host also
+# verifies that the read-only fixtures are byte-identical after the boot.
+.PHONY: btrfs-test
+btrfs-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' BTRFS_TEST=1 all
+	@TEST_TARGET=btrfs-test $(RECORD_VERSIONS_BTRFS_TEST)
+	@BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-test.sh
 
 # T0 Secure Boot gate. The build signs the kernel with the project key and
 # compiles the matching public key into the loader; the loader verifies the

@@ -43,6 +43,10 @@ Active gates:
   range larger than one 256-sector command, and log cache hit, invalidate, dirty
   writeback, clean-eviction, and dirty-eviction markers; the host then verifies that
   every read-only fixture sector is unchanged.
+- `make btrfs-test` builds with `BTRFS_TEST=1` and boots a valid Btrfs fixture plus
+  corrupt-superblock, unsupported-feature, corrupt-node, and corrupt-data variants
+  on `q35`/AHCI. It requires read-only mount, `ls`/`cat`/`stat`, metadata and data
+  checksum verification, safe rejection, and byte-identical fixtures after boot.
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
   start with no block device registered (`storage: optional failed`).
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
@@ -67,7 +71,7 @@ Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
 `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
 `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, `make usb-test`, and `make secureboot-test` in parallel jobs. Each job uploads its
+`make storage-test`, `make btrfs-test`, `make usb-test`, and `make secureboot-test` in parallel jobs. Each job uploads its
 logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
@@ -105,7 +109,7 @@ specific path, not the subsystem as a whole.
 | Event Log / Measured Boot Record | Partial | No | No | `tcg2_event_log*` fields exist in boot-contract v3 (P1). Loader measurement path not connected to PCRs yet. TCG2 log populated by firmware→loader→kernel once TPM driver complete. |
 | Hardware support matrix | No | N/A | No | Physical reference machines unverified (H0). Two-disk fixture tested in QEMU only. See [ROADMAP.md](ROADMAP.md) H-track for per-machine documentation requirements and firmware settings. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
-| Btrfs | Yes | Yes | No | Registered with VFS but not mounted as root or exercised against an image; tree operations are read-only. |
+| Btrfs read path | Yes | Yes | Yes | `make btrfs-test` mounts a deterministic fixture read-only at `/disk`, verifies superblock/tree/data checksums, resolves paths, and exercises `ls`/`cat`/`stat`; bad superblock, unsupported features, bad metadata, and bad data are rejected safely. |
 | Btrfs write path | Yes | No | No | Phase 1 in-memory CoW (`btrfs_write`); WAL and extent state are not persisted. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
 | VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
@@ -131,7 +135,7 @@ specific path, not the subsystem as a whole.
 
 | Area | Current limitation |
 | ---- | ------------------ |
-| Btrfs root mount and disk reads | `btrfs_init()` registers the filesystem type; normal boot does not mount a Btrfs volume as `/`. The block transports underneath are now covered, but no Btrfs read is asserted. |
+| Btrfs root mount and disk writes | Normal boot does not automatically mount a Btrfs volume as `/`; `make btrfs-test` explicitly mounts `/disk` read-only and asserts disk reads. Writable/mutating paths remain unimplemented and unverified. |
 | Disk I/O and DMA | `make storage-test` covers ATA PIO/DMA on `pc` and AHCI on `q35` in QEMU. Physical disks, hotplug, ATAPI, port multipliers, error recovery, and DMA buffers above 4 GiB are not exercised. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
 | Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; QEMU-injected USB HID boot-protocol keys are verified end-to-end by `make usb-test`. A physical keyboard, USB report-protocol HID, and non-US layouts are not covered. |
@@ -151,9 +155,9 @@ specific path, not the subsystem as a whole.
 | TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
 | USB | xHCI bring-up, root-port enumeration, and boot-protocol HID keyboard input are verified on `q35`; report-protocol HID, hubs, mass storage, hotplug, and physical controllers are unimplemented or untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
-| Block-layer coverage | `make storage-test` reads and writes raw fixture sectors only; it does not mount a filesystem, so VFS/Btrfs reads remain unasserted. |
+| Block-layer coverage | `make storage-test` reads and writes raw fixture sectors on the storage transport; `make btrfs-test` separately asserts the Btrfs/VFS read path and fixture rejection behavior. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and the phase-2 `make usb-test` bring-up/enumeration/HID-input baseline under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, and `make usb-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification

@@ -3,11 +3,47 @@
 
 #include <stdint.h>
 
-/* Btrfs Constants */
-#define BTRFS_MAGIC 0x4D5F4253  /* "_BHRfS_" in little-endian: 0x5346544D */
+/* Btrfs on-disk constants. The structures below follow the published on-disk
+ * format (btrfs-dev-docs trees.txt); they are not "simplified" variants. The
+ * read path supports a single-device, single-profile filesystem with
+ * BLAKE2b-256 checksums and no compression. */
+
+#define BTRFS_MAGIC "_BHRfS_M"
+#define BTRFS_MAGIC_LEN 8
+
+#define BTRFS_SUPER_INFO_OFFSET 0x10000ULL   /* first superblock copy */
+#define BTRFS_SUPER_INFO_SIZE 4096
+#define BTRFS_CSUM_SIZE 32
+#define BTRFS_FSID_SIZE 16
+#define BTRFS_LABEL_SIZE 256
+#define BTRFS_SYSTEM_CHUNK_ARRAY_SIZE 2048
+/* Offset of sys_chunk_array in the superblock. */
+#define BTRFS_SYS_CHUNK_ARRAY_OFFSET 0x32B
+/* Offset of the label field. */
+#define BTRFS_SUPER_LABEL_OFFSET 0x12B
+
 #define BTRFS_SECTOR_SIZE 4096
+#define BTRFS_NODE_SIZE 4096
+#define BTRFS_HEADER_SIZE 101
+#define BTRFS_MAX_LEVEL 8
 #define BTRFS_MAX_FILESYSTEMS 1
 #define BTRFS_MAX_OPEN_FILES 32
+#define BTRFS_MAX_CHUNK_MAPS 16
+
+/* Checksum types (superblock csum_type). Only BLAKE2b-256 is implemented. */
+#define BTRFS_CSUM_TYPE_CRC32C 0
+#define BTRFS_CSUM_TYPE_XXHASH 1
+#define BTRFS_CSUM_TYPE_SHA256 2
+#define BTRFS_CSUM_TYPE_BLAKE2 3
+
+/* Tree object ids */
+#define BTRFS_ROOT_TREE_OBJECTID 1ULL
+#define BTRFS_EXTENT_TREE_OBJECTID 2ULL
+#define BTRFS_CHUNK_TREE_OBJECTID 3ULL
+#define BTRFS_FS_TREE_OBJECTID 5ULL
+#define BTRFS_CSUM_TREE_OBJECTID 7ULL
+#define BTRFS_FIRST_CHUNK_TREE_OBJECTID 256ULL
+#define BTRFS_FIRST_FREE_OBJECTID 256ULL
 
 /* Object types */
 typedef enum {
@@ -35,34 +71,96 @@ typedef enum {
     BTRFS_CHUNK_ITEM = 228,
 } btrfs_item_type_t;
 
-/* Key structure (same for all items) */
+/* Directory entry file types stored in btrfs_dir_item.type. */
+#define BTRFS_FT_UNKNOWN   0
+#define BTRFS_FT_REG_FILE  1
+#define BTRFS_FT_DIR       2
+#define BTRFS_FT_SYMLINK   7
+
+/* Block group/profile flags. */
+#define BTRFS_BLOCK_GROUP_DATA     (1ULL << 0)
+#define BTRFS_BLOCK_GROUP_SYSTEM   (1ULL << 1)
+#define BTRFS_BLOCK_GROUP_METADATA (1ULL << 2)
+#define BTRFS_BLOCK_GROUP_RAID0    (1ULL << 3)
+#define BTRFS_BLOCK_GROUP_RAID1    (1ULL << 4)
+#define BTRFS_BLOCK_GROUP_DUP      (1ULL << 5)
+#define BTRFS_BLOCK_GROUP_RAID10   (1ULL << 6)
+#define BTRFS_BLOCK_GROUP_RAID5    (1ULL << 7)
+#define BTRFS_BLOCK_GROUP_RAID6    (1ULL << 8)
+#define BTRFS_BLOCK_GROUP_RAID1C3  (1ULL << 9)
+#define BTRFS_BLOCK_GROUP_RAID1C4  (1ULL << 10)
+#define BTRFS_BLOCK_GROUP_PROFILE_MASK \
+    (BTRFS_BLOCK_GROUP_RAID0 | BTRFS_BLOCK_GROUP_RAID1 | \
+     BTRFS_BLOCK_GROUP_DUP | BTRFS_BLOCK_GROUP_RAID10 | \
+     BTRFS_BLOCK_GROUP_RAID5 | BTRFS_BLOCK_GROUP_RAID6 | \
+     BTRFS_BLOCK_GROUP_RAID1C3 | BTRFS_BLOCK_GROUP_RAID1C4)
+
+/* Incompatible feature bits. */
+#define BTRFS_FEATURE_INCOMPAT_MIXED_BACKREF    (1ULL << 0)
+#define BTRFS_FEATURE_INCOMPAT_DEFAULT_SUBVOL   (1ULL << 1)
+#define BTRFS_FEATURE_INCOMPAT_MIXED_GROUPS     (1ULL << 2)
+#define BTRFS_FEATURE_INCOMPAT_COMPRESS_LZO     (1ULL << 3)
+#define BTRFS_FEATURE_INCOMPAT_COMPRESS_ZSTD    (1ULL << 4)
+#define BTRFS_FEATURE_INCOMPAT_BIG_METADATA     (1ULL << 5)
+#define BTRFS_FEATURE_INCOMPAT_EXTENDED_IREF    (1ULL << 6)
+#define BTRFS_FEATURE_INCOMPAT_RAID56           (1ULL << 7)
+#define BTRFS_FEATURE_INCOMPAT_SKINNY_METADATA  (1ULL << 8)
+#define BTRFS_FEATURE_INCOMPAT_NO_HOLES         (1ULL << 9)
+#define BTRFS_FEATURE_INCOMPAT_METADATA_UUID    (1ULL << 10)
+#define BTRFS_FEATURE_INCOMPAT_RAID1C34         (1ULL << 11)
+#define BTRFS_FEATURE_INCOMPAT_ZONED            (1ULL << 12)
+
+#define BTRFS_FEATURE_COMPAT_RO_FREE_SPACE_TREE (1ULL << 0)
+#define BTRFS_FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID (1ULL << 1)
+#define BTRFS_FEATURE_COMPAT_RO_BLOCK_GROUP_TREE (1ULL << 3)
+#define BTRFS_SUPPORTED_COMPAT 0ULL
+#define BTRFS_SUPPORTED_COMPAT_RO \
+    (BTRFS_FEATURE_COMPAT_RO_FREE_SPACE_TREE | \
+     BTRFS_FEATURE_COMPAT_RO_FREE_SPACE_TREE_VALID)
+
+/* Features this read-only implementation understands. Everything else is
+ * rejected at mount time instead of being silently misread. */
+#define BTRFS_SUPPORTED_INCOMPAT \
+    (BTRFS_FEATURE_INCOMPAT_MIXED_BACKREF | \
+     BTRFS_FEATURE_INCOMPAT_MIXED_GROUPS | \
+     BTRFS_FEATURE_INCOMPAT_EXTENDED_IREF | \
+     BTRFS_FEATURE_INCOMPAT_SKINNY_METADATA | \
+     BTRFS_FEATURE_INCOMPAT_NO_HOLES)
+
+/* File extent types. */
+#define BTRFS_FILE_EXTENT_INLINE    0
+#define BTRFS_FILE_EXTENT_REG       1
+#define BTRFS_FILE_EXTENT_PREALLOC  2
+
+/* Key structure (17 bytes on disk, packed). */
 typedef struct {
     uint64_t objectid;     /* Object ID (inode number for inodes) */
     uint8_t  type;         /* Item type */
     uint64_t offset;       /* Offset or additional data */
 } __attribute__((packed)) btrfs_key_t;
 
-/* Superblock (sector 0) */
+/* Superblock prefix (fields used by the read path). The on-disk superblock is
+ * 4096 bytes; this structure covers through the label field. */
 typedef struct {
-    uint8_t  checksum[32];        /* BLAKE2B checksum */
+    uint8_t  checksum[32];        /* BLAKE2b-256 over bytes 32..4095 */
     uint8_t  fsid[16];            /* Filesystem ID */
-    uint64_t bytenr;              /* Physical address of this block */
-    uint64_t flags;               /* Flags */
-    uint8_t  magic[8];            /* Magic number */
+    uint64_t bytenr;              /* Physical address of this block (0x10000) */
+    uint64_t flags;               /* Filesystem flags */
+    uint8_t  magic[8];            /* "_BHRfS_M" */
     uint64_t generation;          /* Generation number */
-    uint64_t root;                /* Root tree bytenr */
-    uint64_t chunk_root;          /* Chunk tree bytenr */
-    uint64_t log_root;            /* Log tree bytenr */
+    uint64_t root;                /* Root tree logical bytenr */
+    uint64_t chunk_root;          /* Chunk tree logical bytenr */
+    uint64_t log_root;            /* Log tree logical bytenr */
     uint64_t log_root_transid;    /* Log root transaction ID */
     uint64_t total_bytes;         /* Total filesystem bytes */
     uint64_t bytes_used;          /* Bytes currently used */
-    uint64_t root_dir_objectid;   /* Root directory inode */
+    uint64_t root_dir_objectid;   /* Root directory inode (256) */
     uint64_t num_devices;         /* Number of devices */
     uint32_t sectorsize;          /* Sector size */
     uint32_t nodesize;            /* Node/block size */
     uint32_t leafsize;            /* Leaf size (same as nodesize) */
     uint32_t stripesize;          /* Stripe size */
-    uint32_t sys_chunk_array_size; /* System chunk array size */
+    uint32_t sys_chunk_array_size;/* System chunk array size */
     uint64_t chunk_root_generation;
     uint64_t compat_flags;        /* Compatible features */
     uint64_t compat_ro_flags;     /* Compatible read-only features */
@@ -71,10 +169,12 @@ typedef struct {
     uint8_t  root_level;          /* Root tree level */
     uint8_t  chunk_root_level;    /* Chunk tree level */
     uint8_t  log_root_level;      /* Log tree level */
-    uint8_t  reserved[256 - 160]; /* Reserved space */
+    uint8_t  dev_item[98];        /* struct btrfs_dev_item */
+    char     label[BTRFS_LABEL_SIZE];
 } __attribute__((packed)) btrfs_superblock_t;
 
-/* Inode item structure (simplified) */
+/* Inode item prefix (the on-disk item is 160 bytes; the read path only needs
+ * the fields through `sequence`, which share the on-disk offsets). */
 typedef struct {
     uint64_t generation;      /* Transaction ID when created */
     uint64_t transid;         /* Transaction ID when last modified */
@@ -90,43 +190,96 @@ typedef struct {
     uint64_t sequence;        /* Sequence number */
 } __attribute__((packed)) btrfs_inode_item_t;
 
-/* Directory item (simplified) */
+/* Directory item: on-disk location is a full 17-byte disk key. */
 typedef struct {
-    uint64_t location;        /* Referenced item's inode (simplified) */
+    btrfs_key_t location;     /* Referenced item key (objectid = inode) */
     uint64_t transid;         /* Transaction ID */
-    uint16_t data_len;        /* Data length */
+    uint16_t data_len;        /* Extra data length */
     uint16_t name_len;        /* Name length */
-    uint8_t  type;            /* Item type (file/dir/etc) */
-    char     name[];          /* Filename (variable length) */
+    uint8_t  type;            /* BTRFS_FT_* */
 } __attribute__((packed)) btrfs_dir_item_t;
 
-/* Extent data item header (simplified) */
+/* File extent item (53 bytes). Inline data follows the item when
+ * compression == 0 && type == BTRFS_FILE_EXTENT_INLINE. */
 typedef struct {
-    uint64_t generation;      /* Generation */
-    uint64_t ram_bytes;       /* RAM bytes */
-    uint8_t  compression;     /* Compression type */
-    uint8_t  encryption;      /* Encryption type */
-    uint16_t other_encoding;  /* Other encoding */
-    uint8_t  type;            /* 0 inline, 1 regular extent (simplified) */
-    /* For regular extents: physical layout follows */
+    uint64_t generation;
+    uint64_t ram_bytes;       /* Uncompressed size of the extent */
+    uint8_t  compression;     /* 0 = none; compressed extents are rejected */
+    uint8_t  encryption;      /* Must be 0 */
+    uint16_t other_encoding;
+    uint8_t  type;            /* BTRFS_FILE_EXTENT_* */
+    uint64_t disk_bytenr;     /* Logical address of the extent */
+    uint64_t disk_num_bytes;  /* Bytes allocated on disk */
+    uint64_t offset;          /* Offset inside the extent */
+    uint64_t num_bytes;       /* Logical bytes covered */
 } __attribute__((packed)) btrfs_extent_data_t;
 
-/* Simplified regular file extent payload (following btrfs_extent_data_t) */
+/* Root item (fields through `level`; offsets match the on-disk layout). */
 typedef struct {
-    uint8_t  type;            /* 1 = regular, 0 = inline (redundant but handy) */
-    uint8_t  reserved[7];
-    uint64_t disk_bytenr;     /* physical disk address in bytes */
-    uint64_t disk_num_bytes;  /* bytes on disk */
-    uint64_t offset;          /* logical offset within file */
-    uint64_t num_bytes;       /* logical length */
-} __attribute__((packed)) btrfs_file_extent_t;
+    uint8_t  inode[160];      /* struct btrfs_inode_item */
+    uint64_t generation;
+    uint64_t root_dirid;
+    uint64_t bytenr;          /* Logical address of the tree root */
+    uint64_t byte_limit;
+    uint64_t bytes_used;
+    uint64_t last_snapshot;
+    uint64_t flags;
+    uint32_t refs;
+    btrfs_key_t drop_progress;
+    uint8_t  drop_level;
+    uint8_t  level;           /* Tree root level */
+} __attribute__((packed)) btrfs_root_item_t;
+
+/* Chunk item (48 bytes) followed by num_stripes stripes. */
+typedef struct {
+    uint64_t length;
+    uint64_t owner;
+    uint64_t stripe_len;
+    uint64_t type;
+    uint32_t io_align;
+    uint32_t io_width;
+    uint32_t sector_size;
+    uint16_t num_stripes;
+    uint16_t sub_stripes;
+} __attribute__((packed)) btrfs_chunk_t;
+
+typedef struct {
+    uint64_t devid;
+    uint64_t offset;         /* Physical offset of this stripe */
+    uint8_t  dev_uuid[16];
+} __attribute__((packed)) btrfs_stripe_t;
+
+/* Logical -> physical chunk mapping kept for the mounted filesystem. */
+typedef struct {
+    uint64_t logical;        /* First logical byte covered */
+    uint64_t length;         /* Chunk length in bytes */
+    uint64_t physical;       /* Physical offset of the single stripe */
+    uint64_t type;           /* Block group flags */
+    uint64_t owner;
+    int      used;
+} btrfs_chunk_map_t;
 
 /* Filesystem instance */
 typedef struct {
     btrfs_superblock_t sb;    /* Superblock */
     uint8_t* root_node;       /* Root tree node cache */
-    uint64_t root_lba;        /* Root tree bytenr (bytes) */
+    uint64_t root_lba;        /* Root tree logical bytenr (bytes) */
     const char* device;       /* Block device name (e.g., "ata0") */
+
+    /* Mounted-tree state. */
+    int      mounted;
+    char     mount_path[64];  /* VFS prefix, e.g. "/disk" */
+    char     label[64];
+    uint64_t fs_root;         /* FS tree logical root */
+    uint8_t  fs_root_level;
+    uint64_t csum_root;       /* Checksum tree logical root */
+    uint8_t  csum_root_level;
+    uint64_t root_dirid;      /* Root directory inode */
+    uint64_t generation;
+    uint8_t  sys_chunk_array[BTRFS_SYSTEM_CHUNK_ARRAY_SIZE];
+    uint32_t sys_chunk_array_size;
+    btrfs_chunk_map_t chunks[BTRFS_MAX_CHUNK_MAPS];
+    int      chunk_count;
 } btrfs_fs_t;
 
 extern btrfs_fs_t btrfs_fs;
@@ -145,8 +298,11 @@ extern btrfs_file_t open_files[BTRFS_MAX_OPEN_FILES];
 /* Initialize btrfs filesystem */
 void btrfs_init(void);
 
-/* Mount filesystem from disk */
+/* Mount the filesystem read-only from a block device. The VFS prefix must be
+ * set with btrfs_set_mount_path() before paths are resolved. */
 int btrfs_mount(const char* device);
+void btrfs_set_mount_path(const char* path);
+int btrfs_is_mounted(void);
 
 /* Read inode from disk */
 int btrfs_read_inode(uint64_t inode_num, btrfs_inode_item_t* inode);
@@ -157,7 +313,7 @@ int btrfs_open(const char* path);
 /* Read from file */
 int btrfs_read(int fd, void* buffer, uint32_t size);
 
-/* Write to file */
+/* Write to file (Phase 1: in-memory only; no on-disk persistence) */
 int btrfs_write(int fd, const void* buffer, uint32_t size);
 
 /* Seek to file offset */
@@ -169,13 +325,13 @@ int btrfs_stat(const char* path, btrfs_inode_item_t* stat);
 /* List directory */
 int btrfs_readdir(const char* path);
 
-/* Create directory */
+/* Create directory (Phase 1: in-memory only) */
 int btrfs_mkdir(const char* path, uint32_t mode);
 
-/* Remove directory */
+/* Remove directory (Phase 1: in-memory only) */
 int btrfs_rmdir(const char* path);
 
-/* Remove file */
+/* Remove file (Phase 1: in-memory only) */
 int btrfs_unlink(const char* path);
 
 /* Exported helpers */
@@ -185,7 +341,10 @@ int btrfs_resolve_path(const char* path, uint64_t* inode_out);
 /* Close file descriptor */
 void btrfs_close_file(int fd);
 
-/* Write dirty nodes to disk (for Phase 1 - no-op, keeps in memory) */
+/* Flush pending writes (Phase 1: no-op, keeps changes in memory) */
 int btrfs_sync(void);
+
+/* Map a logical filesystem address to a physical byte offset. */
+int btrfs_map_logical(uint64_t logical, uint64_t* physical);
 
 #endif

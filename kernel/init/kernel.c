@@ -26,6 +26,7 @@
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
+#include <fs/btrfs_selftest.h>
 #include <exec/elf.h>
 #include <exec/user_archive.h>
 #include "boot_contract.h"
@@ -364,6 +365,11 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] about to btrfs_init\n");
     btrfs_init();
     serial_puts("[init] btrfs_init done\n");
+
+#if defined(BTRFS_TEST) && BTRFS_TEST
+    serial_puts("[init] running btrfs self-test\n");
+    btrfs_selftest_run();
+#endif
 
     /* Btrfs is registered with VFS but not mounted as root in normal boot.
      * Per AGENTS.md: "Btrfs parsing and /mem code are not integrated as a

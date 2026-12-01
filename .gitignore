@@ -6,6 +6,8 @@ user_programs/build/
 *.bin
 *.img
 *.iso
+__pycache__
+scripts/python/__pycache__/
 
 # Editor/OS
 .vscode/
