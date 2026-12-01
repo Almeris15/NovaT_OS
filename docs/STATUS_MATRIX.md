@@ -1,6 +1,6 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-11-29
+**Last verified:** 2026-12-01
 
 ## Release gates
 
@@ -10,10 +10,12 @@ Active gates:
   shell to print `[shell] ready` within 60 seconds.
 - `make test` runs the embedded user-mode integration profile and asserts hello output,
   fork/CoW isolation, demand paging, child-to-parent pipe transfer, ring-3 signal
-  handling and return, task exit, shell readiness, and a packaged `/bin/u0test`
-  launch with forwarded argv and environment.
-- `make u0-test` clean-builds the image and runs only the packaged `/bin` launch
-  check (archive registration, argv/env delivery).
+  handling and return, task exit, shell readiness, a rejected zero-length ELF that
+  leaves the shell alive, and a packaged `/bin/u0test` launch with forwarded argv
+  and environment.
+- `make u0-test` clean-builds the image and runs only the packaged launch check:
+  a rejected zero-length ELF, a bare-name `exec u0test alpha beta bare` that
+  exercises `PATH` resolution, and archive registration plus argv/env delivery.
 - `make uefi-smoke-test` builds and boots the removable-media image with OVMF.
 - `make bootloader-test` checks short reads, undersized disks, invalid signatures,
   malformed E820 maps, missing usable memory, oversized image claims, reserved
@@ -118,11 +120,11 @@ specific path, not the subsystem as a whole.
 | Fork and copy-on-write | Yes | Yes | Yes (`make test`) | Child writes shared data; parent verifies its original value after the CoW fault. |
 | Demand paging | Yes | Yes | Yes (`make test`) | Test touches and verifies 32 KiB of user stack pages. |
 | Pipes | Yes | On demand | Yes (`make test`) | Forked child writes a payload and parent verifies it. Reads are non-blocking. |
-| ELF loading | Yes | Yes | Yes (`make test`) | The embedded hello ELF and `/bin/u0test` (from the static archive, loaded through VFS) are entered in ring 3; `make test`/`make u0-test` assert argv and environment delivery. |
+| ELF loading | Yes | Yes | Yes (`make test`) | The embedded hello ELF and `/bin/u0test` (from the static archive, loaded through VFS) are entered in ring 3; `make test`/`make u0-test` assert argv and environment delivery. `make u0-test` also requires a zero-length image to be rejected with the shell still running, and a bare-name launch to resolve through `PATH`. |
 | Keyboard IRQ (IRQ1) | Yes | Yes | Yes (`make interrupt-test`) | IRQ1 is unmasked at scheduler start; injected PS/2 scancodes produce serial `[kbd]` markers and execute `help` in the shell. Physical keyboards remain untested. |
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
-| Standalone user programs packaged in image | Yes | Yes | Yes (`make test`, `make u0-test`) | The clean build embeds the static `/bin` archive and the boot path registers it in memfs; shell `exec` launches `/bin/u0test` with argv and environment. Only the curated subset is packaged; runtime disk `exec` is unverified. |
+| Standalone user programs packaged in image | Yes | Yes | Yes (`make test`, `make u0-test`) | The clean build embeds the static `/bin` archive and the boot path registers it in memfs; shell `exec` launches `/bin/u0test` with argv and environment, and `make u0-test` launches it by bare name to prove `PATH` resolution. A rejected image restores the caller's address space and ring instead of stranding the shell. Only the curated subset is packaged; runtime disk `exec` is unverified. |
 | q35, KVM, swtpm, VirtualBox | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix includes the q35 QEMU profile. The VirtualBox 7.2.22+ BIOS/PIIX3 profile helper is implemented, but user-hosted boot evidence is pending; KVM and swtpm remain pending. See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
 
 ## What the tests do not establish
@@ -166,6 +168,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-01 | Finished U0 coverage: `make u0-test` now rejects a zero-length ELF (the shell must survive), launches the packaged binary by bare name to exercise `PATH` resolution, and requires the `[U0] bare-name PATH resolution PASSED` marker. Fixed `exec` staging so a timer tick cannot clobber the new user entry, and made a rejected image restore the caller's page table, ring, stack bounds, and context instead of leaving the shell stranded in ring 3. |
 | 2026-11-28 | Updated ROADMAP.md with new sections (Security Testing Matrix, Crash Recovery Plan, CI Test Coverage Mapping, Change Advisory/Rollback Process, Deferred Features Tracking); fixed H2 VM matrix contradiction (q35 profile marked complete); updated U0 and T-track status; changed last verified from 2026-11-26 to 2026-11-28. |
 | 2026-11-26 | Completed K2b phase 2: a boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `usbhid.c` translates the 8-byte report into the shared keyboard ring. `make usb-test` now boots with `-nodefaults`, injects `help`, and asserts `[usbhid]` markers plus the shell's `Commands:` output. Fixed initial kernel-task stack alignment. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
 | 2026-11-25 | Completed K2b phase 0 & 1: added the xHCI PCI probe, the `USB_TEST` profile with a `q35`/`qemu-xhci`/`usb-kbd`/`usb-storage` fixture, and the `make usb-test` baseline (probe, shell, untouched fixture); added it to CI. No enumeration, HID, or mass storage yet. The xHCI driver resets/starts the controller, runs polled command/event rings, resets root ports, and enumerates the `q35` keyboard and mass-storage device through descriptors and `SET_CONFIGURATION`; `make usb-test` now asserts enumeration. HID input, BOT/SCSI, hubs, and hotplug remain. |

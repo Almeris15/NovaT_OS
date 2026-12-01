@@ -195,6 +195,7 @@ targets exist.
 | -------- | -------------- | ------------------ | ------------ |
 | build-and-check | G0 | Toolchain-lock validation | Build errors, version drift |
 | test-qemu-bios | G1, G1c, G4 | Platform discovery, interrupts | BIOS shell timeout, interrupt storm |
+| user-launch-u0 | U0 | `PATH` resolution, rejected-ELF survival | Packaged launch fails or the shell dies after a bad image |
 | test-q35-uefi | G2, G1b, G1c, G4 | UEFI framebuffer, ACPI/PCI | OVMF boot failure, PCI enumeration incomplete |
 | uefi-map-faults | G3 (map mutation) | ExitBootServices retry | Malformed map recovery fails |
 | bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
@@ -323,7 +324,7 @@ spurious IRQs are logged, not fatal; exception diagnostics are visible on serial
 | Test | Command | Status | Coverage |
 | ------ | --------- | -------- | ---------- |
 | T-MEMORY-FAULT | `make memory-test` | Active | Guard page, NX violation, OOM handling, invalid frame free |
-| T-INVALID-ELF | `user_prog/elftest.c` | Deferred | Corrupt ELF headers, bad sections, relocation overflow |
+| T-INVALID-ELF | `make u0-test` (partial) | Active (partial) | Zero-length/truncated image rejection with the shell surviving; corrupt headers, bad sections, and relocation overflow remain deferred |
 | T-DOWNRIGHT-ATTEMPT | `user_prog/downright.c` | Planned | Kernel pointers, read user memory as kernel |
 | T-SIGBUS-FLOOD | Shell test harness | Planned | Repeated SIGBUS triggers stability, no cascading faults |
 
@@ -515,16 +516,18 @@ failure.
 
 **Implemented:**
 
-- [x] Invalid ELF images terminate the task, not the kernel
+- [x] Invalid ELF images are rejected by the loader without killing the caller; `make u0-test`/`make test` exec a zero-length file and require the shell to survive
 - [x] Anonymous mmap zero-fill and release exercised through tests
 - [x] Syscall ABI formally documented (error conventions, register preservation rules) in [`docs/reference/SYSCALL_ABI.md`](reference/SYSCALL_ABI.md)
 - [x] Install static `user_prog/` binaries into the test image for deterministic launch tests
-- [x] Shell `exec` with argv/env support (`env`, `setenv`, `unsetenv`)
+- [x] Shell `exec` with argv/env support (`env`, `setenv`, `unsetenv`) and `PATH` resolution for bare names
 
 **Acceptance:** A clean build produces a test image containing the packaged
-binaries; `make test` injects `exec /bin/u0test alpha beta` through the shell and
+binaries. `make test` injects `exec /bin/u0test alpha beta` through the shell and
 requires deterministic `[U0] PASS` output, argv forwarding, and environment
-delivery.
+delivery. `make u0-test` additionally rejects a zero-length ELF (the shell must
+keep running) and launches the same binary by bare name (`exec u0test alpha beta
+bare`) to cover `PATH` resolution.
 
 ### U1 — Dynamic linking (deferred start)
 

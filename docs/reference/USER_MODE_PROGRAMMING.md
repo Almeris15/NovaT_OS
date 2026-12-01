@@ -156,7 +156,9 @@ Loads and executes ELF64 binary at `path`. Replaces current process image.
 - `exec_with_env(path, argc, argv, envc, envp)` (`SYS_EXEC_WITH_ARGS_ENV`) also
   passes an environment. The shell uses it so the new image receives `argc`,
   `argv`, and `envp`.
-- On failure: returns -1; on success the replaced caller does not resume.
+- On failure: returns -1 and the caller keeps its address space, ring, and
+  context, so the shell can report the error and keep running; on success the
+  replaced caller does not resume.
 
 #### `wait(int* status_out)`
 

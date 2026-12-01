@@ -419,15 +419,54 @@ int sys_unlink(const char* path) {
     return vfs_unlink(path);
 }
 
+/* Disable maskable interrupts and return the previous RFLAGS. exec rebuilds the
+ * current task's address space while the task is already marked ring 3; a timer
+ * tick in that window would treat the kernel frame as a syscall return and
+ * overwrite the staged user entry/RSP with stale state. The load is bounded and
+ * memory-backed, so masking ticks for its duration is safe. */
+static inline uint64_t exec_enter_critical(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static inline void exec_leave_critical(uint64_t flags) {
+    __asm__ __volatile__("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
 static int sys_exec_common(const char* path, int argc, const char** argv,
                            int envc, const char** envp) {
     task_t* t = task_current();
     if (!t) return -1;
+    uint64_t flags = exec_enter_critical();
+    /* A rejected image must leave the caller runnable: task_set_usermode
+     * replaces the address space before the ELF is validated, so keep the old
+     * state and roll back on failure instead of stranding the task in ring 3
+     * with an empty page table. */
+    page_table_t* old_pt = (page_table_t*)t->page_table;
+    int old_ring = t->ring;
+    uint64_t old_stack_top = t->user_stack_top;
+    uint64_t old_stack_base = t->user_stack_base;
+    context_t old_context = t->context;
     /* Prepare user mode */
-    if (task_set_usermode(t) != 0) return -1;
-    if (t->ring != 3 || !t->page_table) return -1;
+    if (task_set_usermode(t) != 0) {
+        exec_leave_critical(flags);
+        return -1;
+    }
+    page_table_t* new_pt = (page_table_t*)t->page_table;
+    if (t->ring != 3 || !new_pt) {
+        exec_leave_critical(flags);
+        return -1;
+    }
     uint64_t entry = 0;
     if (elf_load_with_args_env(path, t, &entry, argc, argv, envc, envp) != 0) {
+        t->page_table = old_pt;
+        t->ring = old_ring;
+        t->user_stack_top = old_stack_top;
+        t->user_stack_base = old_stack_base;
+        t->context = old_context;
+        vmm_destroy_page_table(new_pt);
+        exec_leave_critical(flags);
         return -1;
     }
     /* Stage the new image for the next scheduler entry. A kernel-mode caller
@@ -436,7 +475,8 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
     t->syscall_context = t->context;
     t->syscall_retval = 0;
     t->pending_user_entry = 1;
-    vmm_switch_page_table((page_table_t*)t->page_table);
+    vmm_switch_page_table(new_pt);
+    exec_leave_critical(flags);
     return 0;
 }
 

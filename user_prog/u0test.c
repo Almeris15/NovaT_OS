@@ -8,7 +8,8 @@
  *
  * It verifies that the kernel forwards argc/argv and the shell environment to
  * a standalone ELF and prints stable markers consumed by `make u0-test` /
- * `make test`.
+ * `make test`. The same binary is also launched by bare name (`exec u0test
+ * alpha beta bare`) so the gate covers PATH resolution.
  */
 
 #include "libc/libc.h"
@@ -45,6 +46,14 @@ int main(int argc, char* argv[], char* envp[]) {
     } else {
         write(1, "[U0] env USER FAILED\n", sizeof("[U0] env USER FAILED\n") - 1);
         ok = 0;
+    }
+
+    /* The gate also launches this binary by bare name (`exec u0test ...`) to
+     * prove PATH resolution. Reaching this point at all is the proof; the
+     * extra argument only marks that launch so the gate can require it. */
+    if (argc >= 4 && argv && strcmp(argv[3], "bare") == 0) {
+        write(1, "[U0] bare-name PATH resolution PASSED\n",
+              sizeof("[U0] bare-name PATH resolution PASSED\n") - 1);
     }
 
     if (ok) {

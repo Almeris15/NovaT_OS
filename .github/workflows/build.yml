@@ -69,6 +69,9 @@ jobs:
           - name: User-mode integration (make test)
             target: test
             timeout: 15
+          - name: Packaged user launch (make u0-test)
+            target: u0-test
+            timeout: 15
           - name: UEFI smoke (make uefi-smoke-test)
             target: uefi-smoke-test
             timeout: 20

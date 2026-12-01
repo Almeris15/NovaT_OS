@@ -96,6 +96,14 @@ if [[ "$want_u0" == 1 ]]; then
   required_markers+=('[U0] env PATH=/bin PASSED')
   required_markers+=('[U0] env USER=root PASSED')
   required_markers+=('[U0] PASS')
+  # A rejected ELF must leave the kernel and the shell alive.
+  required_markers+=('[elf] Invalid program size for /mem/broken')
+  required_markers+=('exec: failed to load program')
+  if [[ "$require_u0" == 1 && "$require_usermode" != 1 ]]; then
+    # `make u0-test` launches the packaged binary by bare name so the gate
+    # covers shell PATH resolution as well as argv/env forwarding.
+    required_markers+=('[U0] bare-name PATH resolution PASSED')
+  fi
   failure_markers+=('[U0] argv FAILED')
   failure_markers+=('[U0] env PATH FAILED')
   failure_markers+=('[U0] env USER FAILED')
@@ -164,7 +172,19 @@ send_smoke_text() {
 }
 inject_u0_launch() {
   if exec 3<>"/dev/tcp/127.0.0.1/$monitor_port" 2>/dev/null; then
-    send_smoke_text 'exec /bin/u0test alpha beta'
+    # 1. Reject a zero-length ELF. The loader must fail and the shell must
+    #    survive to process the launch below.
+    send_smoke_text 'touch /mem/broken'
+    sleep 0.5
+    send_smoke_text 'exec /mem/broken'
+    sleep 0.5
+    # 2. Launch the packaged program with argv/env. `make u0-test` uses the
+    #    bare name to cover PATH resolution; `make test` keeps /bin.
+    if [[ "$require_u0" == 1 && "$require_usermode" != 1 ]]; then
+      send_smoke_text 'exec u0test alpha beta bare'
+    else
+      send_smoke_text 'exec /bin/u0test alpha beta'
+    fi
     exec 3>&- 2>/dev/null || true
   fi
 }
