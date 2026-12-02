@@ -175,19 +175,20 @@ Parallel work:
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
-| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent. Btrfs mount is not covered yet. |
+| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent |
+| G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, and corrupt/unsupported rejection without panic |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
 
-CI runs G0-G4, G1b/G1c, the active G5 storage gate, G8 Secure Boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
-`make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+`make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, `make usb-test`, and `make secureboot-test`. The remaining gates are added when their
-targets exist.
+`make storage-test`, `make btrfs-test`, `make usb-test`, and `make secureboot-test`. The remaining
+gates are added when their targets exist.
 
 ## CI Test Coverage Mapping
 
@@ -200,6 +201,7 @@ targets exist.
 | uefi-map-faults | G3 (map mutation) | ExitBootServices retry | Malformed map recovery fails |
 | bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
 | storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
+| btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
@@ -427,19 +429,31 @@ open.
 
 ### S0 — Btrfs read path
 
-**State:** Implemented and covered by `make btrfs-test`; reads are mounted
-read-only at `/disk`, while writes remain deferred to later storage tracks.
+**State:** Implemented for the real on-disk format and covered by `make btrfs-test`;
+the filesystem is mounted read-only at `/disk`, while writes remain deferred to
+later storage tracks.
 
-- [x] Fixture image generator with known files and metadata.
-- [x] Mount read-only at `/` (or `/disk`), validate the superblock, reject
-  unsupported feature flags.
-- [x] Verify metadata and data checksums (BLAKE2b exists in `kernel/lib/crypto.c`).
-- [x] Shell assertions: `ls`, `cat`, `stat`.
-- [x] Corrupt or unsupported images fail safely with diagnostics.
+Supported subset: one device, single-copy chunks, 4096-byte sectors/nodes,
+BLAKE2b-256 checksums, no compression, `MIXED_BACKREF`/`MIXED_GROUPS`/
+`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES`. Multi-device, RAID/DUP,
+`BLOCK_GROUP_TREE`, compression, and encryption are rejected at mount.
 
-**Acceptance:** A Btrfs fixture mounts read-only, `ls`/`cat`/`stat` succeed, and a
-corrupt fixture is rejected without panic. The raw transport path beneath it is
-already covered by G5 (`make storage-test`).
+- [x] Fixture image generator with known files and metadata, plus superblock,
+  feature, metadata, and data fault variants.
+- [x] Mount read-only at `/disk`: superblock at `0x10000`, BLAKE2b checksum,
+  system chunk array, root/FS/checksum tree roots, feature validation.
+- [x] Metadata and data checksums (BLAKE2b in `kernel/lib/crypto.c`), verified per
+  4 KiB sector against `EXTENT_CSUM`.
+- [x] Inline, regular, preallocated, and sparse-hole extents; nested paths,
+  `seek`, and large files.
+- [x] Shell assertions through the VFS: `mount`, `ls`, `cat`, `stat`.
+- [x] Corrupt or unsupported images fail safely with diagnostics instead of
+  panicking, and the fixtures stay byte-identical.
+
+**Acceptance:** A real-format Btrfs fixture mounts read-only, `ls`/`cat`/`stat`
+succeed, metadata and data checksums are enforced, and a corrupt fixture is
+rejected without panic. The raw transport path beneath it is already covered by
+G5 (`make storage-test`).
 
 ### S1 — On-disk transactions
 
@@ -748,11 +762,14 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
 | 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
 | 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
+| 2026-12-02 | S0 reads the real Btrfs on-disk format and rejects anything it cannot verify: one device, single-copy chunks, 4096-byte sectors/nodes, BLAKE2b-256, no compression/encryption, and only `MIXED_BACKREF`/`MIXED_GROUPS`/`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES` incompatible bits. Unsupported or corrupt images fail at mount with diagnostics rather than being partially read, and data sectors are checked against `EXTENT_CSUM` before any byte is returned. |
+| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us|fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-02 | Completed S0 against the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, extent checksums, and atomic rejection of corrupt/unsupported images; `make btrfs-test` now covers mount, chunk map, tree roots, paths, `ls`/`cat`/`stat`, data checksums, sparse files, and four rejection fixtures, and is a CI gate (G5b). Fixed `console_printf` length modifiers and zero padding, corrected `date` to the 100 Hz tick source, and added runtime US/AZERTY keyboard layouts (`keymap`) for PS/2 and USB HID with gate coverage. |
 | 2026-11-28 | Added **Security Testing Matrix** section after P4 with planned test gates, Added **Crash Recovery Plan** after S4 documenting current state and G6 requirements, Added **CI Test Coverage Mapping** table showing which CI jobs cover which gates, Added **Change Advisory and Rollback Process** with rollback strategies for common scenarios, Updated **H2 VM matrix** to correctly reflect q35 profile exists (contradiction fixed), Updated **U0 Static user model** to mark implemented items (Invalid ELF, anonymous mmap), Expanded **T-track (Trust/Security)** with detailed implementation notes and dependencies, Added **Deferred Features Tracking** table for future work outside current scope, Fixed **Known gaps** section to distinguish completed vs pending items, Updated quick status indicators at top for easy reference |
 | 2026-11-26 | Completed K2b phase 2: the xHCI driver switches a boot-protocol keyboard to boot mode, configures its interrupt-IN endpoint, and arms polled reports; `usbhid.c` translates the 8-byte boot report and injects characters into the shared keyboard ring. `make usb-test` starts with `-nodefaults`, injects `help` through the monitor, and requires `[usbhid]` markers and the shell's `Commands:` output. Also fixed initial kernel-task stack alignment after an aligned SSE spill in `serial_printf()` faulted. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
 | 2026-11-25 | Completed K2b phase 0 & 1: The kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain.the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |

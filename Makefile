@@ -164,6 +164,7 @@ FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
+	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
@@ -183,7 +184,7 @@ ifeq ($(MINIMAL),1)
 C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
 	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
-	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
 C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)

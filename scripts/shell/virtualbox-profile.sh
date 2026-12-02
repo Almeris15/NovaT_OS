@@ -59,6 +59,11 @@ find_vboxmanage() {
     fi
   done
   echo "[virtualbox] VBoxManage not found." >&2
+  if [[ -f /.dockerenv || -f /run/.containerenv ]]; then
+    echo "[virtualbox] This is a container. VirtualBox is a host application:" >&2
+    echo "[virtualbox] run 'make virtualbox-vm' on the host (WSL or Git Bash)," >&2
+    echo "[virtualbox] not through 'docker run'." >&2
+  fi
   echo "[virtualbox] Install VirtualBox 7.2.22 or later, or set VBOXMANAGE." >&2
   return 1
 }
@@ -78,7 +83,35 @@ else
   exit 2
 fi
 
-mkdir -p "$build_dir" "$build_dir/log"
+# VBoxManage may be a native Windows binary when this script runs under WSL or
+# Git Bash, while the build paths are POSIX. Git Bash rewrites POSIX arguments
+# for Windows executables, but WSL does not, so translate paths explicitly.
+vbox_is_windows=0
+case "$(basename "$vboxmanage")" in
+  *.exe|*.EXE) vbox_is_windows=1 ;;
+esac
+
+vbox_path() {
+  if (( ! vbox_is_windows )); then
+    printf '%s\n' "$1"
+    return
+  fi
+  if command -v wslpath >/dev/null 2>&1; then
+    wslpath -w "$1"
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+mkdir -p "$build_dir" "$build_dir/log" 2>/dev/null || true
+if [[ ! -w "$build_dir" || ! -w "$build_dir/log" ]]; then
+  echo "[virtualbox] Build directory is not writable: $build_dir" >&2
+  echo "[virtualbox] Docker builds leave root-owned files behind. Run this" >&2
+  echo "[virtualbox] helper with 'wsl -u root', or rebuild with docker --user." >&2
+  exit 1
+fi
 {
   echo "profile=VirtualBox 7.2.22+ BIOS PIIX3"
   echo "virtualbox=$version_output"
@@ -97,11 +130,13 @@ mkdir -p "$build_dir" "$build_dir/log"
   echo "legacy_ps2=fallback"
 } > "$profile_log"
 
+vdi_created=0
 if [[ -f "$vdi_path" ]]; then
   echo "[virtualbox] Reusing VDI: $vdi_path"
 else
   echo "[virtualbox] Converting BIOS raw image to VDI"
-  "$vboxmanage" convertfromraw "$img_path" "$vdi_path" --format VDI
+  "$vboxmanage" convertfromraw "$(vbox_path "$img_path")" "$(vbox_path "$vdi_path")" --format VDI
+  vdi_created=1
 fi
 
 if "$vboxmanage" showvminfo "$vm_name" >/dev/null 2>&1; then
@@ -127,24 +162,39 @@ fi
   --audio none \
   --nic1 none \
   --uart1 0x3F8 4 \
-  --uartmode1 "file:$serial_log"
+  --uartmode1 file "$(vbox_path "$serial_log")"
 
 "$vboxmanage" showvminfo "$vm_name" --machinereadable > "$machine_log"
 
-if ! "$vboxmanage" showmediuminfo disk "$vdi_path" >/dev/null 2>&1; then
+if ! "$vboxmanage" showmediuminfo disk "$(vbox_path "$vdi_path")" >/dev/null 2>&1; then
   :
 fi
 
-if ! grep -q "NovaT_OS-vbox" "$machine_log" 2>/dev/null; then
+if ! grep -q '^storagecontrollername[0-9]*="IDE"' "$machine_log" 2>/dev/null; then
   "$vboxmanage" storagectl "$vm_name" --name IDE --add ide --controller PIIX4 \
     >/dev/null 2>&1 || true
-  "$vboxmanage" storageattach "$vm_name" --storagectl IDE --port 0 --device 0 \
-    --type hdd --medium "$vdi_path" >/dev/null 2>&1 || true
 fi
+
+if (( vdi_created )); then
+  # A rebuilt image keeps the UUID the VM and media registry already reference,
+  # so an existing machine definition stays valid after a clean rebuild.
+  old_uuid="$("$vboxmanage" showvminfo "$vm_name" --machinereadable 2>/dev/null |
+    tr -d '\r' |
+    sed -n 's/^"IDE-ImageUUID-0-0"="\([^"]*\)"$/\1/p')"
+  if [[ -n "$old_uuid" ]]; then
+    "$vboxmanage" internalcommands sethduuid "$(vbox_path "$vdi_path")" "$old_uuid"
+  fi
+fi
+
+# Always (re)attach the current VDI. A clean rebuild removes build/ and creates
+# a VDI with a new UUID, so leaving the previous attachment in place would make
+# the VM fail to power on with an inaccessible medium.
+"$vboxmanage" storageattach "$vm_name" --storagectl IDE --port 0 --device 0 \
+  --type hdd --medium "$(vbox_path "$vdi_path")"
 
 if [[ -n "$fixture_path" && -f "$fixture_path" ]]; then
   "$vboxmanage" storageattach "$vm_name" --storagectl IDE --port 0 --device 1 \
-    --type hdd --medium "$fixture_path" >/dev/null 2>&1 || true
+    --type hdd --medium "$(vbox_path "$fixture_path")" >/dev/null 2>&1 || true
 fi
 
 echo "[virtualbox] Profile created"

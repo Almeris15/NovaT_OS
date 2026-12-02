@@ -2,6 +2,7 @@
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
+#include <drivers/keymap.h>
 #include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
@@ -181,6 +182,7 @@ static void cmd_help(void) {
     console_write("  top             - Show running tasks and memory\n");
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
     console_write("  date            - Show system uptime\n");
+    console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
 }
 
 static void cmd_clear(void) {
@@ -648,17 +650,36 @@ static void cmd_top(void) {
     task_list_all();
     console_write("\n=== Memory Status ===\n");
     uint32_t free = paging_free_frames();
-    console_printf("Free frames: %d (%.1f MB)\n", free, (free * 4.0) / 1024.0);
+    /* 4 KiB frames; keep the MB figure in tenths so no floating point is
+     * needed inside the kernel. */
+    uint32_t tenths_mb = (free * 40u) / 1024u;
+    console_printf("Free frames: %u (%u.%u MB)\n",
+                   free, tenths_mb / 10u, tenths_mb % 10u);
 }
 
 static void cmd_date(void) {
-    extern uint64_t timer_get_ticks(void);
-    uint64_t ticks = timer_get_ticks();
-    uint64_t seconds = ticks / 1000;  /* Assuming 1ms ticks */
-    uint64_t hours = seconds / 3600;
-    uint64_t minutes = (seconds % 3600) / 60;
-    uint64_t secs = seconds % 60;
-    console_printf("Uptime: %llu hours %llu minutes %llu seconds\n", hours, minutes, secs);
+    extern uint32_t timer_get_seconds(void);
+    uint32_t total = timer_get_seconds();
+    uint32_t days = total / 86400u;
+    uint32_t hours = (total % 86400u) / 3600u;
+    uint32_t minutes = (total % 3600u) / 60u;
+    uint32_t secs = total % 60u;
+    console_printf("Uptime: %u days %02u:%02u:%02u (%u seconds)\n",
+                   days, hours, minutes, secs, total);
+}
+
+static void cmd_keymap(const char* name) {
+    if (!name || !name[0]) {
+        console_printf("Keyboard layout: %s\n", keymap_label(keymap_current()));
+        console_write("Available: us (QWERTY), fr (AZERTY)\n");
+        console_write("Usage: keymap <us|fr>\n");
+        return;
+    }
+    if (keymap_set_by_name(name) != 0) {
+        console_printf("keymap: unknown layout '%s' (available: us, fr)\n", name);
+        return;
+    }
+    console_printf("Keyboard layout: %s\n", keymap_label(keymap_current()));
 }
 
 /* ============ Job Control Commands ============ */
@@ -769,6 +790,10 @@ void shell_run(void) {
         }
         if (strcmp(argv[0], "date") == 0) {
             cmd_date();
+            continue;
+        }
+        if (strcmp(argv[0], "keymap") == 0) {
+            cmd_keymap(argc > 1 ? argv[1] : 0);
             continue;
         }
         if (strcmp(argv[0], "jobs") == 0) {

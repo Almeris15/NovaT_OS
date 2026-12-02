@@ -5,6 +5,7 @@
 # `q35` (LAPIC timer) machine types. On each profile it requires:
 #   - the boot-time breakpoint and spurious-IRQ self-test to pass,
 #   - injected PS/2 scancodes to reach the shell and run `help`,
+#   - a switch to the AZERTY layout (and back) driven by injected scancodes,
 #   - the tick source marker for the profile,
 #   - a timer-stress window with no fatal exception and a plausible tick
 #     delta over INTERRUPT_STRESS_SECONDS.
@@ -106,6 +107,21 @@ sendkey() {
   sleep 0.25
 }
 
+wait_marker() {
+  local log="$1" marker="$2" timeout="${3:-20}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    if grep -qF -- "$marker" "$log" 2>/dev/null; then
+      return 0
+    fi
+    if ! kill -0 "$qemu_pid" 2>/dev/null; then
+      return 1
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
 run_profile() {
   local machine="$1" expected_source="$2" expected_q35="$3"
   local serial_log="$log_dir/interrupt-$machine.log"
@@ -203,6 +219,28 @@ run_profile() {
     fi
     sleep 0.25
   done
+
+  # Layout switch through the PS/2 path: "keymap fr" is typed with US
+  # positions, then bare "keymap" and "keymap us" are typed with AZERTY
+  # positions (m sits on the US-semicolon key, a on the US-q key).
+  for key in k e y m a p spc f r ret; do sendkey "$key"; done
+  if ! wait_marker "$serial_log" "Keyboard layout: fr (AZERTY)" 20; then
+    echo "[interrupt-test] FAIL: PS/2 layout switch to fr did not reach the shell" >&2
+    tail -n 60 "$serial_log" >&2 || true
+    return 1
+  fi
+  for key in k e y semicolon q p ret; do sendkey "$key"; done
+  if ! wait_marker "$serial_log" "Available: us (QWERTY), fr (AZERTY)" 20; then
+    echo "[interrupt-test] FAIL: AZERTY positions did not produce 'keymap'" >&2
+    tail -n 60 "$serial_log" >&2 || true
+    return 1
+  fi
+  for key in k e y semicolon q p spc u s ret; do sendkey "$key"; done
+  if ! wait_marker "$serial_log" "Keyboard layout: us (QWERTY)" 20; then
+    echo "[interrupt-test] FAIL: PS/2 layout switch back to us failed" >&2
+    tail -n 60 "$serial_log" >&2 || true
+    return 1
+  fi
   close_monitor
 
   require_marker "$serial_log" "[kbd] scancode=23 ascii='h'"
@@ -211,6 +249,8 @@ run_profile() {
   require_marker "$serial_log" "[kbd] scancode=19 ascii='p'"
   require_marker "$serial_log" "[kbd] scancode=1c"
   require_marker "$serial_log" "Commands:"
+  require_marker "$serial_log" "Keyboard layout: fr (AZERTY)"
+  require_marker "$serial_log" "Available: us (QWERTY), fr (AZERTY)"
 
   echo "[interrupt-test] $machine: holding timer stress for ${stress_seconds}s"
   sleep "$stress_seconds"
@@ -254,4 +294,4 @@ run_profile() {
 run_profile pc PIT 0
 run_profile q35 LAPIC 1
 
-echo "[interrupt-test] PASS: exceptions, spurious IRQs, keyboard, and timer stress verified on pc and q35"
+echo "[interrupt-test] PASS: exceptions, spurious IRQs, keyboard, keymap, and timer stress verified on pc and q35"

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <drivers/keyboard.h>
+#include <drivers/keymap.h>
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <fs/devfs.h>
@@ -10,22 +11,12 @@ static uint8_t buffer_head = 0;
 static uint8_t buffer_tail = 0;
 static uint8_t buffer_count = 0;
 
-/* Keyboard scancode to ASCII lookup table */
-static const char scancode_table[128] = {
-    0,   0x1B, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's',
-    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
-    'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, '7', '8', '9', '-', '4', '5', '6', '+', '1',
-    '2', '3', '0', '.', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
-
 /* Keyboard state flags */
 static uint8_t shift_pressed = 0;
 static uint8_t ctrl_pressed = 0;
 static uint8_t alt_pressed = 0;
+static uint8_t altgr_pressed = 0;
+static uint8_t extended_prefix = 0;
 
 /* Secondary input source (USB HID) refills the ring when the shell polls. */
 static keyboard_poll_fn_t poll_hook = 0;
@@ -51,12 +42,31 @@ static inline void irq_restore(uint64_t flags) {
 uint64_t keyboard_handler(void* frame_ptr) {
     (void)frame_ptr; /* Unused for now */
 
-    uint8_t scancode = inb(0x60);
-    uint8_t released = scancode & 0x80;
-    scancode &= 0x7F;
+    uint8_t raw = inb(0x60);
+
+    /* Scan code set 1 marks extended keys with a 0xE0 prefix (arrows, right
+     * Ctrl, right Alt, keypad Enter). The prefix is a byte of its own; consume
+     * it so the following key is not decoded as a main-block character. */
+    if (raw == 0xE0) {
+        extended_prefix = 1;
+        return 0;
+    }
+
+    uint8_t released = raw & 0x80;
+    uint8_t scancode = raw & 0x7F;
 
     /* Feed entropy from keyboard events */
     devfs_collect_keyboard_entropy(scancode);
+
+    if (extended_prefix) {
+        extended_prefix = 0;
+        if (scancode == 0x38) {       /* right Alt is AltGr */
+            altgr_pressed = !released;
+        } else if (scancode == 0x1D) { /* right Ctrl */
+            ctrl_pressed = !released;
+        }
+        return 0;
+    }
 
     /* Handle modifier keys */
     if (scancode == 0x2A || scancode == 0x36) {  /* Shift */
@@ -72,15 +82,10 @@ uint64_t keyboard_handler(void* frame_ptr) {
         return 0;
     }
 
-    if (!released && scancode < 128) {
-        char ch = scancode_table[scancode];
+    if (!released) {
+        char ch = keymap_ps2_char(scancode, shift_pressed, altgr_pressed);
 
         if (ch) {
-            /* Convert to uppercase if shift pressed */
-            if (shift_pressed && ch >= 'a' && ch <= 'z') {
-                ch = ch - 'a' + 'A';
-            }
-
             /* Diagnostic used by the keyboard release test: every key press
              * that produces a character is visible on the serial log. */
             if (ch >= 32 && ch < 127) {
@@ -109,6 +114,9 @@ void keyboard_init(void) {
     shift_pressed = 0;
     ctrl_pressed = 0;
     alt_pressed = 0;
+    altgr_pressed = 0;
+    extended_prefix = 0;
+    keymap_init();
 }
 
 /* Check if key available. Polling the secondary source here means a shell that

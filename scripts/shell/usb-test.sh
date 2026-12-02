@@ -284,6 +284,28 @@ run_profile() {
     return 1
   fi
 
+  # Layout selection must cover the HID path: "keymap fr" is typed with US
+  # positions, then "keymap" is typed with AZERTY positions (m sits on the
+  # US-semicolon usage, a on the US-q usage). Finally switch back to US.
+  for key in k e y m a p spc f r ret; do sendkey "$key"; done
+  if ! wait_for_marker "$serial_log" "Keyboard layout: fr (AZERTY)" 20; then
+    echo "[usb-test] FAIL: HID layout switch to fr did not reach the shell on $machine" >&2
+    tail -n 100 "$serial_log" >&2 || true
+    return 1
+  fi
+  for key in k e y semicolon q p ret; do sendkey "$key"; done
+  if ! wait_for_count "$serial_log" "Available: us (QWERTY), fr (AZERTY)" 1 20; then
+    echo "[usb-test] FAIL: AZERTY positions did not produce 'keymap' on $machine" >&2
+    tail -n 100 "$serial_log" >&2 || true
+    return 1
+  fi
+  for key in k e y semicolon q p spc u s ret; do sendkey "$key"; done
+  if ! wait_for_count "$serial_log" "Keyboard layout: us (QWERTY)" 1 20; then
+    echo "[usb-test] FAIL: HID layout switch back to us failed on $machine" >&2
+    tail -n 100 "$serial_log" >&2 || true
+    return 1
+  fi
+
   # Storage hotplug: remove the disk, require the block device to disappear,
   # then add it back and require a new registration.
   monitor_cmd 'device_del usbdisk0'
@@ -370,6 +392,8 @@ run_profile() {
   require_marker "$serial_log" "[usbhid] key usage=13 ascii='p'"
   require_marker "$serial_log" "[usbhid] key usage=28 code=0a"
   require_marker "$serial_log" "Commands:"
+  require_marker "$serial_log" "Keyboard layout: fr (AZERTY)"
+  require_marker "$serial_log" "Available: us (QWERTY), fr (AZERTY)"
   require_marker "$serial_log" "[usb] hotplug: root port 2 disconnected"
   require_marker "$serial_log" "[usb] hotplug: root port 2 connected"
   require_marker "$serial_log" "[usbmsc] usb0: detached"
