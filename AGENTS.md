@@ -194,25 +194,27 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 
 ## Known Limitations
 
-- Btrfs is registered with VFS but not mounted; reads are unverified and tree
-  operations are read-only. Writes use an in-memory Phase 1 CoW path that never
-  reaches disk.
+- Btrfs is registered with VFS but not mounted as root; `make btrfs-test` mounts a
+  real-format fixture read-only at `/disk` and verifies metadata and data
+  checksums. Writes use an in-memory Phase 1 CoW path that never reaches disk.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
   timing and sync-primitive contention are unverified.
 - AHCI is verified on the `q35` QEMU profile and ATA PIO/bus-master DMA on `pc`
-  (`make storage-test`); physical disks, hotplug, and DMA above 4 GiB are untested.
-  xHCI is initialized and enumerates root-port devices, and a boot-protocol HID
-  keyboard feeds the shell on `q35`; report-protocol HID, hubs, USB mass storage,
-  and physical controllers are unimplemented or untested. The NVMe source is a PCI
-  probe stub.
+  (`make storage-test`); physical disks, ATA/AHCI hotplug, and DMA above 4 GiB are
+  untested. xHCI enumerates root-port devices, a hub with its child keyboard, and a
+  USB mass-storage device; `make usb-test` verifies report-protocol HID input,
+  BOT/SCSI fixture I/O, and storage/keyboard hotplug on `q35`. Physical controllers
+  and non-`q35` host controllers are untested. The NVMe source is a PCI probe stub.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
   QEMU-injected PS/2 scancodes end-to-end; `make usb-test` verifies QEMU-injected
-  USB HID boot-protocol keys. Both gates also switch to AZERTY with `keymap fr`
+  USB HID report-protocol keys. Both gates also switch to AZERTY with `keymap fr`
   and back to US through injected keys. Only US QWERTY and French AZERTY are
   implemented; physical keyboards are untested.
-- No Secure Boot signing, TPM driver, or measured boot.
+- Secure Boot signing and OVMF enrollment are verified by `make secureboot-test`;
+  there is no TPM driver or measured boot, and physical firmware enrollment is
+  untested.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.
 - No verified OOM recovery; some user page faults still panic.

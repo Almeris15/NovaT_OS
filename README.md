@@ -18,10 +18,9 @@ has not been verified.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
-- xHCI enumerates root-port devices on `q35`, and a boot-protocol USB HID keyboard
-  feeds the shared shell input ring. `make usb-test` injects `help` and verifies
-  the input end-to-end, along with report-protocol HID, hubs, hotplug, and BOT/SCSI
-  mass storage on the QEMU fixture.
+- xHCI enumerates root-port devices on `q35`, including a hub with a keyboard
+  behind it. `make usb-test` verifies report-protocol HID input, keyboard and
+  storage hotplug, and a BOT/SCSI read/write/verify cycle on the QEMU fixture.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
@@ -319,16 +318,16 @@ POSIX or Linux-compatible behavior.
   fixture read-only at `/disk` and verifies metadata and data checksums, while
   writes use an in-memory CoW path that never reaches disk.
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
-  image by `make storage-test`; physical disks, hotplug, and DMA above 4 GiB are
-  untested. The xHCI controller is initialized and enumerates root-port devices;
-  a boot-protocol HID keyboard is verified by `make usb-test`, but report-protocol
-  HID, hubs, USB mass storage, and physical controllers are not implemented yet.
-  NVMe is a PCI probe stub.
+  image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
+  4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and
+  its child keyboard, and a USB mass-storage device; `make usb-test` verifies
+  report-protocol HID input, BOT/SCSI I/O, and hotplug on `q35`. Physical USB
+  controllers and non-`q35` host controllers are untested. NVMe is a PCI probe stub.
 - Secure Boot is implemented for UEFI: `make secureboot-test` verifies signed kernels,
   rejects invalid signatures, and exercises OVMF firmware-enforced loader enrollment.
   TPM 2.0 and measured boot remain unimplemented.
 - IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
-  PS/2 input; `make usb-test` verifies injected USB HID boot-protocol input. Both
+  PS/2 input; `make usb-test` verifies injected USB HID report-protocol input. Both
   gates switch to AZERTY and back with the shell's `keymap` command. Physical
   keyboards are untested; only US QWERTY and French AZERTY are implemented.
 - User page faults in the lower user address range are broadly demand-mapped; there

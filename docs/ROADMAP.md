@@ -75,7 +75,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; Btrfs registered but unmounted
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; not mounted as root
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
@@ -181,7 +181,7 @@ Parallel work:
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
-| G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
+| G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
 CI runs G0-G4, G1b/G1c, G5/G5b, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
@@ -719,8 +719,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 **Documentation drift:**
 
 - Keep `docs/archived/` clearly marked as historical; do not cite archived plans as current requirements
-- S-track sections need Btrfs mount validation tests added (currently unimplemented)
-- CI job descriptions updated to reflect actual coverage (see CI Test Coverage Mapping)
+- CI job descriptions kept in sync with actual gate coverage (see CI Test Coverage Mapping)
 
 ## Mapping from the previous milestone numbering
 

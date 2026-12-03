@@ -50,13 +50,14 @@ Active gates:
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
   start with no block device registered (`storage: optional failed`).
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
-  keyboard, and a USB mass-storage fixture under `-nodefaults` so the USB
-  keyboard is the only input source. Phase 2 requires the controller to reset
-  and start, both devices to enumerate and reach `SET_CONFIGURATION`, a
-  boot-protocol HID keyboard to be armed, injected `help` to produce
-  `[usbhid]` markers and the shell's `Commands:` output, `[shell] ready`, and a
-  byte-identical fixture. Report-protocol HID, BOT/SCSI I/O, hubs, hotplug, and
-  physical controllers are not covered yet.
+  hub with a keyboard behind it, and a USB mass-storage fixture under `-nodefaults`
+  so the USB keyboard is the only input source. It requires the controller to
+  reset and start, the hub and both devices to enumerate and reach
+  `SET_CONFIGURATION`, the keyboard to switch to report protocol, injected `help`
+  to produce `[usbhid]` markers and the shell's `Commands:` output, a BOT/SCSI
+  read/write/verify cycle on the fixture scratch area, storage and keyboard
+  hotplug to disconnect and re-enumerate, `[shell] ready`, and a byte-identical
+  fixture. Physical controllers and non-`q35` host controllers are not covered.
 - `make secureboot-test` builds and signs a UEFI kernel, verifies the detached
   RSA-2048/SHA-256 signature, boots the signed image, and rejects missing,
   truncated, modified, and foreign-key signatures. When OVMF firmware keys and
@@ -99,7 +100,7 @@ specific path, not the subsystem as a whole.
 | ATA PIO / DMA | Yes | Yes | Yes | `make storage-test` on `pc` verifies PIO and bus-master DMA reads/writes against the fixture, including transfers over the 256-sector command limit; the driver probes after selecting the unit and requires the drive to go idle before treating DMA as complete. Physical disks and DMA above 4 GiB are unverified. |
 | AHCI | Yes | Yes | Yes | `make storage-test` on `q35` finds 00:1f.2 in AHCI mode, initializes ports 0/1, and verifies DMA reads/writes and multi-chunk transfers. Hotplug, port multipliers, ATAPI, and physical SATA controllers are unverified. |
 | NVMe | Partial | No | No | `kernel/drivers/nvme.c` only probes PCI; every I/O operation returns `-1`. |
-| USB (xHCI, HID, mass storage) | Partial | Yes | Partial | `kernel/drivers/xhci.c` resets the controller, runs polled command/event rings, resets root ports, and enumerates both `q35` devices (storage on a USB3 port, keyboard on a USB2 port) through configuration. A boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `kernel/drivers/usbhid.c` translates reports into the shared keyboard ring, and `make usb-test` proves injected `help` reaches the shell. Report-protocol HID, hubs, BOT/SCSI, hotplug, and physical controllers are not implemented. |
+| USB (xHCI, HID, mass storage) | Yes | Yes | Yes | `kernel/drivers/xhci.c` resets the controller, runs polled command/event rings, enumerates root-port devices, hub child ports, and both `q35` fixtures (storage on a USB3 port, keyboard behind a hub on a USB2 port), and handles root-port and hub-port disconnect/reconnect. `usbhid.c` switches the keyboard to report protocol, polls its interrupt-IN endpoint, and translates reports into the shared keymap and keyboard ring; `usbmsc.c` implements BOT/SCSI reads, writes, and cache flush. `make usb-test` verifies injected `help`, a BOT/SCSI read/write/verify cycle, and storage/keyboard hotplug. Physical controllers and non-`q35` host controllers are unverified. |
 | Framebuffer console | Yes | Yes | Partial | Both loaders report a linear framebuffer (BIOS VBE, UEFI GOP); the kernel maps it uncached, verifies it with a write/read self-test, and draws the front page and shell there (`[fb] console ready` is required by `make smoke-test` and `make uefi-smoke-test`). 15/16/24/32 bpp are packed in software and pixels are assumed to be BGR-ordered; only 32 bpp BGR is exercised by the release profiles. Physical HW mode setting is unverified. |
 | APIC / I/O APIC | Yes | Partial | Partial | MADT parsing validates checksums and entry bounds, stores interrupt-source overrides, and reports LAPIC/I/O APIC addresses plus CPUID timer capability; `make platform-test` checks `pc` and `q35`. The local APIC is enabled on `q35` and its timer drives the 100 Hz tick; legacy IRQs still arrive through the PIC via LINT0 virtual-wire mode, and I/O APIC redirection entries stay masked. |
 | ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
@@ -153,7 +154,7 @@ specific path, not the subsystem as a whole.
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
 | Secure Boot | UEFI loader/kernel signing and OVMF enforcement are verified by `make secureboot-test`; physical-machine setup, a Microsoft/third-party signed shim, and BIOS signing remain unverified. |
 | TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
-| USB | xHCI bring-up, root-port enumeration, and boot-protocol HID keyboard input are verified on `q35`; report-protocol HID, hubs, mass storage, hotplug, and physical controllers are unimplemented or untested. |
+| USB | xHCI bring-up, root-port and hub enumeration, report-protocol HID keyboard input, BOT/SCSI mass storage, and storage/keyboard hotplug are verified on `q35` by `make usb-test`; physical controllers and non-`q35` host controllers are untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
 | Block-layer coverage | `make storage-test` reads and writes raw fixture sectors on the storage transport; `make btrfs-test` separately asserts the Btrfs/VFS read path and fixture rejection behavior. |
 | Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
@@ -172,7 +173,8 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
-| 2026-12-02 | Fixed `console_printf` so length modifiers (`%llu`/`%lu`), width/zero padding (`%02u`, `%08x`), and precision are handled; `date` now prints `HH:MM:SS` from `timer_get_seconds()` (100 Hz ticks) instead of dividing milliseconds, and `top` formats memory without floating point. Added runtime keyboard layouts: `keymap us|fr` switches US QWERTY and French AZERTY for both the PS/2 and USB HID paths, including the AltGr number-row characters on AZERTY; `make interrupt-test` and `make usb-test` now exercise the round trip. |
+| 2026-12-03 | Reconciled the USB rows with the gate: `make usb-test` now covers report-protocol HID input, hub child enumeration, BOT/SCSI read/write/verify, and storage/keyboard hotplug on `q35`; boot-protocol-only and "not implemented" wording removed. Also rewrote `docs/reference/BTRFS_ONDISK_FORMAT.md` to describe the real on-disk layout used by the S0 read path. |
+| 2026-12-02 | Fixed `console_printf` so length modifiers (`%llu`/`%lu`), width/zero padding (`%02u`, `%08x`), and precision are handled; `date` now prints `HH:MM:SS` from `timer_get_seconds()` (100 Hz ticks) instead of dividing milliseconds, and `top` formats memory without floating point. Added runtime keyboard layouts: `keymap us / fr` switches US QWERTY and French AZERTY for both the PS/2 and USB HID paths, including the AltGr number-row characters on AZERTY; `make interrupt-test` and `make usb-test` now exercise the round trip. |
 | 2026-12-01 | Finished U0 coverage: `make u0-test` now rejects a zero-length ELF (the shell must survive), launches the packaged binary by bare name to exercise `PATH` resolution, and requires the `[U0] bare-name PATH resolution PASSED` marker. Fixed `exec` staging so a timer tick cannot clobber the new user entry, and made a rejected image restore the caller's page table, ring, stack bounds, and context instead of leaving the shell stranded in ring 3. |
 | 2026-11-28 | Updated ROADMAP.md with new sections (Security Testing Matrix, Crash Recovery Plan, CI Test Coverage Mapping, Change Advisory/Rollback Process, Deferred Features Tracking); fixed H2 VM matrix contradiction (q35 profile marked complete); updated U0 and T-track status; changed last verified from 2026-11-26 to 2026-11-28. |
 | 2026-11-26 | Completed K2b phase 2: a boot-protocol HID keyboard is switched to boot mode, configured with an interrupt-IN endpoint, and polled; `usbhid.c` translates the 8-byte report into the shared keyboard ring. `make usb-test` now boots with `-nodefaults`, injects `help`, and asserts `[usbhid]` markers plus the shell's `Commands:` output. Fixed initial kernel-task stack alignment. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
