@@ -47,6 +47,13 @@ Active gates:
   corrupt-superblock, unsupported-feature, corrupt-node, and corrupt-data variants
   on `q35`/AHCI. It requires read-only mount, `ls`/`cat`/`stat`, metadata and data
   checksum verification, safe rejection, and byte-identical fixtures after boot.
+- `make btrfs-trans-test` builds with `BTRFS_TRANS_TEST=1` and boots a disposable
+  journal fixture three times. Boot 1 stops after the journal commit point; the
+  host kills QEMU and requires the scratch blocks to still hold the old pattern.
+  Boot 2 must replay the committed transaction before mounting, then prove a
+  normal commit and an aborted commit. Boot 3 tears the newest header checksum and
+  requires recovery from the previous commit. The host verifies the final scratch
+  pattern and the `applied` journal state.
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
   start with no block device registered (`storage: optional failed`).
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
@@ -72,7 +79,8 @@ Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
 `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
 `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, `make btrfs-test`, `make usb-test`, and `make secureboot-test` in parallel jobs. Each job uploads its
+`make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make usb-test`, and
+`make secureboot-test` in parallel jobs. Each job uploads its
 logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
@@ -111,7 +119,8 @@ specific path, not the subsystem as a whole.
 | Hardware support matrix | No | N/A | No | Physical reference machines unverified (H0). Two-disk fixture tested in QEMU only. See [ROADMAP.md](ROADMAP.md) H-track for per-machine documentation requirements and firmware settings. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
 | Btrfs read path | Yes | Yes | Yes | `make btrfs-test` mounts a deterministic fixture read-only at `/disk`, verifies superblock/tree/data checksums, resolves paths, and exercises `ls`/`cat`/`stat`; bad superblock, unsupported features, bad metadata, and bad data are rejected safely. |
-| Btrfs write path | Yes | No | No | Phase 1 in-memory CoW (`btrfs_write`); WAL and extent state are not persisted. |
+| Btrfs transaction journal | Yes | Yes | Yes | `btrfs_trans.c` writes a block-level redo journal to the reserved first megabyte, commits with a synced header, replays committed entries before tree validation, and recovers from a torn newest header via the alternating slot. `make btrfs-trans-test` covers the crash point, replay, commit, abort, and torn-header fallback. |
+| Btrfs write path | Partial | No | No | File-level mutations remain the in-memory Phase 1 CoW path (`btrfs_write`); the S1 journal is not yet connected to tree or data updates, and extent state is not persisted. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
 | VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
 | Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
@@ -136,7 +145,7 @@ specific path, not the subsystem as a whole.
 
 | Area | Current limitation |
 | ---- | ------------------ |
-| Btrfs root mount and disk writes | Normal boot does not automatically mount a Btrfs volume as `/`; `make btrfs-test` explicitly mounts `/disk` read-only and asserts disk reads. Writable/mutating paths remain unimplemented and unverified. |
+| Btrfs root mount and disk writes | Normal boot does not automatically mount a Btrfs volume as `/`; `make btrfs-test` explicitly mounts `/disk` read-only, and `make btrfs-trans-test` journals block images on a disposable fixture. File-level mutations remain unimplemented. |
 | Disk I/O and DMA | `make storage-test` covers ATA PIO/DMA on `pc` and AHCI on `q35` in QEMU. Physical disks, hotplug, ATAPI, port multipliers, error recovery, and DMA buffers above 4 GiB are not exercised. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
 | Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; QEMU-injected USB HID boot-protocol keys are verified end-to-end by `make usb-test`. Both gates also switch to French AZERTY with the shell `keymap fr` command and back to US, and both input paths share one layout table. A physical keyboard and other layouts are not covered. |
@@ -157,8 +166,8 @@ specific path, not the subsystem as a whole.
 | USB | xHCI bring-up, root-port and hub enumeration, report-protocol HID keyboard input, BOT/SCSI mass storage, and storage/keyboard hotplug are verified on `q35` by `make usb-test`; physical controllers and non-`q35` host controllers are untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
 | Block-layer coverage | `make storage-test` reads and writes raw fixture sectors on the storage transport; `make btrfs-test` separately asserts the Btrfs/VFS read path and fixture rejection behavior. |
-| Writable Btrfs durability | The Phase 1 write path is in-memory only; no data reaches disk, and crash consistency is untested. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, and `make usb-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
+| Writable Btrfs durability | Block images can be committed through the S1 journal and survive a crash, but no file-level write path uses it yet; Phase 1 file writes are in-memory only. The journal is not a Btrfs log tree, so images mutated through it are not expected to mount in another Btrfs implementation. Physical-media power loss is untested. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, and `make usb-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification
@@ -173,6 +182,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-03 | Completed S1: added a block-level redo journal for Btrfs (`btrfs_trans.c`) in the reserved first megabyte, with a synced COMMITTED header as the commit point, replay before tree validation, per-entry checksums over target/length/payload, abort, and alternating header slots for torn-write recovery. Added `make btrfs-trans-test`, which stops at the commit point, kills QEMU, verifies the pre-commit state, requires replay on the next boot, and covers commit, abort, and torn-header fallback. File-level writes still do not use the journal. |
 | 2026-12-03 | Reconciled the USB rows with the gate: `make usb-test` now covers report-protocol HID input, hub child enumeration, BOT/SCSI read/write/verify, and storage/keyboard hotplug on `q35`; boot-protocol-only and "not implemented" wording removed. Also rewrote `docs/reference/BTRFS_ONDISK_FORMAT.md` to describe the real on-disk layout used by the S0 read path. |
 | 2026-12-02 | Fixed `console_printf` so length modifiers (`%llu`/`%lu`), width/zero padding (`%02u`, `%08x`), and precision are handled; `date` now prints `HH:MM:SS` from `timer_get_seconds()` (100 Hz ticks) instead of dividing milliseconds, and `top` formats memory without floating point. Added runtime keyboard layouts: `keymap us / fr` switches US QWERTY and French AZERTY for both the PS/2 and USB HID paths, including the AltGr number-row characters on AZERTY; `make interrupt-test` and `make usb-test` now exercise the round trip. |
 | 2026-12-01 | Finished U0 coverage: `make u0-test` now rejects a zero-length ELF (the shell must survive), launches the packaged binary by bare name to exercise `PATH` resolution, and requires the `[U0] bare-name PATH resolution PASSED` marker. Fixed `exec` staging so a timer tick cannot clobber the new user entry, and made a rejected image restore the caller's page table, ring, stack bounds, and context instead of leaving the shell stranded in ring 3. |

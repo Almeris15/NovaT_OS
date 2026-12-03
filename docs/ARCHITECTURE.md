@@ -68,7 +68,7 @@ NovaT_OS/
 │   │   └── btrfs/            # Btrfs filesystem (headers in include/fs/)
 │   │       ├── btrfs.c       # Btrfs superblock, inode lookup
 │   │       ├── btrfs_tree.c  # B-tree navigation
-│   │       └── btrfs_trans.c # Transaction layer (WAL + extent allocation)
+│   │       └── btrfs_trans.c # S1 block-level redo journal (commit/replay/abort)
 │   ├── init/                 # Kernel entry and boot sequence
 │   │   ├── kernel.c          # kmain_init(), scheduler_bootstrap()
 |   |   └── panic.c           # Panic handler and kernel halt
@@ -149,7 +149,7 @@ Public headers live under `kernel/include/`, mirroring the source subtrees; the
 source tree map above abbreviates `.h` files next to their implementation:
 
 - Source: `kernel/mm/vmm.c` → Header: `kernel/include/mm/vmm.h`
-- Source: `kernel/fs/btrfs/btrfs_trans.c` → Header: `kernel/include/fs/btrfs_trans.h`
+- Source: `kernel/fs/btrfs/btrfs_trans.c` → Header: `kernel/include/fs/btrfs_journal.h`
 - Source: `kernel/ipc/capability.c` → Header: `kernel/include/capability/capability.h`
 
 The Makefile adds `-I` flags for the public header directories and source
@@ -1196,7 +1196,7 @@ kernel/
 ├── fs/devfs.c                    Device filesystem (header in include/fs/)
 ├── fs/btrfs/btrfs.c              Btrfs superblock/inode lookup (header in include/fs/)
 ├── fs/btrfs/btrfs_tree.c         B-tree navigation (header in include/fs/)
-├── fs/btrfs/btrfs_trans.c        Btrfs transactions (header in include/fs/)
+├── fs/btrfs/btrfs_trans.c        S1 block-level redo journal (header in include/fs/)
 ├── drivers/pci.c                 PCI enumeration (header in include/drivers/)
 ├── drivers/acpi.c                ACPI table parser
 ├── drivers/nvme.c                NVMe probe stub; no I/O path

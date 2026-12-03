@@ -100,6 +100,16 @@ BIG_NAME = "big.bin"
 SPARSE_NAME = "sparse.bin"
 DOCS_NAME = "docs"
 
+# S1 journal fixture: two unreferenced 4 KiB blocks inside the mixed chunk and
+# the reserved first-megabyte area where the NovaT redo journal lives.
+SCRATCH_BLOCK_1 = MIXED_CHUNK + 0x80000
+SCRATCH_BLOCK_2 = MIXED_CHUNK + 0x81000
+JOURNAL_HEADER_A = 0x20000
+JOURNAL_HEADER_B = 0x21000
+JOURNAL_MAGIC = b"NVTJRNL1"
+PATTERN_SEEDS = {"a": 0x11, "b": 0x5A, "c": 0xC3}
+JOURNAL_STATES = {0: "none", 1: "committed", 2: "applied"}
+
 # Known inode numbers.
 INO_HELLO = 257
 INO_DOCS = 258
@@ -135,6 +145,11 @@ def key_pack(key):
 
 def blake2b256(data: bytes) -> bytes:
     return hashlib.blake2b(data, digest_size=32).digest()
+
+
+def scratch_fill(seed: int) -> bytes:
+    """Pattern the kernel self-test writes and checks (S1 journal fixture)."""
+    return bytes(((i * 37 + seed) & 0xFF) for i in range(NODE_SIZE))
 
 
 def make_node(logical: int, owner: int, level: int, entries) -> bytes:
@@ -410,6 +425,9 @@ def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
         data = bytearray(big_data)
         data[100] ^= 0xFF
         blocks[BIG_DATA_START] = bytes(data)
+    elif variant == "journal":
+        blocks[SCRATCH_BLOCK_1] = scratch_fill(PATTERN_SEEDS["a"])
+        blocks[SCRATCH_BLOCK_2] = scratch_fill(PATTERN_SEEDS["a"])
 
     with open(path, "wb") as image:
         image.truncate(total_bytes)
@@ -418,6 +436,80 @@ def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
         for offset, data in blocks.items():
             image.seek(offset)
             image.write(data)
+
+
+def journal_state(path: str) -> str:
+    """Return the newest valid journal header state, or 'none'/'corrupt'."""
+    best = None
+    for offset, sequence, state in valid_journal_headers(path):
+        if best is None or sequence > best[0]:
+            best = (sequence, state)
+    if best is None:
+        return "none"
+    if best[1] == -1:
+        return "corrupt"
+    return JOURNAL_STATES[best[1]]
+
+
+def valid_journal_headers(path: str):
+    """Yield (offset, sequence, state) for valid headers; state -1 = corrupt."""
+    with open(path, "rb") as image:
+        for offset in (JOURNAL_HEADER_A, JOURNAL_HEADER_B):
+            image.seek(offset)
+            raw = bytearray(image.read(NODE_SIZE))
+            if len(raw) != NODE_SIZE or raw[0:8] != JOURNAL_MAGIC:
+                continue
+            stored = bytes(raw[0x30:0x50])
+            raw[0x30:0x50] = b"\x00" * 32
+            if blake2b256(bytes(raw)) != stored:
+                yield (offset, 0, -1)
+                continue
+            version, state, _count = struct.unpack_from("<III", raw, 8)
+            sequence = struct.unpack_from("<Q", raw, 0x18)[0]
+            if version != 1 or state not in JOURNAL_STATES:
+                yield (offset, 0, -1)
+                continue
+            yield (offset, sequence, state)
+
+
+def torn_journal(path: str) -> int:
+    """Corrupt the checksum of the newest header to model a torn commit write."""
+    headers = [h for h in valid_journal_headers(path) if h[2] != -1]
+    if not headers:
+        print("[fixture] no valid journal header to tear", file=sys.stderr)
+        return 1
+    offset, sequence, _state = max(headers, key=lambda h: h[1])
+    with open(path, "r+b") as image:
+        image.seek(offset + 0x30)
+        byte = image.read(1)
+        image.seek(offset + 0x30)
+        image.write(bytes([byte[0] ^ 0xFF]))
+    print(f"[fixture] tore journal header at 0x{offset:x} (sequence {sequence})")
+    return 0
+
+
+def verify_scratch(path: str, pattern: str) -> int:
+    expected = scratch_fill(PATTERN_SEEDS[pattern])
+    with open(path, "rb") as image:
+        for block in (SCRATCH_BLOCK_1, SCRATCH_BLOCK_2):
+            image.seek(block)
+            data = image.read(NODE_SIZE)
+            if data != expected:
+                print(f"[fixture] scratch 0x{block:x} is not pattern {pattern}",
+                      file=sys.stderr)
+                return 1
+    print(f"[fixture] scratch blocks hold pattern {pattern}: {path}")
+    return 0
+
+
+def verify_journal(path: str, expected: str) -> int:
+    state = journal_state(path)
+    if state != expected:
+        print(f"[fixture] journal state is {state}, expected {expected}",
+              file=sys.stderr)
+        return 1
+    print(f"[fixture] journal state {state}: {path}")
+    return 0
 
 
 def verify_image(path: str, expected_variant: str = "good") -> int:
@@ -493,11 +585,21 @@ def verify_image(path: str, expected_variant: str = "good") -> int:
             print("[fixture] data checksum is invalid", file=sys.stderr)
             return 1
 
+    if expected_variant == "journal":
+        if verify_scratch(path, "a") != 0:
+            return 1
+        state = journal_state(path)
+        if state != "none":
+            print(f"[fixture] expected an empty journal, found {state}",
+                  file=sys.stderr)
+            return 1
+
     print(f"[fixture] {expected_variant} image OK: {path}")
     return 0
 
 
-VARIANTS = ("good", "bad-super", "unsupported", "bad-node", "bad-data")
+VARIANTS = ("good", "bad-super", "unsupported", "bad-node", "bad-data",
+            "journal")
 
 
 def main() -> int:
@@ -509,10 +611,27 @@ def main() -> int:
     parser.add_argument("--verify", metavar="IMAGE",
                         help="verify an existing image instead of creating one")
     parser.add_argument("--verify-variant", choices=VARIANTS, default="good")
+    parser.add_argument("--verify-scratch", metavar="IMAGE",
+                        help="check the S1 journal scratch blocks")
+    parser.add_argument("--expect-pattern", choices=("a", "b", "c"), default="a",
+                        help="expected scratch pattern for --verify-scratch")
+    parser.add_argument("--verify-journal", metavar="IMAGE",
+                        help="check the S1 journal header state")
+    parser.add_argument("--expect-journal",
+                        choices=("none", "committed", "applied"), default="none",
+                        help="expected state for --verify-journal")
+    parser.add_argument("--torn-journal", metavar="IMAGE",
+                        help="corrupt the newest journal header checksum")
     args = parser.parse_args()
 
     if args.verify:
         return verify_image(args.verify, args.verify_variant)
+    if args.verify_scratch:
+        return verify_scratch(args.verify_scratch, args.expect_pattern)
+    if args.verify_journal:
+        return verify_journal(args.verify_journal, args.expect_journal)
+    if args.torn_journal:
+        return torn_journal(args.torn_journal)
     if not args.output:
         parser.error("--output is required when not verifying")
     build_image(args.output, args.size_mb, args.label, args.variant)

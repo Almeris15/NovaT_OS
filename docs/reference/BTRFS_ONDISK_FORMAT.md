@@ -1,13 +1,16 @@
-# Btrfs On-Disk Format (NovaT_OS Read-Only Implementation)
+# Btrfs On-Disk Format (NovaT_OS Read Path + S1 Journal)
 
-**Last Updated:** December 2, 2026
+**Last Updated:** December 3, 2026
 
 ## Overview
 
-NovaT_OS implements a **read-only Btrfs subset** for S0. It reads filesystems
-created by standard tooling; the structures below are the published on-disk
-layout (`btrfs-dev-docs`, `trees.txt`, `chunks.txt`, `checksums.txt`), not a
-simplified private format. Nothing is written to disk.
+NovaT_OS implements a **read-only Btrfs VFS subset** for S0 plus a separate
+**block-level redo journal** for S1. It reads filesystems created by standard
+tooling; the structures below are the published on-disk layout
+(`btrfs-dev-docs`, `trees.txt`, `chunks.txt`, `checksums.txt`), not a simplified
+private format. The VFS read path does not mutate disk state; S1 commits raw
+block images through a journal in Btrfs's reserved first megabyte (section 9).
+File-level writes still do not reach disk.
 
 Supported configuration:
 
@@ -345,7 +348,99 @@ input and lengths around the 64/128-byte block boundaries through 4096 bytes.
 
 ---
 
-## 9. Verified Behaviour
+## 9. Transaction Journal (NovaT S1)
+
+S1 adds a **block-level redo journal** so a transaction can be committed to disk
+without writing a Btrfs log tree yet. It lives in the first-megabyte area that
+Btrfs reserves below the first chunk, so it does not overlap any chunk mapping:
+
+```text
+0x20000  4096  header slot A
+0x21000  4096  header slot B
+0x22000  ...   16 entry slots, each 512-byte header + up to 4096-byte payload
+0x100000       first chunk (BTRFS_JOURNAL_END)
+```
+
+The journal is optional. If neither header slot carries the `NVTJRNL1` magic, or
+the magic belongs to another `fsid`, mount ignores the area and the filesystem is
+read-only as before. Standard `mkfs.btrfs` images therefore keep mounting.
+
+### Header
+
+```text
+Offset  Size  Field
+0x00    8     magic "NVTJRNL1"
+0x08    4     version (1)
+0x0C    4     state: 1 = COMMITTED, 2 = APPLIED
+0x10    4     entry_count (<= 16)
+0x14    4     reserved
+0x18    8     sequence
+0x20    16    fsid (must match the superblock)
+0x30    32    BLAKE2b-256 over the whole 4096-byte block with this field zeroed
+```
+
+Headers alternate by sequence parity, so a torn header write cannot destroy the
+last good commit point. Replay selects the valid header with the highest
+sequence; if only the older slot is valid, the newer transaction was never
+committed and is discarded. A header whose magic matches but whose checksum does
+not is treated as an incomplete commit.
+
+### Entry
+
+```text
+Offset  Size  Field
+0x00    8     magic "NVTJENT1"
+0x08    8     target physical byte offset (512-byte aligned)
+0x10    4     length (512..4096, multiple of 512)
+0x14    4     reserved
+0x18    32    BLAKE2b-256 over bytes 0x00..0x17 plus the payload
+0x38    ...   payload
+```
+
+The checksum covers the target and length as well as the data, and replay
+rejects entries that point into the journal area or past the device. Applying an
+entry is idempotent, which is what makes replay after a crash during the apply
+phase safe.
+
+### Commit protocol
+
+```text
+begin        discard any pending in-memory entries
+add          copy a block image into the pending transaction
+commit       write all entry headers/payloads
+             write a COMMITTED header and sync          <-- commit point
+             write each entry to its target
+             sync, invalidate the block cache
+             write an APPLIED header
+abort        discard pending entries (a committed transaction is never dropped)
+```
+
+Crash behaviour:
+
+| Crash point | On-disk result | Next mount |
+| ----------- | -------------- | ---------- |
+| before COMMITTED header sync | previous header still valid | transaction discarded (pre-commit state) |
+| after COMMITTED header, before apply | COMMITTED header | replay applies all entries |
+| during apply | COMMITTED header | replay re-applies all entries (idempotent) |
+| during APPLIED header write | newest header torn | fall back to the COMMITTED header and replay again |
+
+Replay runs in `btrfs_mount()` after the superblock is validated but before any
+tree root is read, and the superblock is re-read afterwards in case a transaction
+updated it.
+
+`make btrfs-trans-test` covers the commit point, crash replay, a normal commit,
+an aborted commit, and torn-header recovery on a disposable `q35`/AHCI fixture.
+
+### Limits
+
+- This is not a Btrfs log tree. An image mutated through this journal is not
+  expected to mount in another Btrfs implementation.
+- Only the block layer is journaled; file-level creates, tree splits, and data
+  writes must be connected to it in S2/S3.
+- One device and 512-byte sectors are assumed, and physical-media power loss is
+  not tested.
+
+## 10. Verified Behaviour
 
 `make btrfs-test` builds a `BTRFS_TEST=1` image, generates one valid fixture and
 four fault-injected variants, and drives the shell through the QEMU monitor. It
@@ -363,13 +458,26 @@ requires:
 
 The fixture generator/verifier lives in `scripts/python/create-btrfs-fixture.py`.
 
+`make btrfs-trans-test` builds a `BTRFS_TRANS_TEST=1` image and boots a
+disposable fixture three times. It requires:
+
+- boot 1 to commit a two-entry transaction and stop at the commit point, with the
+  target blocks still holding the old pattern after the host kills QEMU;
+- boot 2 to log `journal: replaying committed transaction`, apply both entries
+  before mounting, and then pass a normal commit and an aborted commit;
+- boot 3, after the host tears the newest header checksum, to log `newest header
+  is torn, using the previous commit` and converge on the previous state;
+- the final journal header to be `APPLIED` and the scratch blocks to hold the
+  committed pattern, with no panic or fatal exception.
+
 ---
 
-## 10. Limitations
+## 11. Limitations
 
 | Aspect | Behaviour |
 | ------ | --------- |
-| Writes, truncate, unlink | Not implemented; the image is never modified |
+| File writes, truncate, unlink | Not implemented through the VFS; the S1 journal only commits raw block images |
+| Journal-to-tree wiring | File creates, tree splits, and data writes do not use the journal yet (S2/S3) |
 | Compression (zlib/lzo/zstd) | Rejected when an extent is compressed |
 | Multi-device, RAID, DUP | Rejected at mount |
 | `BLOCK_GROUP_TREE` | Rejected at mount |
@@ -381,21 +489,25 @@ The fixture generator/verifier lives in `scripts/python/create-btrfs-fixture.py`
 
 ---
 
-## 11. References
+## 12. References
 
 - [Btrfs on-disk format](https://btrfs.readthedocs.io/en/latest/btrfs-dev.html)
 - [Btrfs Wiki – Disk Format](https://btrfs.wiki.kernel.org/index.php/Disk_Format)
-- `kernel/include/fs/btrfs.h`, `kernel/include/fs/btrfs_tree.h`
+- `kernel/include/fs/btrfs.h`, `kernel/include/fs/btrfs_tree.h`,
+  `kernel/include/fs/btrfs_journal.h`
 - `kernel/fs/btrfs/btrfs.c`, `kernel/fs/btrfs/btrfs_tree.c`,
-  `kernel/fs/btrfs/btrfs_selftest.c`
-- `scripts/shell/btrfs-test.sh`, `scripts/python/create-btrfs-fixture.py`
+  `kernel/fs/btrfs/btrfs_trans.c`, `kernel/fs/btrfs/btrfs_selftest.c`,
+  `kernel/fs/btrfs/btrfs_trans_selftest.c`
+- `scripts/shell/btrfs-test.sh`, `scripts/shell/btrfs-trans-test.sh`,
+  `scripts/python/create-btrfs-fixture.py`
 
 ---
 
-## 12. Revision History
+## 13. Revision History
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-03 | Added section 9: the S1 block-level redo journal in the reserved first megabyte (header/entry layout, alternating slots, commit protocol, crash table, limits) and the `make btrfs-trans-test` evidence |
 | 2026-12-02 | Rewritten for the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, 25-byte items, extent checksums, rejection rules, and S0 evidence |
 | 2026-09-04 | Removed Phase 1 write support and block cache sections (now in ARCHITECTURE.md); added cross-references |
 | 2026-09-02 | Initial Btrfs on-disk format documentation |

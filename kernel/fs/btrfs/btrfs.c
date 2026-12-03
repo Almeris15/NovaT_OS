@@ -1,5 +1,6 @@
 #include <fs/btrfs.h>
 #include <fs/btrfs_tree.h>
+#include <fs/btrfs_journal.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
@@ -253,6 +254,21 @@ int btrfs_mount(const char* device) {
 
     if (read_superblock(device) != 0) {
         serial_puts("[btrfs] Superblock validation failed\n");
+        goto fail;
+    }
+
+    /* A committed transaction must reach the tree blocks before any root is
+     * read. Replay is bounded to the journal area and checks every checksum. */
+    if (btrfs_journal_replay() != 0) {
+        serial_puts("[btrfs] Journal replay failed\n");
+        goto fail;
+    }
+
+    /* Re-read after replay: a future transaction can update the superblock
+     * (root pointers and generation), so the cached copy may be stale. */
+    if (btrfs_journal_state() == BTRFS_JOURNAL_STATE_APPLIED &&
+        read_superblock(device) != 0) {
+        serial_puts("[btrfs] Superblock refresh after journal replay failed\n");
         goto fail;
     }
 
