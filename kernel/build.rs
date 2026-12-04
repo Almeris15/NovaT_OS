@@ -6,6 +6,7 @@ fn main() {
     // Tell cargo to re-run if headers change
     println!("cargo:rerun-if-changed=include");
     println!("cargo:rerun-if-changed=../arch/x86_64");
+    println!("cargo:rerun-if-changed=boot");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
@@ -20,8 +21,7 @@ fn main() {
         "include/drivers/acpi.h",
         "include/drivers/nvme.h",
         "include/drivers/xhci.h",
-        "include/drivers/i915.h",
-        "include/drivers/hda.h",
+        "boot/boot_contract.h",
         "include/mm/vmm.h",
         "include/mm/paging.h",
         "include/mm/heap.h",

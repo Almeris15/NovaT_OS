@@ -1,6 +1,6 @@
 # NovaT_OS Architecture Documentation
 
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-12-04
 
 ---
 
@@ -1133,6 +1133,7 @@ make uefi-smoke-test   # Boot UEFI image under OVMF
 make uefi-map-test     # Fault-injected UEFI loader rejection/recovery
 make toolchain-lock-check # Verify toolchain.lock against the environment
 make versions          # Record commit/toolchain provenance in build/log/versions.txt
+make headers-check     # Verify local C/C-header includes resolve in the current layout
 ```
 
 ### 11.3 Embedded Hello ELF Flow

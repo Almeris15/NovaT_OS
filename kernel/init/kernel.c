@@ -29,7 +29,7 @@
 #include <fs/btrfs_selftest.h>
 #include <exec/elf.h>
 #include <exec/user_archive.h>
-#include "boot_contract.h"
+#include <boot/boot_contract.h>
 #include <drivers/acpi.h>
 #include <drivers/pci.h>
 #include <arch/x86_64/cpuid.h>

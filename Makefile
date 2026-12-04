@@ -460,6 +460,11 @@ cargo-check:
 	@echo "[CARGO-CHECK] Checking Rust code..."
 	@cd kernel && cargo check --target x86_64-novatos 2>&1 || true
 
+# Verify that local C/C-header includes resolve in the current layout.
+.PHONY: headers-check
+headers-check:
+	@python3 scripts/python/check_kernel_headers.py
+
 # Show Rust toolchain info
 .PHONY: rust-info
 rust-info:
