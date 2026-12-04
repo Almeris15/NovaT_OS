@@ -10,9 +10,12 @@ has not been verified.
   interface, block/cache and ATA layers, registers Btrfs, and mounts DevFS at `/dev`
   and MemFS at `/mem`.
 - Btrfs is **not mounted as root**. `make btrfs-test` mounts a real-format fixture
-  read-only at `/disk` and verifies metadata and data checksums, and
+  read-only at `/disk` and verifies metadata and data checksums,
   `make btrfs-trans-test` exercises the S1 block-level journal across a simulated
-  crash; physical storage behavior is not established by the release tests.
+  crash, and `make btrfs-mutate-test` verifies S2 metadata mutation
+  (create/rename/unlink, leaf split/merge) across remount and cold boot on a
+  disposable image; physical storage behavior is not established by the release
+  tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
   Timer-driven scheduling runs in QEMU, but fairness, sleep/wakeup, and general
   kernel-task context switching need further validation.
@@ -25,7 +28,8 @@ has not been verified.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-  `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make usb-test`,
+  `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+  `make btrfs-mutate-test`, `make usb-test`,
   and `make secureboot-test`; each run records its tool versions and git commit in
   `build/log/versions.txt`.
 
@@ -318,8 +322,9 @@ POSIX or Linux-compatible behavior.
 - Btrfs is registered but not mounted as root; `make btrfs-test` mounts a real-format
   fixture read-only at `/disk` and verifies metadata and data checksums.
   `make btrfs-trans-test` covers the S1 block-level redo journal (commit, crash
-  replay, abort, torn header), but file-level writes still use an in-memory CoW
-  path and do not yet go through the journal.
+  replay, abort, torn header), and `make btrfs-mutate-test` covers S2 metadata
+  mutation on a disposable writable image. File data writes still use an in-memory
+  CoW path and do not yet go through the journal.
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
   image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
   4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and

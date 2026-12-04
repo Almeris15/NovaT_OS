@@ -75,7 +75,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; not mounted as root
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; not mounted as root
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
@@ -464,9 +464,10 @@ block-level redo journal in the 1 MiB area Btrfs reserves below the first chunk
 (`0x20000..0x100000`). A transaction writes entry payloads and checksums, then a
 COMMITTED header; that synced header is the commit point. Replay before mount
 applies committed entries idempotently, so a crash during apply converges on the
-next boot. Two alternating header slots plus per-entry checksums (covering the
-target, length, and payload) make a torn header or payload recoverable, and a
-header that was never committed is discarded. The journal is optional: an image
+next boot. Two alternating header slots make a torn newest header recoverable
+from the previous commit, per-entry checksums cover the target, length, and
+payload so a corrupted entry is rejected instead of applied, and a header that
+was never committed is discarded. The journal is optional: an image
 with an empty journal area (including standard `mkfs.btrfs` output) mounts
 normally. The journal is not a Btrfs log tree, so a filesystem modified through
 this path is not expected to be mounted by another Btrfs implementation yet.
@@ -486,13 +487,37 @@ replay, commit, abort, and torn-header recovery).
 
 ### S2 — Tree mutation
 
-**State:** Tree search and iteration only; no insert, delete, split, or merge.
+**State:** Implemented for metadata and covered by `make btrfs-mutate-test`.
+`btrfs_mutate.c` rebuilds the affected tree from a key-ordered in-memory item
+list: it applies insert/replace/delete to the collected items, repacks leaves and
+internal nodes bottom-up (greedy packing gives splits and merges), CoW-allocates
+every new block, journals all writes, and only then swaps the FS root and root
+tree root and rewrites the superblock. The transaction either commits fully or
+rolls back the allocator, so a failed mutation leaves the previous generation
+intact. `btrfs_alloc.c` is a NovaT append allocator whose state block
+(`NVTALLOC`) lives in a reserved block of the mixed chunk and records the
+allocation cursor, a persisted free list, `next_inode`, and `next_dir_index`;
+frees are deferred until the transaction commits so old blocks are never reused
+before the journal makes the new tree durable. `mount <dev> /disk rw` validates
+that state block; a standard `mkfs.btrfs` image without it stays read-only.
+Metadata only: `create`/`mkdir`/`rename`/`unlink` write `INODE_ITEM`,
+`DIR_ITEM`, `DIR_INDEX`, and `INODE_REF` items, while file data writes remain S3.
+The extent tree and checksum tree are not updated; the allocator state is the
+persisted allocation record, and unlink frees the inode's data extents.
 
-- [ ] Item insert/delete and node split/merge.
-- [ ] Inode and directory item updates.
-- [ ] Persist extent allocation and free; update generation and root pointers.
+- [x] Item insert/delete and node split/merge through the rebuild path.
+- [x] Inode and directory item updates, including the CRC32C `DIR_ITEM` hash,
+  `DIR_INDEX`, and classic `INODE_REF` entries.
+- [x] Persist extent allocation and free; update generation and root pointers in
+  the FS root item, root tree, and superblock, committed through the S1 journal.
+- [x] Shell writes on a writable mount: `touch`, `mkdir`, `mv`, `rm`.
+- [x] `make btrfs-mutate-test`: three boots over one disposable fixture
+  (create/rename/unlink/split, cold-boot merge, final cold boot), an independent
+  host-side tree walk that re-checks the on-disk `DIR_ITEM` entries, and an
+  allocator/superblock generation check.
 
 **Acceptance:** create/rename/unlink survive remount in a disposable image.
+Covered by `make btrfs-mutate-test`.
 
 ### S3 — Data path
 
@@ -518,11 +543,12 @@ failure.
 
 ### Crash Recovery Plan
 
-#### Current State (S0–S1)
+#### Current State (S0–S2)
 
 - **Persistent redo journal:** `btrfs_trans.c` writes block images and checksums to the reserved first-megabyte area, then commits with a synced header; replay runs before tree validation
 - **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
-- **Recovery strategy:** Filesystem remains in read-only state after mount fails; Btrfs superblock validated on each boot
+- **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
+- **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
 - **Metadata consistency:** Checksums verify data integrity but cannot repair corrupted trees
 
 #### Required Before S4 (Durability Gate)
@@ -761,6 +787,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
 | 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |
 | 2026-11-17 | C monolithic kernel is the shipping implementation; Rust remains a non-binding research track. |
 | 2026-11-17 | BIOS and UEFI are both release-tested loader profiles. |

@@ -16,6 +16,8 @@ Variants inject one specific fault so the kernel gate can prove rejection:
   unsupported unsupported incompat feature (COMPRESS_ZSTD), valid checksum
   bad-node    filesystem-tree leaf checksum mismatch
   bad-data    big.bin payload byte flipped, data checksum mismatch
+  journal     valid image plus two scratch blocks for the S1 journal gate
+  mutable     valid image plus a NovaT allocator state block for S2 writes
 """
 
 import argparse
@@ -109,6 +111,17 @@ JOURNAL_HEADER_B = 0x21000
 JOURNAL_MAGIC = b"NVTJRNL1"
 PATTERN_SEEDS = {"a": 0x11, "b": 0x5A, "c": 0xC3}
 JOURNAL_STATES = {0: "none", 1: "committed", 2: "applied"}
+
+# S2 writable fixture: the NovaT allocator state block lives inside the mixed
+# chunk and the first allocation comes from the free area above the fixture's
+# trees and data. The kernel refuses a writable mount without this block.
+ALLOC_STATE_OFFSET = MIXED_CHUNK + 0x30000
+ALLOC_CURSOR = MIXED_CHUNK + 0x40000
+ALLOC_MAGIC = b"NVTALLOC"
+ALLOC_VERSION = 1
+ALLOC_MAX_FREE = 500
+ALLOC_NEXT_INODE = 300
+ALLOC_NEXT_DIR_INDEX = 2
 
 # Known inode numbers.
 INO_HELLO = 257
@@ -272,6 +285,24 @@ def chunk_item(chunk_start: int, chunk_length: int, chunk_type: int) -> bytes:
     return bytes(item)
 
 
+def alloc_state_block(cursor: int, chunk_logical: int, chunk_length: int,
+                      next_inode: int, next_dir_index: int,
+                      bytes_used: int) -> bytes:
+    block = bytearray(NODE_SIZE)
+    block[0x00:0x08] = ALLOC_MAGIC
+    struct.pack_into("<I", block, 0x08, ALLOC_VERSION)
+    struct.pack_into("<I", block, 0x0C, 0)              # free_count
+    struct.pack_into("<Q", block, 0x10, cursor)
+    struct.pack_into("<Q", block, 0x18, chunk_logical)
+    struct.pack_into("<Q", block, 0x20, chunk_length)
+    struct.pack_into("<Q", block, 0x28, next_inode)
+    struct.pack_into("<Q", block, 0x30, next_dir_index)
+    struct.pack_into("<Q", block, 0x38, bytes_used)
+    block[0x40:0x60] = b"\x00" * 32
+    block[0x40:0x60] = blake2b256(bytes(block))
+    return bytes(block)
+
+
 def build_superblock(total_bytes: int, bytes_used: int, label: str,
                      incompat: int) -> bytes:
     raw = bytearray(4096)
@@ -428,6 +459,18 @@ def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
     elif variant == "journal":
         blocks[SCRATCH_BLOCK_1] = scratch_fill(PATTERN_SEEDS["a"])
         blocks[SCRATCH_BLOCK_2] = scratch_fill(PATTERN_SEEDS["a"])
+    elif variant == "mutable":
+        # S2 writable image: the NovaT allocator state block is a normal block
+        # inside the mixed chunk. The kernel refuses a read-write mount when it
+        # is missing, so standard mkfs images stay read-only.
+        blocks[ALLOC_STATE_OFFSET] = alloc_state_block(
+            ALLOC_CURSOR,
+            MIXED_CHUNK,
+            total_bytes - MIXED_CHUNK,
+            ALLOC_NEXT_INODE,
+            ALLOC_NEXT_DIR_INDEX,
+            0x4000 + BIG_DATA_LEN + SPARSE_DATA_LEN,
+        )
 
     with open(path, "wb") as image:
         image.truncate(total_bytes)
@@ -436,6 +479,174 @@ def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
         for offset, data in blocks.items():
             image.seek(offset)
             image.write(data)
+
+
+def verify_alloc_state(path: str, min_generation: int = 0,
+                       require_commit: bool = False) -> int:
+    """Validate the S2 allocator state block and optionally the commit state."""
+    with open(path, "rb") as image:
+        image.seek(SUPER_OFFSET)
+        raw = image.read(4096)
+        if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+            print("[fixture] bad superblock while checking the allocator",
+                  file=sys.stderr)
+            return 1
+        if blake2b256(raw[32:]) != raw[0:32]:
+            print("[fixture] superblock checksum is invalid after mutation",
+                  file=sys.stderr)
+            return 1
+        generation = struct.unpack_from("<Q", raw, 0x48)[0]
+        root = struct.unpack_from("<Q", raw, 0x50)[0]
+
+        image.seek(ALLOC_STATE_OFFSET)
+        block = bytearray(image.read(NODE_SIZE))
+        if len(block) != NODE_SIZE or block[0:8] != ALLOC_MAGIC:
+            print("[fixture] allocator state block is missing", file=sys.stderr)
+            return 1
+        stored = bytes(block[0x40:0x60])
+        block[0x40:0x60] = b"\x00" * 32
+        if blake2b256(bytes(block)) != stored:
+            print("[fixture] allocator state checksum is invalid",
+                  file=sys.stderr)
+            return 1
+        version, free_count = struct.unpack_from("<II", block, 0x08)
+        cursor = struct.unpack_from("<Q", block, 0x10)[0]
+        next_inode = struct.unpack_from("<Q", block, 0x28)[0]
+        next_index = struct.unpack_from("<Q", block, 0x30)[0]
+        if version != ALLOC_VERSION or free_count > ALLOC_MAX_FREE:
+            print("[fixture] allocator state header is invalid", file=sys.stderr)
+            return 1
+
+    if generation < min_generation:
+        print(f"[fixture] generation {generation} is below {min_generation}",
+              file=sys.stderr)
+        return 1
+    if require_commit:
+        if generation <= GENERATION:
+            print("[fixture] the filesystem generation did not advance",
+                  file=sys.stderr)
+            return 1
+        if root == ROOT_TREE_BLOCK:
+            print("[fixture] the root tree was not rewritten", file=sys.stderr)
+            return 1
+    print(f"[fixture] allocator OK: generation={generation} root=0x{root:x} "
+          f"cursor=0x{cursor:x} free={free_count} next_inode={next_inode} "
+          f"next_dir_index={next_index}")
+    return 0
+
+
+def read_tree_node(image, logical: int) -> bytes:
+    image.seek(logical)
+    node = image.read(NODE_SIZE)
+    if len(node) != NODE_SIZE:
+        raise ValueError(f"missing node at 0x{logical:x}")
+    if blake2b256(node[32:]) != node[0:32]:
+        raise ValueError(f"node checksum mismatch at 0x{logical:x}")
+    if struct.unpack_from("<Q", node, 0x30)[0] != logical:
+        raise ValueError(f"node bytenr mismatch at 0x{logical:x}")
+    return node
+
+
+def walk_tree_leaves(image, root: int, level: int):
+    if level == 0:
+        yield read_tree_node(image, root)
+        return
+    node = read_tree_node(image, root)
+    nritems = struct.unpack_from("<I", node, 0x60)[0]
+    for index in range(nritems):
+        at = HEADER_SIZE + index * KEY_PTR_SIZE
+        child = struct.unpack_from("<Q", node, at + 17)[0]
+        yield from walk_tree_leaves(image, child, level - 1)
+
+
+def leaf_items(node: bytes):
+    nritems = struct.unpack_from("<I", node, 0x60)[0]
+    for index in range(nritems):
+        at = HEADER_SIZE + index * ITEM_SIZE
+        key = struct.unpack_from("<QBQ", node, at)
+        offset = struct.unpack_from("<I", node, at + 17)[0]
+        size = struct.unpack_from("<I", node, at + 21)[0]
+        start = HEADER_SIZE + offset
+        yield key, node[start:start + size]
+
+
+def find_root_item(image, root: int, level: int, objectid: int):
+    for leaf in walk_tree_leaves(image, root, level):
+        for key, payload in leaf_items(leaf):
+            if key[0] == objectid and key[1] == ROOT_ITEM:
+                return payload
+    return None
+
+
+def dir_names(items):
+    """Map child name -> (inode, file_type) for DIR_ITEM payloads."""
+    names = {}
+    for key, payload in items:
+        if key[1] != DIR_ITEM or len(payload) < 30:
+            continue
+        name_len = struct.unpack_from("<H", payload, 27)[0]
+        if len(payload) < 30 + name_len:
+            continue
+        name = payload[30:30 + name_len].decode("utf-8", "replace")
+        names[name] = (struct.unpack_from("<Q", payload, 0)[0], payload[29])
+    return names
+
+
+def verify_mutated_tree(path: str, present, absent, root_names) -> int:
+    """Walk the on-disk trees and check the S2 entries independently."""
+    try:
+        with open(path, "rb") as image:
+            image.seek(SUPER_OFFSET)
+            raw = image.read(4096)
+            if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+                raise ValueError("bad superblock")
+            if blake2b256(raw[32:]) != raw[0:32]:
+                raise ValueError("superblock checksum mismatch")
+            root = struct.unpack_from("<Q", raw, 0x50)[0]
+            root_level = raw[0xC6]
+            generation = struct.unpack_from("<Q", raw, 0x48)[0]
+
+            fs_root_item = find_root_item(image, root, root_level, FS_TREE)
+            if fs_root_item is None or len(fs_root_item) < 239:
+                raise ValueError("filesystem root item is missing")
+            fs_bytenr = struct.unpack_from("<Q", fs_root_item, 176)[0]
+            fs_level = fs_root_item[238]
+
+            root_entries = {}
+            s2dir_inode = None
+            for leaf in walk_tree_leaves(image, fs_bytenr, fs_level):
+                items = list(leaf_items(leaf))
+                for key, payload in items:
+                    if key[0] == ROOT_DIR_INODE and key[1] == DIR_ITEM:
+                        parsed = dir_names([(key, payload)])
+                        root_entries.update(parsed)
+            if "s2dir" in root_entries:
+                s2dir_inode = root_entries["s2dir"][0]
+
+            s2_entries = {}
+            if s2dir_inode is not None:
+                for leaf in walk_tree_leaves(image, fs_bytenr, fs_level):
+                    for key, payload in leaf_items(leaf):
+                        if key[0] == s2dir_inode and key[1] == DIR_ITEM:
+                            s2_entries.update(dir_names([(key, payload)]))
+
+        missing = [name for name in root_names if name not in root_entries]
+        if missing:
+            raise ValueError(f"original entries missing: {missing}")
+        missing = [name for name in present if name not in s2_entries]
+        if missing:
+            raise ValueError(f"created entries missing: {missing}")
+        unexpected = [name for name in absent if name in s2_entries]
+        if unexpected:
+            raise ValueError(f"removed entries still present: {unexpected}")
+    except (ValueError, OSError) as error:
+        print(f"[fixture] mutated tree check failed: {error}", file=sys.stderr)
+        return 1
+
+    print(f"[fixture] mutated tree OK: generation={generation} "
+          f"fs_root=0x{fs_bytenr:x} s2dir={s2dir_inode} "
+          f"s2_entries={len(s2_entries)}")
+    return 0
 
 
 def journal_state(path: str) -> str:
@@ -593,13 +804,16 @@ def verify_image(path: str, expected_variant: str = "good") -> int:
             print(f"[fixture] expected an empty journal, found {state}",
                   file=sys.stderr)
             return 1
+    elif expected_variant == "mutable":
+        if verify_alloc_state(path) != 0:
+            return 1
 
     print(f"[fixture] {expected_variant} image OK: {path}")
     return 0
 
 
 VARIANTS = ("good", "bad-super", "unsupported", "bad-node", "bad-data",
-            "journal")
+            "journal", "mutable")
 
 
 def main() -> int:
@@ -622,6 +836,18 @@ def main() -> int:
                         help="expected state for --verify-journal")
     parser.add_argument("--torn-journal", metavar="IMAGE",
                         help="corrupt the newest journal header checksum")
+    parser.add_argument("--verify-alloc", metavar="IMAGE",
+                        help="check the S2 allocator state block")
+    parser.add_argument("--min-generation", type=int, default=0,
+                        help="minimum superblock generation for --verify-alloc")
+    parser.add_argument("--require-commit", action="store_true",
+                        help="require --verify-alloc to prove a tree commit")
+    parser.add_argument("--verify-tree", metavar="IMAGE",
+                        help="walk the on-disk trees and check the S2 entries")
+    parser.add_argument("--present", action="append", default=[],
+                        help="name expected under /s2dir for --verify-tree")
+    parser.add_argument("--absent", action="append", default=[],
+                        help="name that must be gone from /s2dir for --verify-tree")
     args = parser.parse_args()
 
     if args.verify:
@@ -630,6 +856,13 @@ def main() -> int:
         return verify_scratch(args.verify_scratch, args.expect_pattern)
     if args.verify_journal:
         return verify_journal(args.verify_journal, args.expect_journal)
+    if args.verify_alloc:
+        return verify_alloc_state(args.verify_alloc, args.min_generation,
+                                  args.require_commit)
+    if args.verify_tree:
+        return verify_mutated_tree(args.verify_tree, args.present, args.absent,
+                                   ("hello.txt", "docs", "big.bin",
+                                    "sparse.bin"))
     if args.torn_journal:
         return torn_journal(args.torn_journal)
     if not args.output:

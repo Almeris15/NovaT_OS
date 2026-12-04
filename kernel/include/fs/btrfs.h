@@ -268,6 +268,8 @@ typedef struct {
 
     /* Mounted-tree state. */
     int      mounted;
+    int      writable;        /* S2: allocator state present, metadata writes allowed */
+    uint8_t  chunk_uuid[16];  /* copied from the chunk tree root header */
     char     mount_path[64];  /* VFS prefix, e.g. "/disk" */
     char     label[64];
     uint64_t fs_root;         /* FS tree logical root */
@@ -301,6 +303,11 @@ void btrfs_init(void);
 /* Mount the filesystem read-only from a block device. The VFS prefix must be
  * set with btrfs_set_mount_path() before paths are resolved. */
 int btrfs_mount(const char* device);
+
+/* Mount read-write. In addition to the read-only validation this requires the
+ * NovaT allocator state block written by the mutable fixture; standard images
+ * remain read-only. */
+int btrfs_mount_rw(const char* device);
 void btrfs_set_mount_path(const char* path);
 int btrfs_is_mounted(void);
 
@@ -325,14 +332,20 @@ int btrfs_stat(const char* path, btrfs_inode_item_t* stat);
 /* List directory */
 int btrfs_readdir(const char* path);
 
-/* Create directory (Phase 1: in-memory only) */
+/* Create a file (S2: metadata persisted through the redo journal) */
+int btrfs_create(const char* path, uint32_t mode);
+
+/* Create directory (S2: metadata persisted through the redo journal) */
 int btrfs_mkdir(const char* path, uint32_t mode);
 
-/* Remove directory (Phase 1: in-memory only) */
+/* Remove directory (S2: metadata persisted through the redo journal) */
 int btrfs_rmdir(const char* path);
 
-/* Remove file (Phase 1: in-memory only) */
+/* Remove file (S2: metadata and data extents freed, persisted) */
 int btrfs_unlink(const char* path);
+
+/* Rename a file or directory within the mounted filesystem (S2). */
+int btrfs_rename(const char* old_path, const char* new_path);
 
 /* Exported helpers */
 btrfs_fs_t* btrfs_get_fs(void);

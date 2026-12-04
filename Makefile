@@ -39,6 +39,7 @@ STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
 USB_TEST_BUILD_DIR ?= $(BUILD_DIR)/usb-test
 BTRFS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-test
 BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
+BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -118,6 +119,10 @@ BTRFS_TRANS_TEST ?= 0
 ifneq ($(filter 0 1,$(BTRFS_TRANS_TEST)),$(BTRFS_TRANS_TEST))
 $(error BTRFS_TRANS_TEST must be 0 or 1)
 endif
+BTRFS_MUTATE_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_MUTATE_TEST)),$(BTRFS_MUTATE_TEST))
+$(error BTRFS_MUTATE_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -146,6 +151,7 @@ CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
 CFLAGS += -DUSB_TEST=$(USB_TEST)
 CFLAGS += -DBTRFS_TEST=$(BTRFS_TEST)
 CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
+CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -167,7 +173,9 @@ TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_D
 	$(TASK_DIR)/schedtest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
-	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c
+	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
+	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
+	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
@@ -324,6 +332,8 @@ RECORD_VERSIONS_USB_TEST = BUILD_DIR='$(USB_TEST_BUILD_DIR)' $(RECORD_VERSIONS_E
 RECORD_VERSIONS_BTRFS_TEST = BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_BTRFS_TRANS_TEST = BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -646,6 +656,18 @@ btrfs-trans-test:
 	@$(MAKE) BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' BTRFS_TRANS_TEST=1 all
 	@TEST_TARGET=btrfs-trans-test $(RECORD_VERSIONS_BTRFS_TRANS_TEST)
 	@BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_TRANS_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-trans-test.sh
+
+# S2 Btrfs tree-mutation test. Rebuilds with BTRFS_MUTATE_TEST=1 and boots a
+# disposable writable fixture. The kernel creates files and a directory, forces
+# a leaf split, renames and unlinks entries, remounts the same image, and must
+# observe the persisted state plus the untouched S0 files. The host then checks
+# the superblock generation and journal state and boots a second time to prove
+# the state survives another cold boot.
+.PHONY: btrfs-mutate-test
+btrfs-mutate-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' BTRFS_MUTATE_TEST=1 all
+	@TEST_TARGET=btrfs-mutate-test $(RECORD_VERSIONS_BTRFS_MUTATE_TEST)
+	@BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_MUTATE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-mutate-test.sh
 
 # T0 Secure Boot gate. The build signs the kernel with the project key and
 # compiles the matching public key into the loader; the loader verifies the

@@ -9,4 +9,8 @@ void btrfs_selftest_run(void);
  * and the disposable journal fixture is attached. */
 void btrfs_trans_selftest_run(void);
 
+/* S2 tree-mutation gate. Runs only when the kernel is built with
+ * BTRFS_MUTATE_TEST=1 and the writable mutation fixture is attached. */
+void btrfs_mutate_selftest_run(void);
+
 #endif

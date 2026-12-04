@@ -261,33 +261,41 @@ static int path_load_leaf(const btrfs_path_t* path, btrfs_node_t* leaf_out) {
     return btrfs_load_node(path->bytenr[0], leaf_out);
 }
 
-/* From the node at `from`, follow child index 0 down to the leaf. */
+/* From the node at `from`, follow the child selected by the caller (and the
+ * leftmost child at every lower level) down to the leaf. `path->index[from]`
+ * was already advanced by btrfs_path_next_leaf(); it must be preserved. */
 static int descend_leftmost(btrfs_path_t* path, int from, btrfs_node_t* leaf_out) {
     for (int l = from; l > 0; l--) {
         if (btrfs_load_node(path->bytenr[l], &descend_scratch) != 0) return -1;
         int n = (int)descend_scratch.hdr->nritems;
+        if (n <= 0) return -1;
         path->nritems[l] = n;
-        path->index[l] = 0;
+        int idx = (l == from) ? path->index[l] : 0;
+        if (idx < 0 || idx >= n) return -1;
+        path->index[l] = idx;
         const btrfs_key_ptr_t* ptrs =
             (const btrfs_key_ptr_t*)(descend_scratch.buf + BTRFS_HEADER_SIZE);
-        uint64_t child = ptrs[0].blockptr;
+        uint64_t child = ptrs[idx].blockptr;
         path->bytenr[l - 1] = child;
         if (l == 1) return btrfs_load_node(child, leaf_out);
     }
     return path_load_leaf(path, leaf_out);
 }
 
-/* From the node at `from`, follow the last child down to the leaf. */
+/* From the node at `from`, follow the child selected by the caller (and the
+ * rightmost child at every lower level) down to the leaf. */
 static int descend_rightmost(btrfs_path_t* path, int from, btrfs_node_t* leaf_out) {
     for (int l = from; l > 0; l--) {
         if (btrfs_load_node(path->bytenr[l], &descend_scratch) != 0) return -1;
         int n = (int)descend_scratch.hdr->nritems;
         if (n <= 0) return -1;
         path->nritems[l] = n;
-        path->index[l] = n - 1;
+        int idx = (l == from) ? path->index[l] : n - 1;
+        if (idx < 0 || idx >= n) return -1;
+        path->index[l] = idx;
         const btrfs_key_ptr_t* ptrs =
             (const btrfs_key_ptr_t*)(descend_scratch.buf + BTRFS_HEADER_SIZE);
-        uint64_t child = ptrs[n - 1].blockptr;
+        uint64_t child = ptrs[idx].blockptr;
         path->bytenr[l - 1] = child;
         if (l == 1) return btrfs_load_node(child, leaf_out);
     }

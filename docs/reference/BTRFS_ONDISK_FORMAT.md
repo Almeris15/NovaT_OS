@@ -1,16 +1,18 @@
-# Btrfs On-Disk Format (NovaT_OS Read Path + S1 Journal)
+# Btrfs On-Disk Format (NovaT_OS Read Path, S1 Journal, S2 Mutation)
 
-**Last Updated:** December 3, 2026
+**Last Updated:** December 4, 2026
 
 ## Overview
 
-NovaT_OS implements a **read-only Btrfs VFS subset** for S0 plus a separate
-**block-level redo journal** for S1. It reads filesystems created by standard
-tooling; the structures below are the published on-disk layout
-(`btrfs-dev-docs`, `trees.txt`, `chunks.txt`, `checksums.txt`), not a simplified
-private format. The VFS read path does not mutate disk state; S1 commits raw
-block images through a journal in Btrfs's reserved first megabyte (section 9).
-File-level writes still do not reach disk.
+NovaT_OS implements a **read-only Btrfs VFS subset** for S0, a separate
+**block-level redo journal** for S1, and **metadata tree mutation** for S2. It
+reads filesystems created by standard tooling; the structures below are the
+published on-disk layout (`btrfs-dev-docs`, `trees.txt`, `chunks.txt`,
+`checksums.txt`), not a simplified private format. The VFS read path does not
+mutate disk state; S1 commits raw block images through a journal in Btrfs's
+reserved first megabyte (section 9); S2 rebuilds the metadata trees on images
+that carry a NovaT allocator block (section 10). File data writes still do not
+reach disk.
 
 Supported configuration:
 
@@ -212,9 +214,9 @@ Ordering is `(objectid, type, offset)`. Item types used by the read path:
 
 | Value | Name | Payload |
 | ----- | ---- | ------- |
-| 1   | `INODE_ITEM` | inode metadata (160 bytes on disk) |
-| 84  | `DIR_ITEM` | directory entry keyed by the name hash |
-| 96  | `DIR_INDEX` | directory index (not required for `readdir`) |
+| 1 | `INODE_ITEM` | inode metadata (160 bytes on disk) |
+| 84 | `DIR_ITEM` | directory entry keyed by the name hash |
+| 96 | `DIR_INDEX` | directory index (not required for `readdir`) |
 | 108 | `EXTENT_DATA` | file extent (53-byte header) |
 | 128 | `EXTENT_CSUM` | checksums for a logical range |
 | 132 | `ROOT_ITEM` | tree root descriptor |
@@ -428,6 +430,12 @@ Replay runs in `btrfs_mount()` after the superblock is validated but before any
 tree root is read, and the superblock is re-read afterwards in case a transaction
 updated it.
 
+Entry slots are reused by the next transaction, so a new transaction must not
+start while an earlier one is COMMITTED but not yet applied. `btrfs_journal_commit()`
+preserves that invariant by applying the entries and writing the APPLIED header
+before it returns, and a mount replays any committed transaction before user code
+can begin another one.
+
 `make btrfs-trans-test` covers the commit point, crash replay, a normal commit,
 an aborted commit, and torn-header recovery on a disposable `q35`/AHCI fixture.
 
@@ -435,12 +443,90 @@ an aborted commit, and torn-header recovery on a disposable `q35`/AHCI fixture.
 
 - This is not a Btrfs log tree. An image mutated through this journal is not
   expected to mount in another Btrfs implementation.
-- Only the block layer is journaled; file-level creates, tree splits, and data
-  writes must be connected to it in S2/S3.
+- Only the block layer is journaled; S2 connects metadata tree writes to it, and
+  data writes must follow in S3.
 - One device and 512-byte sectors are assumed, and physical-media power loss is
   not tested.
 
-## 10. Verified Behaviour
+## 10. Tree Mutation (NovaT S2)
+
+S2 makes the metadata trees writable on images that carry a NovaT allocation
+state block. The mutation path is a **rebuild**, not an in-place B-tree edit:
+
+1. Walk the tree and collect every item into a key-ordered in-memory list.
+2. Apply the transaction's insert/replace/delete operations to that list.
+3. Repack the leaves and internal nodes bottom-up. Items are packed greedily
+   until a node is full, so a growing tree splits and a shrinking tree merges
+   without a separate split/merge algorithm.
+4. CoW-allocate a new block for every repacked node and journal the whole set of
+   writes (section 9).
+5. After the journal commit point, swap the FS-tree root, the root-tree root, and
+   the superblock root pointer/generation.
+
+A failure before the commit point aborts the journal, rolls the allocator back to
+its pre-transaction snapshot, and leaves the mounted generation untouched.
+
+### Allocator state block
+
+Because the extent tree is not updated in S2, NovaT keeps its own allocation
+record in one reserved block of the mixed chunk. The fixture generator writes it
+at logical/physical `0x230000`; the kernel refuses a read-write mount when the
+block is missing, so a standard `mkfs.btrfs` image stays read-only.
+
+| Offset | Size | Field |
+| ------ | ---- | ----- |
+| `0x00` | 8 | magic `NVTALLOC` |
+| `0x08` | 4 | version (`1`) |
+| `0x0C` | 4 | free-list count |
+| `0x10` | 8 | allocation cursor (next free logical byte) |
+| `0x18` | 8 | chunk start |
+| `0x20` | 8 | chunk length |
+| `0x28` | 8 | `next_inode` |
+| `0x30` | 8 | `next_dir_index` |
+| `0x38` | 8 | `bytes_used` |
+| `0x40` | 32 | BLAKE2b-256 over the whole 4096-byte block with this field zeroed |
+| `0x60` | 8×500 | free-block addresses (each entry is one 4096-byte block) |
+
+Allocation is append-only from the cursor. Freed blocks are queued in memory and
+merged into the persisted free list only when the transaction commits, so a block
+that the old generation still references is never handed out before the new tree
+is durable. The free list is consulted first; the cursor is used only when it is
+empty. Freeing a block outside the allocator's chunk is a no-op (it belongs to a
+chunk the extent tree would own), and the state block itself is never freed.
+
+### Items written
+
+| Operation | Items |
+| --------- | ----- |
+| `create` | new `INODE_ITEM`, parent `DIR_ITEM` (CRC32C name hash), parent `DIR_INDEX`, child `INODE_REF`, updated parent `INODE_ITEM` |
+| `mkdir` | same as `create` with the directory mode/`nlink` |
+| `rename` | delete the old `DIR_ITEM`/`DIR_INDEX`/`INODE_REF`, insert the new ones, update the new parent |
+| `unlink` | delete the `DIR_ITEM`/`DIR_INDEX`/`INODE_ITEM`/`INODE_REF` and every `EXTENT_DATA` item, free the inode's data extents, decrement the parent `nlink` |
+
+The directory name hash is CRC32C with the reflected polynomial `0x82F63B78`,
+initial value `0xFFFFFFFE`, and no final XOR, matching the fixture and Btrfs
+`DIR_ITEM` key offsets. `DIR_INDEX` offsets come from the persisted
+`next_dir_index`.
+
+S2 is metadata-only: file data writes, extent-tree updates, and checksum-tree
+pruning for freed data remain S3.
+
+### Verified behaviour
+
+`make btrfs-mutate-test` boots one disposable `NOVATBTRFSMUT` fixture three times:
+
+- boot 1 creates a directory and files, renames one entry, unlinks another,
+  forces a leaf split, remounts, and verifies the persisted entries;
+- boot 2 cold-boots that state, unlinks the split files to force a merge/repack,
+  remounts, creates one more entry, and verifies;
+- boot 3 proves the final state survives another cold boot.
+
+The host then walks the on-disk trees independently (checksums, `bytenr`,
+`ROOT_ITEM`, `DIR_ITEM` names), validates the allocator state block, and requires
+the superblock generation to advance. The original S0 files must still read back
+byte-for-byte.
+
+## 11. Verified Behaviour
 
 `make btrfs-test` builds a `BTRFS_TEST=1` image, generates one valid fixture and
 four fault-injected variants, and drives the shell through the QEMU monitor. It
@@ -470,43 +556,51 @@ disposable fixture three times. It requires:
 - the final journal header to be `APPLIED` and the scratch blocks to hold the
   committed pattern, with no panic or fatal exception.
 
+`make btrfs-mutate-test` is described in section 10: three boots over one
+disposable writable fixture, an independent host-side tree walk, and an
+allocator/superblock generation check.
+
 ---
 
-## 11. Limitations
+## 12. Limitations
 
 | Aspect | Behaviour |
 | ------ | --------- |
-| File writes, truncate, unlink | Not implemented through the VFS; the S1 journal only commits raw block images |
-| Journal-to-tree wiring | File creates, tree splits, and data writes do not use the journal yet (S2/S3) |
+| File data writes, truncate | Not implemented; S2 writes metadata only and the S1 journal commits raw block images |
+| Extent tree | Not updated by S2; the NovaT `NVTALLOC` block is the allocation record |
+| Freed-data checksums | `EXTENT_CSUM` entries for unlinked data are not pruned yet (S3) |
+| Writable mount | Requires the NovaT allocator block; standard `mkfs.btrfs` images mount read-only |
 | Compression (zlib/lzo/zstd) | Rejected when an extent is compressed |
 | Multi-device, RAID, DUP | Rejected at mount |
 | `BLOCK_GROUP_TREE` | Rejected at mount |
 | Snapshots, subvolumes, quotas, xattrs | Not implemented |
 | `..` resolution | Only the root directory can be revisited; parent links are not read |
-| Name hash | Directory lookup compares names linearly instead of computing the hash |
 | Mount point | Fixed VFS prefix (`/disk` by default); the normal boot does not mount Btrfs as `/` |
 | Physical media | Verified only against raw fixture images on QEMU AHCI |
 
 ---
 
-## 12. References
+## 13. References
 
 - [Btrfs on-disk format](https://btrfs.readthedocs.io/en/latest/btrfs-dev.html)
 - [Btrfs Wiki – Disk Format](https://btrfs.wiki.kernel.org/index.php/Disk_Format)
 - `kernel/include/fs/btrfs.h`, `kernel/include/fs/btrfs_tree.h`,
   `kernel/include/fs/btrfs_journal.h`
 - `kernel/fs/btrfs/btrfs.c`, `kernel/fs/btrfs/btrfs_tree.c`,
-  `kernel/fs/btrfs/btrfs_trans.c`, `kernel/fs/btrfs/btrfs_selftest.c`,
-  `kernel/fs/btrfs/btrfs_trans_selftest.c`
+  `kernel/fs/btrfs/btrfs_trans.c`, `kernel/fs/btrfs/btrfs_alloc.c`,
+  `kernel/fs/btrfs/btrfs_mutate.c`, `kernel/fs/btrfs/btrfs_selftest.c`,
+  `kernel/fs/btrfs/btrfs_trans_selftest.c`,
+  `kernel/fs/btrfs/btrfs_mutate_selftest.c`
 - `scripts/shell/btrfs-test.sh`, `scripts/shell/btrfs-trans-test.sh`,
-  `scripts/python/create-btrfs-fixture.py`
+  `scripts/shell/btrfs-mutate-test.sh`, `scripts/python/create-btrfs-fixture.py`
 
 ---
 
-## 13. Revision History
+## 14. Revision History
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-04 | Added section 10: S2 metadata mutation (rebuild algorithm, `NVTALLOC` allocator state block, items written, commit/rollback order, and the `make btrfs-mutate-test` evidence); updated the overview, limitations, and references |
 | 2026-12-03 | Added section 9: the S1 block-level redo journal in the reserved first megabyte (header/entry layout, alternating slots, commit protocol, crash table, limits) and the `make btrfs-trans-test` evidence |
 | 2026-12-02 | Rewritten for the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, 25-byte items, extent checksums, rejection rules, and S0 evidence |
 | 2026-09-04 | Removed Phase 1 write support and block cache sections (now in ARCHITECTURE.md); added cross-references |

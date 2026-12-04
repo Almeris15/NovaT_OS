@@ -102,6 +102,9 @@ jobs:
           - name: Btrfs journal crash/replay (make btrfs-trans-test)
             target: btrfs-trans-test
             timeout: 30
+          - name: Btrfs tree mutation (make btrfs-mutate-test)
+            target: btrfs-mutate-test
+            timeout: 35
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -139,6 +142,7 @@ jobs:
             build/storage-test/log/
             build/btrfs-test/log/
             build/btrfs-trans-test/log/
+            build/btrfs-mutate-test/log/
           retention-days: 7
 
   release:

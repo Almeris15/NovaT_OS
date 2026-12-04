@@ -187,9 +187,14 @@ if fatal_seen "$boot3_log"; then
   echo "[btrfs-trans-test] FAIL: fatal exception during boot 3" >&2
   exit 1
 fi
+if grep -Eiq '\[btrfs-trans-test\] .*FAIL' "$boot3_log"; then
+  echo "[btrfs-trans-test] FAIL: a self-test marker reported failure in boot 3" >&2
+  grep -E '\[btrfs-trans-test\] .*FAIL' "$boot3_log" >&2 || true
+  exit 1
+fi
 python3 "$fixture_generator" --verify-scratch "$fixture_path" --expect-pattern c \
   >/dev/null
 python3 "$fixture_generator" --verify-journal "$fixture_path" --expect-journal applied \
   >/dev/null
 
-echo "[btrfs-trans-test] PASS: journal commit, crash replay, commit and abort verified"
+echo "[btrfs-trans-test] PASS: journal commit, crash replay, commit, abort, and torn-header recovery verified"

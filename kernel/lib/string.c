@@ -1,4 +1,6 @@
 #include <lib/string.h>
+#include <stdarg.h>
+#include <stdint.h>
 
 void* memset(void* dest, int c, size_t n) {
     unsigned char* p = (unsigned char*)dest;
@@ -79,16 +81,127 @@ int strncmp(const char* s1, const char* s2, size_t n) {
 }
 
 int snprintf(char* buf, size_t size, const char* fmt, ...) {
-    /* Simple implementation - just copy format string for now */
-    size_t i = 0;
-    while (i < size - 1 && fmt[i]) {
-        buf[i] = fmt[i];
-        i++;
+    if (!buf || size == 0 || !fmt) return 0;
+
+    va_list args;
+    va_start(args, fmt);
+
+    size_t out = 0;
+    char digits[24];
+
+#define SN_PUT(ch) do {                     \
+        if (out + 1 < size) buf[out] = (ch); \
+        out++;                               \
+    } while (0)
+
+    while (*fmt) {
+        if (*fmt != '%') {
+            SN_PUT(*fmt++);
+            continue;
+        }
+        fmt++;
+
+        int left = 0;
+        int zero = 0;
+        int width = 0;
+        while (*fmt == '-' || *fmt == '0' || *fmt == '+' || *fmt == ' ') {
+            if (*fmt == '-') left = 1;
+            if (*fmt == '0') zero = 1;
+            fmt++;
+        }
+        while (*fmt >= '0' && *fmt <= '9') {
+            width = width * 10 + (*fmt - '0');
+            fmt++;
+        }
+        int longs = 0;
+        while (*fmt == 'l') {
+            longs++;
+            fmt++;
+        }
+        char conv = *fmt ? *fmt++ : '\0';
+
+        if (conv == '%') {
+            SN_PUT('%');
+            continue;
+        }
+        if (conv == 'c') {
+            SN_PUT((char)va_arg(args, int));
+            continue;
+        }
+        if (conv == 's') {
+            const char* s = va_arg(args, const char*);
+            if (!s) s = "(null)";
+            size_t len = strlen(s);
+            int pad = (width > (int)len) ? width - (int)len : 0;
+            if (!left) for (int i = 0; i < pad; i++) SN_PUT(' ');
+            for (size_t i = 0; i < len; i++) SN_PUT(s[i]);
+            if (left) for (int i = 0; i < pad; i++) SN_PUT(' ');
+            continue;
+        }
+
+        uint64_t value = 0;
+        int negative = 0;
+        int base = 10;
+        int upper = 0;
+
+        if (conv == 'd' || conv == 'i') {
+            int64_t signed_value;
+            if (longs >= 2) signed_value = va_arg(args, long long);
+            else if (longs == 1) signed_value = va_arg(args, long);
+            else signed_value = va_arg(args, int);
+            if (signed_value < 0) {
+                negative = 1;
+                value = (uint64_t)(-(signed_value + 1)) + 1;
+            } else {
+                value = (uint64_t)signed_value;
+            }
+        } else if (conv == 'u' || conv == 'x' || conv == 'X') {
+            if (conv != 'u') {
+                base = 16;
+                upper = (conv == 'X');
+            }
+            if (longs >= 2) value = va_arg(args, unsigned long long);
+            else if (longs == 1) value = va_arg(args, unsigned long);
+            else value = va_arg(args, unsigned int);
+        } else if (conv == 'p') {
+            base = 16;
+            zero = 1;
+            width = 16;
+            value = (uint64_t)(uintptr_t)va_arg(args, void*);
+        } else {
+            SN_PUT('%');
+            SN_PUT(conv);
+            continue;
+        }
+
+        int n = 0;
+        if (value == 0) {
+            digits[n++] = '0';
+        } else {
+            while (value) {
+                unsigned int d = (unsigned int)(value % (uint64_t)base);
+                int digit = (d < 10)
+                    ? (int)('0' + (int)d)
+                    : (int)((upper ? 'A' : 'a') + (int)d - 10);
+                digits[n++] = (char)digit;
+                value /= (uint64_t)base;
+            }
+        }
+
+        int total = n + (negative ? 1 : 0);
+        int pad = (width > total) ? width - total : 0;
+        if (!left && !zero) for (int i = 0; i < pad; i++) SN_PUT(' ');
+        if (negative) SN_PUT('-');
+        if (!left && zero) for (int i = 0; i < pad; i++) SN_PUT('0');
+        for (int i = n - 1; i >= 0; i--) SN_PUT(digits[i]);
+        if (left) for (int i = 0; i < pad; i++) SN_PUT(' ');
     }
-    if (size > 0) {
-        buf[i] = '\0';
-    }
-    return i;
+
+#undef SN_PUT
+    va_end(args);
+
+    buf[(out < size) ? out : (size - 1)] = '\0';
+    return (int)out;
 }
 
 char* strchr(const char* s, int c) {

@@ -1,6 +1,7 @@
 #include <fs/btrfs.h>
 #include <fs/btrfs_tree.h>
 #include <fs/btrfs_journal.h>
+#include <fs/btrfs_alloc.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
@@ -294,6 +295,9 @@ int btrfs_mount(const char* device) {
         serial_puts("[btrfs] Chunk tree root is unreadable\n");
         goto fail;
     }
+    /* New tree blocks copy the chunk UUID from the chunk tree root so they
+     * describe the same chunk as the blocks produced by mkfs. */
+    memcpy(btrfs_fs.chunk_uuid, meta_leaf.hdr->chunk_uuid, 16);
     if (validate_tree_root(btrfs_fs.sb.root, btrfs_fs.sb.root_level,
                            BTRFS_ROOT_TREE_OBJECTID, &meta_leaf) != 0) {
         serial_puts("[btrfs] Root tree is unreadable\n");
@@ -341,6 +345,22 @@ fail:
     btrfs_fs.mounted = 0;
     btrfs_tree_cache_reset();
     return -1;
+}
+
+int btrfs_mount_rw(const char* device) {
+    if (btrfs_mount(device) != 0) return -1;
+
+    if (btrfs_alloc_load() != 0) {
+        serial_puts("[btrfs] writable mount requires a NovaT allocator state "
+                    "block; image remains read-only\n");
+        btrfs_fs.mounted = 0;
+        btrfs_tree_cache_reset();
+        return -1;
+    }
+
+    btrfs_fs.writable = 1;
+    serial_printf("[btrfs] Mounted read-write at %s\n", btrfs_fs.mount_path);
+    return 0;
 }
 
 int btrfs_read_inode(uint64_t inode_num, btrfs_inode_item_t* inode) {
@@ -745,31 +765,14 @@ void btrfs_close_file(int fd) {
 }
 
 /* ============================================================
- * S0 mounts the filesystem read-only. The helpers in btrfs_trans.c
- * remain for S1/S2 but nothing here writes to the mounted image.
+ * S2 persists metadata mutations (create/mkdir/rename/unlink) in
+ * btrfs_mutate.c. File data still lives in the S3 data-path queue, so
+ * btrfs_write remains a rejected operation.
  * ============================================================ */
 
 int btrfs_write(int fd, const void* buffer, uint32_t size) {
     (void)fd; (void)buffer; (void)size;
-    serial_puts("[btrfs] write rejected: filesystem is mounted read-only\n");
-    return -1;
-}
-
-int btrfs_mkdir(const char* path, uint32_t mode) {
-    (void)path; (void)mode;
-    serial_puts("[btrfs] mkdir rejected: filesystem is mounted read-only\n");
-    return -1;
-}
-
-int btrfs_rmdir(const char* path) {
-    (void)path;
-    serial_puts("[btrfs] rmdir rejected: filesystem is mounted read-only\n");
-    return -1;
-}
-
-int btrfs_unlink(const char* path) {
-    (void)path;
-    serial_puts("[btrfs] unlink rejected: filesystem is mounted read-only\n");
+    serial_puts("[btrfs] write rejected: file data path is S3 work\n");
     return -1;
 }
 

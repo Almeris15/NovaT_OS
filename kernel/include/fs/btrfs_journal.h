@@ -23,6 +23,10 @@
  * A crash before the COMMITTED header is durable leaves the previous header in
  * place, so the transaction is not replayed and the old state survives. Two
  * alternating header slots protect the commit point from a torn header write.
+ *
+ * Entry slots are reused, so commit() must not be called while an earlier
+ * transaction is COMMITTED but not yet applied; commit() applies its entries
+ * and writes APPLIED before returning, and mount replays first.
  */
 
 #define BTRFS_JOURNAL_OFFSET        0x20000ULL
@@ -32,7 +36,10 @@
 #define BTRFS_JOURNAL_ENTRIES       0x22000ULL
 #define BTRFS_JOURNAL_HEADER_SIZE   4096
 #define BTRFS_JOURNAL_ENTRY_HEADER  512
-#define BTRFS_JOURNAL_MAX_ENTRIES   16
+/* S2 tree rebuilds can journal a whole tree (leaves plus internal nodes) in
+ * one commit, so the slot count is larger than the S1 two-block test needs.
+ * 64 slots still fit comfortably in the reserved first-megabyte area. */
+#define BTRFS_JOURNAL_MAX_ENTRIES   64
 #define BTRFS_JOURNAL_MAX_ENTRY_BYTES 4096
 #define BTRFS_JOURNAL_ENTRY_SLOT    (BTRFS_JOURNAL_ENTRY_HEADER + BTRFS_JOURNAL_MAX_ENTRY_BYTES)
 

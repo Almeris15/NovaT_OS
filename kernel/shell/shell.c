@@ -165,12 +165,13 @@ static void cmd_help(void) {
     console_write("  ls [path]       - List directory\n");
     console_write("  cd <path>       - Change directory (cd / or cd /mem or cd ..)\n");
     console_write("  pwd             - Print working directory\n");
-    console_write("  mkdir <path>    - Create directory (use /mem/...)\n");
+    console_write("  mkdir <path>    - Create directory (/mem or writable /disk)\n");
     console_write("  cat <path>      - Print file contents\n");
     console_write("  stat <path>     - Show file type, mode, size and ownership\n");
-    console_write("  mount <dev> [path] - Mount a Btrfs image read-only (default /disk)\n");
-    console_write("  touch <path>    - Create empty file (use /mem/...)\n");
-    console_write("  rm <path>       - Remove file (use /mem/...)\n");
+    console_write("  mount <dev> [path] [rw] - Mount a Btrfs image (default /disk, read-only)\n");
+    console_write("  touch <path>    - Create empty file (/mem or writable /disk)\n");
+    console_write("  rm <path>       - Remove file\n");
+    console_write("  mv <old> <new>  - Rename a file or directory\n");
     console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
     console_write("  exec <path> [args...] - Execute ELF64 user program from /bin or /mem\n");
     console_write("  env             - List environment variables\n");
@@ -254,37 +255,54 @@ static void cmd_stat(const char* path) {
                    (uint32_t)st.size, (uint32_t)st.uid, (uint32_t)st.gid);
 }
 
-static void cmd_mount(const char* device, const char* path) {
+static void cmd_mount(const char* device, const char* path, const char* mode) {
     if (!device || !device[0]) {
-        console_write("mount: usage: mount <device> [path]\n");
+        console_write("mount: usage: mount <device> [path] [rw]\n");
         console_write("  devices: run 'ls /dev' or check the boot log for block device names\n");
         return;
     }
     const char* target = (path && path[0]) ? path : "/disk";
+    int writable = (mode && strcmp(mode, "rw") == 0);
     if (btrfs_is_mounted()) {
         console_write("mount: a filesystem is already mounted\n");
         return;
     }
     btrfs_set_mount_path(target);
-    if (btrfs_mount(device) != 0) {
+    if ((writable ? btrfs_mount_rw(device) : btrfs_mount(device)) != 0) {
         console_printf("mount: %s could not be mounted at %s\n", device, target);
         return;
     }
-    console_printf("mount: %s mounted read-only at %s (label \"%s\")\n",
-                   device, target, btrfs_fs.label);
+    console_printf("mount: %s mounted %s at %s (label \"%s\")\n",
+                   device, writable ? "read-write" : "read-only", target,
+                   btrfs_fs.label);
+}
+
+static int shell_writable_btrfs_path(const char* path) {
+    if (!btrfs_is_mounted() || !btrfs_fs.writable || !path) return 0;
+    size_t len = strlen(btrfs_fs.mount_path);
+    return strncmp(path, btrfs_fs.mount_path, len) == 0 &&
+           (path[len] == '\0' || path[len] == '/');
 }
 
 static void cmd_touch(const char* path) {
     if (!path || !path[0]) { console_write("touch: missing path\n"); return; }
-    if (strncmp(path, "/mem/", 5) != 0) {
-        console_write("touch: only supported under /mem (volatile)\n");
+    if (strncmp(path, "/mem/", 5) == 0) {
+        if (vfs_create_mem(path, 0, 0644) == 0) {
+            console_printf("Created: %s\n", path);
+        } else {
+            console_printf("touch: failed: %s\n", path);
+        }
         return;
     }
-    if (vfs_create_mem(path, 0, 0644) == 0) {
-        console_printf("Created: %s\n", path);
-    } else {
-        console_printf("touch: failed: %s\n", path);
+    if (shell_writable_btrfs_path(path)) {
+        if (vfs_create(path, 0644) == 0) {
+            console_printf("Created: %s\n", path);
+        } else {
+            console_printf("touch: failed: %s\n", path);
+        }
+        return;
     }
+    console_write("touch: only supported under /mem or a writable /disk mount\n");
 }
 
 static void cmd_rm(const char* path) {
@@ -510,17 +528,44 @@ static void cmd_mkdir(const char* path) {
     }
     full_path[sizeof(full_path) - 1] = '\0';
 
-    /* Only allow mkdir in /mem */
-    if (strncmp(full_path, "/mem", 4) != 0) {
-        console_write("mkdir: only supported under /mem (volatile)\n");
+    if (strncmp(full_path, "/mem", 4) != 0 &&
+        !shell_writable_btrfs_path(full_path)) {
+        console_write("mkdir: only supported under /mem or a writable /disk mount\n");
         return;
     }
 
-    /* For now, we create marker files as directories */
-    if (vfs_create_mem(full_path, 0, 0644) == 0) {
+    if (vfs_mkdir(full_path, 0755) == 0) {
         console_printf("Created directory: %s\n", full_path);
     } else {
         console_printf("mkdir: failed to create: %s\n", full_path);
+    }
+}
+
+static void cmd_mv(const char* old_path, const char* new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) {
+        console_write("mv: usage: mv <old> <new>\n");
+        return;
+    }
+
+    char old_full[MAX_PATH];
+    char new_full[MAX_PATH];
+    const char* sources[2] = { old_path, new_path };
+    char* destinations[2] = { old_full, new_full };
+    for (int i = 0; i < 2; i++) {
+        if (sources[i][0] == '/') {
+            strncpy(destinations[i], sources[i], MAX_PATH - 1);
+        } else if (strcmp(current_dir, "/") == 0) {
+            snprintf(destinations[i], MAX_PATH, "/%s", sources[i]);
+        } else {
+            snprintf(destinations[i], MAX_PATH, "%s/%s", current_dir, sources[i]);
+        }
+        destinations[i][MAX_PATH - 1] = '\0';
+    }
+
+    if (vfs_rename(old_full, new_full) == 0) {
+        console_printf("Renamed: %s -> %s\n", old_full, new_full);
+    } else {
+        console_printf("mv: failed: %s -> %s\n", old_full, new_full);
     }
 }
 
@@ -749,11 +794,16 @@ void shell_run(void) {
         if (strcmp(argv[0], "cat") == 0) { cmd_cat(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "stat") == 0) { cmd_stat(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "mount") == 0) {
-            cmd_mount(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            cmd_mount(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL,
+                      argc > 3 ? argv[3] : NULL);
             continue;
         }
         if (strcmp(argv[0], "touch") == 0) { cmd_touch(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "rm") == 0) { cmd_rm(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "mv") == 0) {
+            cmd_mv(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
         if (strcmp(argv[0], "exec") == 0) { 
             /* Pass all argv starting from index 1 (the program path and its args) */

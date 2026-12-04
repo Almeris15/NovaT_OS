@@ -440,8 +440,24 @@ int vfs_unlink(const char* path) {
     if (memfs_is_path(path)) {
         return memfs_unlink(path);
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
     return btrfs_unlink(path);
+}
+
+int vfs_create(const char* path, uint32_t mode) {
+    if (!path) return -1;
+    if (memfs_is_path(path)) {
+        return memfs_create(path, 0, mode ? mode : (VFS_TYPE_FILE | 0644));
+    }
+    return btrfs_create(path, VFS_TYPE_FILE | (mode & 0777));
+}
+
+int vfs_rename(const char* oldpath, const char* newpath) {
+    if (!oldpath || !newpath) return -1;
+    if (memfs_is_path(oldpath) || memfs_is_path(newpath)) {
+        /* memfs has no rename operation yet. */
+        return -1;
+    }
+    return btrfs_rename(oldpath, newpath);
 }
 
 int vfs_readdir(const char* path) {
