@@ -691,7 +691,99 @@ def expected_data(pattern: str) -> bytes:
         return pattern_bytes(13, 7, 8192)
     if pattern == "final":
         return pattern_bytes(13, 7, 8192) + pattern_bytes(17, 9, 4096)[:2048]
+    if pattern == "s4a":
+        return pattern_bytes(11, 3, 8192)
+    if pattern == "s4b":
+        return pattern_bytes(13, 7, 12288)
     raise ValueError(f"unknown data pattern {pattern}")
+
+
+CONTROL_MAGIC = b"NVTS4CTL"
+# The selector lives between the primary superblock (0x10000) and the journal
+# (0x20000), outside every chunk and outside the journal, so it is readable
+# even when the superblock is deliberately corrupted.
+CONTROL_OFFSET = 0x1F000
+
+
+def write_control(path: str, scenario: int, phase: int) -> int:
+    """Write the S4 scenario/phase selector into the reserved pre-journal area."""
+    if scenario < 0 or phase < 0:
+        print("[fixture] control scenario/phase must be non-negative",
+              file=sys.stderr)
+        return 1
+    with open(path, "r+b") as image:
+        image.seek(0, 2)
+        size = image.tell()
+        if size < CONTROL_OFFSET + SECTOR:
+            print("[fixture] image is too small for a control block",
+                  file=sys.stderr)
+            return 1
+        block = CONTROL_MAGIC + struct.pack("<IIII", 1, scenario, phase, 0)
+        image.seek(CONTROL_OFFSET)
+        image.write(block.ljust(SECTOR, b"\x00"))
+    print(f"[fixture] control scenario={scenario} phase={phase}: {path}")
+    return 0
+
+
+def corrupt_block(path: str, offset: int, byte: int = 0) -> int:
+    """Flip one byte in an image block to model media corruption."""
+    with open(path, "r+b") as image:
+        image.seek(offset + byte)
+        old = image.read(1)
+        if len(old) != 1:
+            print(f"[fixture] block 0x{offset:x} is outside the image",
+                  file=sys.stderr)
+            return 1
+        image.seek(offset + byte)
+        image.write(bytes([old[0] ^ 0xFF]))
+    print(f"[fixture] corrupted block 0x{offset:x} byte {byte}")
+    return 0
+
+
+def corrupt_data(path: str, name: str) -> int:
+    """Flip a byte in the first regular extent of one file."""
+    try:
+        with open(path, "r+b") as image:
+            image.seek(SUPER_OFFSET)
+            raw = image.read(4096)
+            if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+                raise ValueError("bad superblock")
+            if blake2b256(raw[32:]) != raw[0:32]:
+                raise ValueError("superblock checksum mismatch")
+            root = struct.unpack_from("<Q", raw, 0x50)[0]
+            root_level = raw[0xC6]
+            root_dir = struct.unpack_from("<Q", raw, 0x80)[0]
+            fs_root_item = find_root_item(image, root, root_level, FS_TREE)
+            if fs_root_item is None or len(fs_root_item) < 239:
+                raise ValueError("filesystem root item is missing")
+            fs_bytenr = struct.unpack_from("<Q", fs_root_item, 176)[0]
+            fs_level = fs_root_item[238]
+            inode = find_dir_entry(image, fs_bytenr, fs_level, root_dir, name)
+            if inode is None:
+                raise ValueError(f"directory entry {name!r} is missing")
+
+            for leaf in walk_tree_leaves(image, fs_bytenr, fs_level):
+                for key, payload in leaf_items(leaf):
+                    if key[0] != inode or key[1] != EXTENT_DATA:
+                        continue
+                    if len(payload) < 53:
+                        continue
+                    if payload[0x14] != FILE_EXTENT_REG:
+                        continue
+                    disk_bytenr = struct.unpack_from("<Q", payload, 0x15)[0]
+                    image.seek(disk_bytenr + 100)
+                    old = image.read(1)
+                    if len(old) != 1:
+                        raise ValueError("data block is outside the image")
+                    image.seek(disk_bytenr + 100)
+                    image.write(bytes([old[0] ^ 0xFF]))
+                    print(f"[fixture] corrupted {name} data block "
+                          f"0x{disk_bytenr:x} byte 100")
+                    return 0
+            raise ValueError(f"{name} has no regular extent to corrupt")
+    except (ValueError, OSError) as error:
+        print(f"[fixture] data corruption failed: {error}", file=sys.stderr)
+        return 1
 
 
 def verify_data(path: str, name: str, pattern: str) -> int:
@@ -995,9 +1087,25 @@ def main() -> int:
                         help="walk the on-disk trees and verify one file's data")
     parser.add_argument("--data-name", default="s3data.bin",
                         help="file name for --verify-data")
-    parser.add_argument("--data-pattern", choices=("a", "b", "final"),
+    parser.add_argument("--data-pattern", choices=("a", "b", "final", "s4a", "s4b"),
                         default="final",
                         help="expected content for --verify-data")
+    parser.add_argument("--control", metavar="IMAGE",
+                        help="write the S4 scenario/phase control block")
+    parser.add_argument("--scenario", type=int, default=1,
+                        help="S4 scenario id for --control")
+    parser.add_argument("--phase", type=int, default=1,
+                        help="S4 boot phase for --control")
+    parser.add_argument("--corrupt-block", metavar="IMAGE",
+                        help="flip one byte in a block to model media corruption")
+    parser.add_argument("--block-offset", type=lambda value: int(value, 0),
+                        default=CSUM_TREE_BLOCK,
+                        help="block offset for --corrupt-block")
+    parser.add_argument("--block-byte", type=lambda value: int(value, 0),
+                        default=2000,
+                        help="byte offset inside the block for --corrupt-block")
+    parser.add_argument("--corrupt-data", metavar="IMAGE",
+                        help="flip a byte in one file's first data extent")
     args = parser.parse_args()
 
     if args.verify:
@@ -1017,6 +1125,13 @@ def main() -> int:
         return verify_data(args.verify_data, args.data_name, args.data_pattern)
     if args.torn_journal:
         return torn_journal(args.torn_journal)
+    if args.control:
+        return write_control(args.control, args.scenario, args.phase)
+    if args.corrupt_block:
+        return corrupt_block(args.corrupt_block, args.block_offset,
+                             args.block_byte)
+    if args.corrupt_data:
+        return corrupt_data(args.corrupt_data, args.data_name)
     if not args.output:
         parser.error("--output is required when not verifying")
     build_image(args.output, args.size_mb, args.label, args.variant)

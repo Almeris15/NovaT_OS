@@ -17,4 +17,9 @@ void btrfs_mutate_selftest_run(void);
  * BTRFS_DATA_TEST=1 and the writable data fixture is attached. */
 void btrfs_data_selftest_run(void);
 
+/* S4 durability gate. Runs only when the kernel is built with
+ * STORAGE_CRASH_TEST=1; the host selects the scenario/phase through the
+ * fixture control block. */
+void btrfs_crash_selftest_run(void);
+
 #endif

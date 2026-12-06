@@ -108,6 +108,9 @@ jobs:
           - name: Btrfs data path (make btrfs-data-test)
             target: btrfs-data-test
             timeout: 40
+          - name: Btrfs durability matrix (make storage-crash-test)
+            target: storage-crash-test
+            timeout: 50
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -147,6 +150,7 @@ jobs:
             build/btrfs-trans-test/log/
             build/btrfs-mutate-test/log/
             build/btrfs-data-test/log/
+            build/storage-crash-test/log/
           retention-days: 7
 
   release:

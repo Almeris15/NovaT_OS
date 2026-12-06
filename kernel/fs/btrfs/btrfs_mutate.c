@@ -719,14 +719,23 @@ int btrfs_mutate_commit(uint64_t generation,
     if (journal_allocator_state() != 0) return -1;
 
     int commit_rc;
-    if (apply_commit) {
+    if (apply_commit == 1) {
         commit_rc = btrfs_journal_commit();
-    } else {
+    } else if (apply_commit == 0) {
 #if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
-    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST) || \
+    (defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST)
         commit_rc = btrfs_journal_commit_test(0);
 #else
         serial_puts("[btrfs] mutate: commit-without-apply is test-only\n");
+        commit_rc = -1;
+#endif
+    } else {
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+        /* S4: write the entries, then stop before the COMMITTED header. */
+        commit_rc = btrfs_journal_crash_commit(apply_commit);
+#else
+        serial_puts("[btrfs] mutate: unknown commit mode is test-only\n");
         commit_rc = -1;
 #endif
     }
@@ -741,7 +750,7 @@ int btrfs_mutate_commit(uint64_t generation,
     }
     btrfs_alloc_finish();
 
-    if (!apply_commit) {
+    if (apply_commit == 0) {
         /* Durable in the journal, but the on-disk tree still describes the
          * previous state. Leave the mounted view unchanged. */
         serial_printf("[btrfs] mutate: committed generation=%llu without "

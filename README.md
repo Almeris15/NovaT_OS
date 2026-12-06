@@ -16,7 +16,10 @@ has not been verified.
   (create/rename/unlink, leaf split/merge) across remount and cold boot on a
   disposable image, and `make btrfs-data-test` verifies S3 file data writes
   (write/fsync ordering, crash replay, append, truncate, reboot persistence) with
-  independent host-side checksum verification; physical storage behavior is not
+  independent host-side checksum verification; `make storage-crash-test` adds the
+  S4/G6 power-loss matrix (interruption before and after the journal commit point,
+  torn-header fallback, and safe rejection of corrupt superblock, data, and
+  metadata blocks) on disposable images. Physical storage behavior is not
   established by the release tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
   Timer-driven scheduling runs in QEMU, but fairness, sleep/wakeup, and general
@@ -31,9 +34,9 @@ has not been verified.
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
-  `make btrfs-mutate-test`, `make btrfs-data-test`, `make usb-test`,
-  and `make secureboot-test`; each run records its tool versions and git commit in
-  `build/log/versions.txt`.
+  `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+  `make usb-test`, and `make secureboot-test`; each run records its tool versions
+  and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
 boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
@@ -144,6 +147,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make acpi-test` | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET). |
 | `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
 | `make usb-test` | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture. |
+| `make storage-crash-test` | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and corrupt superblock/data/tree rejection. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make iso` | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path. |
@@ -327,8 +331,12 @@ POSIX or Linux-compatible behavior.
   replay, abort, torn header), `make btrfs-mutate-test` covers S2 metadata
   mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
   crash replay, append, truncate, reboot persistence) on a disposable writable
-  image. Writes are bounded to 128 KiB per file, the extent tree is not updated,
-  and the journal is not a Btrfs log tree.
+  image. `make storage-crash-test` adds the S4/G6 durability matrix: create,
+  update, and reboot persistence; interruption before and after the journal
+  COMMITTED header; torn-header fallback; and safe rejection of corrupt
+  superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file,
+  the extent tree is not updated, and the journal is not a Btrfs log tree.
+  Physical power loss remains unverified.
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
   image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
   4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and

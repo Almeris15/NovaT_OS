@@ -75,10 +75,25 @@ int btrfs_journal_state(void);
 uint64_t btrfs_journal_sequence(void);
 
 #if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
-    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST) || \
+    (defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST)
 /* Test hook: `apply == 0` stops after the COMMITTED header is durable, which
  * lets the crash harness kill QEMU exactly at the commit point. */
 int btrfs_journal_commit_test(int apply);
+#endif
+
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+/* S4 power-loss injection. Both points write and sync the entry payloads, then
+ * halt the CPU so the host can kill QEMU:
+ *   BEFORE (2): no COMMITTED header, so replay must ignore the transaction and
+ *               the previous committed state must survive.
+ *   AFTER (3):  COMMITTED header is durable, so the next mount must replay it.
+ * The values are outside the commit mode used by btrfs_mutate_commit(), where
+ * 1 applies normally and 0 stops after the commit point without applying.
+ * The functions never return. */
+#define BTRFS_JOURNAL_CRASH_BEFORE_COMMIT 2
+#define BTRFS_JOURNAL_CRASH_AFTER_COMMIT  3
+int btrfs_journal_crash_commit(int point);
 #endif
 
 #endif

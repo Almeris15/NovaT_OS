@@ -1,6 +1,6 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-12-01
+**Last verified:** 2026-12-06
 
 ## Release gates
 
@@ -73,6 +73,17 @@ Active gates:
   content and checksums survive a cold boot. The host independently resolves the
   file by name, reconstructs its extents, verifies every data checksum, compares
   the bytes, and checks the allocator generation advanced.
+- `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven
+  scenarios across disposable writable fixtures, selecting the scenario and boot
+  phase through a control block in each fixture's reserved pre-journal area
+  (0x1F000). It covers a
+  create/read/update/reboot cycle; a transaction interrupted before the journal
+  COMMITTED header (previous data survives and is not replayed); one interrupted
+  after the header (the next mount replays it); a torn newest header (fallback to
+  the previous applied commit); and safe rejection of a corrupt superblock, data
+  block, or metadata tree block with diagnostics. The host kills QEMU at each
+  interruption and independently verifies data, journal state, and allocator
+  generation between boots.
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
   start with no block device registered (`storage: optional failed`).
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
@@ -92,15 +103,14 @@ Active gates:
 
 Planned gates (targets do not exist yet; see [ROADMAP.md](ROADMAP.md)):
 
-- `make storage-crash-test` — write, reboot, interrupted commit, corrupt image.
 - `make measured-boot-test` — PCR values reproduce and the event log is complete.
 
 CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-test`,
 `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
 `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
-`make btrfs-mutate-test`, `make btrfs-data-test`, `make usb-test`, and
-`make secureboot-test` in parallel jobs. Each job uploads its
+`make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+`make usb-test`, and `make secureboot-test` in parallel jobs. Each job uploads its
 logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
@@ -142,6 +152,7 @@ specific path, not the subsystem as a whole.
 | Btrfs transaction journal | Yes | Yes | Yes | `btrfs_trans.c` writes a block-level redo journal to the reserved first megabyte, commits with a synced header, replays committed entries before tree validation, and recovers from a torn newest header via the alternating slot. `make btrfs-trans-test` covers the crash point, replay, commit, abort, and torn-header fallback. |
 | Btrfs tree mutation | Yes | Yes | Yes | `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates and journals new blocks, and commits new FS/checksum/root-tree roots and the superblock; `make btrfs-mutate-test` proves create/rename/unlink and leaf split/merge survive remount and cold boot, with an independent host-side tree walk. |
 | Btrfs data path | Yes | Yes | Yes | `btrfs_data.c` rewrites a file's 4 KiB data blocks, journals each block, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; the mutation engine prunes checksums for freed data and updates the FS and checksum root items in the same transaction. `make btrfs-data-test` proves write/fsync ordering, crash-point replay, append, truncate, remount, and cold-boot persistence with an independent host-side data/checksum walk. Writes are bounded to 128 KiB per file and the extent tree is not updated. |
+| Btrfs durability / crash matrix | Yes | Yes | Yes | `make storage-crash-test` covers create/read/update/reboot persistence, interruption before and after the journal COMMITTED header, torn-header fallback, and safe rejection of corrupt superblock, data, and metadata tree blocks. The host kills QEMU at each interruption point and independently verifies the on-disk data, journal state, and allocator generation; the kernel verifies recovery or rejection on the next cold boot. Physical power loss and physical-media durability remain unverified. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
 | VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
 | Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
@@ -166,7 +177,7 @@ specific path, not the subsystem as a whole.
 
 | Area | Current limitation |
 | ---- | ------------------ |
-| Btrfs root mount and disk writes | Normal boot does not automatically mount a Btrfs volume as `/`. `make btrfs-test` mounts `/disk` read-only; `make btrfs-trans-test` journals block images on a disposable fixture; `make btrfs-mutate-test` performs metadata-only create/rename/unlink on a disposable writable fixture; `make btrfs-data-test` writes, appends, truncates, and verifies file data and checksums across reboots on a disposable writable fixture. The extent tree is not updated and writes are bounded to 128 KiB per file. |
+| Btrfs root mount and disk writes | Normal boot does not automatically mount a Btrfs volume as `/`. `make btrfs-test` mounts `/disk` read-only; `make btrfs-trans-test` journals block images on a disposable fixture; `make btrfs-mutate-test` performs metadata-only create/rename/unlink on a disposable writable fixture; `make btrfs-data-test` writes, appends, truncates, and verifies file data and checksums across reboots on a disposable writable fixture; `make storage-crash-test` adds interrupted commits, torn-header fallback, and corruption rejection. The extent tree is not updated, writes are bounded to 128 KiB per file, and physical power loss is not exercised. |
 | Disk I/O and DMA | `make storage-test` covers ATA PIO/DMA on `pc` and AHCI on `q35` in QEMU. Physical disks, hotplug, ATAPI, port multipliers, error recovery, and DMA buffers above 4 GiB are not exercised. |
 | DevFS device operations | `/dev` is mounted, but reads/writes through device nodes are not asserted. |
 | Keyboard input | QEMU-injected PS/2 scancodes are verified by `make interrupt-test`; QEMU-injected USB HID boot-protocol keys are verified end-to-end by `make usb-test`. Both gates also switch to French AZERTY with the shell `keymap fr` command and back to US, and both input paths share one layout table. A physical keyboard and other layouts are not covered. |
@@ -187,7 +198,7 @@ specific path, not the subsystem as a whole.
 | USB | xHCI bring-up, root-port and hub enumeration, report-protocol HID keyboard input, BOT/SCSI mass storage, and storage/keyboard hotplug are verified on `q35` by `make usb-test`; physical controllers and non-`q35` host controllers are untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
 | Block-layer coverage | `make storage-test` reads and writes raw fixture sectors on the storage transport; `make btrfs-test` separately asserts the Btrfs/VFS read path and fixture rejection behavior. |
-| Writable Btrfs durability | Metadata transactions (create/rename/unlink, tree split/merge) and file data writes (create/append/truncate) are CoW-committed through the S1 journal and survive remount and cold boot on the disposable `NVTALLOC` fixture. Data blocks are hashed and stored as `EXTENT_CSUM` items, and checksums for replaced data are pruned in the same transaction. Writes are bounded to 128 KiB per file, the extent tree is not updated, and the journal is not a Btrfs log tree, so images mutated through it are not expected to mount in another Btrfs implementation. Physical-media power loss is untested. |
+| Writable Btrfs durability | Metadata transactions (create/rename/unlink, tree split/merge) and file data writes (create/append/truncate) are CoW-committed through the S1 journal and survive remount and cold boot on the disposable `NVTALLOC` fixture. Data blocks are hashed and stored as `EXTENT_CSUM` items, and checksums for replaced data are pruned in the same transaction. `make storage-crash-test` adds create/update/reboot persistence, interruption before and after the commit point, torn-header fallback, and safe rejection of corrupt superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file, the extent tree is not updated, and the journal is not a Btrfs log tree, so images mutated through it are not expected to mount in another Btrfs implementation. Physical-media power loss is untested. |
 | CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, and `make usb-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
@@ -203,6 +214,7 @@ package versions may change with the base image.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-06 | Completed S4/G6: added `STORAGE_CRASH_TEST` and `make storage-crash-test`, a seven-scenario power-loss matrix over disposable writable Btrfs fixtures. The kernel selects the scenario/phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, and allocator generation. Coverage includes the create/read/update/reboot cycle, interruption before the COMMITTED header (previous data survives, no replay), interruption after it (next mount replays), torn newest header (fallback to the previous applied commit), and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook syncs journal entries before halting; corrupt-data detection uses the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by `NVTALLOC`, and hardware power loss stays under H0/H1. |
 | 2026-12-05 | Completed S3: `btrfs_data.c` implements bounded file writes, truncate, and a synchronous `fsync`/`sync` barrier. A write reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, journals each block, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. Added shell `truncate`/`sync` and `/disk` `echo` support. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file; the extent tree is still not updated. |
 | 2026-12-05 | Completed S3: `btrfs_data.c` implements bounded journaled writes and truncate; each 4 KiB data block is BLAKE2b-256 hashed and recorded in `EXTENT_CSUM`, while the mutation engine prunes freed checksums and commits the FS/csum/root trees, superblock, and allocator state in one journal transaction. Writes commit synchronously, so `fsync`/`sync` is a durability barrier. Added shell `truncate`/`sync` and writable `/disk` echo support. `make btrfs-data-test` covers write/fsync, crash-point ordering, replay, append, truncate, remount, and cold boot with independent host-side data/checksum verification. Whole-file rewrites are limited to 128 KiB; the extent tree remains unupdated. |
 | 2026-12-03 | Completed S1: added a block-level redo journal for Btrfs (`btrfs_trans.c`) in the reserved first megabyte, with a synced COMMITTED header as the commit point, replay before tree validation, per-entry checksums over target/length/payload, abort, and alternating header slots for torn-write recovery. Added `make btrfs-trans-test`, which stops at the commit point, kills QEMU, verifies the pre-commit state, requires replay on the next boot, and covers commit, abort, and torn-header fallback. File-level writes still do not use the journal. |

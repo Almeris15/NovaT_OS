@@ -53,6 +53,14 @@ void btrfs_data_test_set_commit_apply(int apply) {
 }
 #endif
 
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+static int data_crash_commit_mode = 1;
+
+void btrfs_data_crash_set_commit_mode(int mode) {
+    data_crash_commit_mode = mode;
+}
+#endif
+
 /* Collect the inode item and every extent key for one inode. The filesystem
  * tree is ordered by objectid, so the walk can stop once it reaches a later
  * inode. */
@@ -195,7 +203,9 @@ static int data_rewrite_inode(uint64_t inode, const uint8_t* content,
         .data = data_inode_item, .size = inode_size, .remove = 0 };
 
     int apply = 1;
-#if defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+    apply = data_crash_commit_mode;
+#elif defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST
     apply = data_test_commit_apply;
 #endif
     if (btrfs_mutate_commit(generation, data_fs_changes, nfs,

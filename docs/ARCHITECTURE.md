@@ -759,7 +759,34 @@ Btrfs volume as root. The S3 data path is verified on a disposable `NVTALLOC`
 fixture with `make btrfs-data-test`; whole-file rewrites are limited to 128 KiB,
 the extent tree is not updated, and physical-media durability is unverified.
 
-### 7.4 Btrfs Features
+### 7.4 Btrfs Durability (S4)
+
+`make storage-crash-test` drives the G6 power-loss matrix over disposable writable
+fixtures. A control block in each fixture's reserved pre-journal area (0x1F000) selects a scenario and
+boot phase, so one kernel image can be killed and rebooted at every point without
+changing the on-disk format. The host independently checks the trees, journal
+header, data checksums, and allocator generation between boots.
+
+Every injected failure has a defined outcome:
+
+| Injected failure | Recovery behavior |
+| ---------------- | ----------------- |
+| Interrupted transaction before the COMMITTED header | Entries are durable but invisible; the previous committed state survives and replay does nothing. |
+| Interrupted transaction after the COMMITTED header | The next mount replays the committed entries before reading any tree block. |
+| Torn newest journal header | Mount falls back to the previous applied commit and logs the fallback. |
+| Corrupt superblock | Mount fails with `Superblock validation failed`; the device is not written. |
+| Corrupt metadata tree block | Node/tree validation fails at mount with a diagnostic; the device is not written. |
+| Corrupt file data block | The read fails its BLAKE2b `EXTENT_CSUM` check and returns no bytes; unrelated files remain readable. |
+
+The crash hook writes and syncs the journal entries before halting, so the
+pre-commit and post-commit cases differ only in whether the COMMITTED header
+reached the device. Blocks freed by a transaction are not reused before that
+point, which is why an interrupted update leaves the previous generation intact.
+Physical-media writes remain disabled by construction: `mount <dev> /disk rw`
+requires the NovaT `NVTALLOC` allocator state block, which only the disposable
+fixtures carry. Hardware power-loss validation remains H0/H1 work.
+
+### 7.5 Btrfs Features
 
 - **Superblock** — Parsing and validation with BLAKE2B checksum
 - **B-tree Navigation** — Tree search, lower-bound, leaf iteration

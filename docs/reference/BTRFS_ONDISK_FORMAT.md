@@ -575,7 +575,51 @@ The host independently resolves the file by name, reconstructs its extents,
 verifies every data checksum against the checksum tree, compares the bytes, and
 requires the allocator generation to advance.
 
-## 12. Verified Behaviour
+## 12. Durability and Crash Recovery (NovaT S4)
+
+S4 does not add a new on-disk structure. It defines how the S1 journal, S2
+mutation path, and S3 data path behave under interruption and when media is
+corrupt, and it adds a test-only control block outside the Btrfs format to select
+a scenario and boot phase.
+
+`make storage-crash-test` places a 24-byte `NVTS4CTL` record at offset `0x1F000`
+(between the primary superblock and the journal, outside every chunk and outside
+the journal): magic, version, scenario, phase, reserved. The kernel finds the fixture by scanning block devices
+for that record, so the selector still works when the superblock is deliberately
+corrupted. The crash hook in `btrfs_trans.c` writes and syncs every journal entry
+and then halts the CPU either before or after the COMMITTED header; the host kills
+QEMU and inspects the image.
+
+| Injected failure | On-disk result | Recovery |
+| ---------------- | -------------- | -------- |
+| Interruption before the COMMITTED header | Entry payloads are durable but the previous header still names the last applied transaction | Replay ignores the incomplete transaction; the previous committed data survives |
+| Interruption after the COMMITTED header | The transaction is durable and not yet applied | Mount replays all entries before reading any tree block |
+| Torn newest header | The newest checksum no longer validates | Mount uses the previous applied commit and logs the fallback |
+| Corrupt superblock | Superblock checksum fails before replay | Mount rejects the image; the device is not written |
+| Corrupt metadata tree block | Node checksum or owner/level validation fails | Mount rejects the image; the device is not written |
+| Corrupt data block | Data sector no longer matches its `EXTENT_CSUM` digest | The read fails and returns no bytes; unrelated files stay readable |
+
+### Recovery procedure
+
+1. Boot from the read-only loader media. Normal boot never mounts a data device
+   as root; `mount <dev> /disk rw` is the only write path.
+2. A committed journal is replayed before tree validation. A torn newest header
+   falls back to the previous applied commit.
+3. If the superblock, chunk tree, filesystem tree, or checksum tree fails
+   validation, mount returns an error and leaves the device untouched. Capture
+   the `[btrfs]` diagnostic and stop.
+4. If a data checksum fails, do not use the returned bytes; the read reports the
+   mismatch and other files remain accessible.
+5. Freed blocks are not reused before the commit point, so an interrupted
+   transaction preserves the previous generation.
+6. There is no fsck or repair path. Copy the diagnostic output and image for
+   offline analysis; do not mount a rejected image read-write.
+
+The control block, crash hook, and scenario dispatch are test-only and are not
+part of the on-disk format. Physical power loss and physical media remain
+unverified; the matrix uses QEMU/TCG and a host-side process kill.
+
+## 13. Verified Behaviour
 
 `make btrfs-test` builds a `BTRFS_TEST=1` image, generates one valid fixture and
 four fault-injected variants, and drives the shell through the QEMU monitor. It
@@ -613,9 +657,14 @@ allocator/superblock generation check.
 writable fixture, an independent host-side data/checksum walk, and an
 allocator/generation check.
 
+`make storage-crash-test` is described in section 12: seven scenarios (three boots
+for the durability cycle, two each for the pre-commit interruption, post-commit
+replay, torn-header fallback, and corrupt data block, and one each for the corrupt
+superblock and metadata tree) with a host-side image check between boots.
+
 ---
 
-## 13. Limitations
+## 14. Limitations
 
 | Aspect                                | Behaviour                                                                            |
 | ------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -630,10 +679,12 @@ allocator/generation check.
 | `..` resolution                       | Only the root directory can be revisited; parent links are not read                  |
 | Mount point                           | Fixed VFS prefix (`/disk` by default); the normal boot does not mount Btrfs as `/`   |
 | Physical media                        | Verified only against raw fixture images on QEMU AHCI                                |
+| Crash matrix                          | QEMU/TCG with host-side process kills; no physical power-cut or hardware validation    |
+| Repair                                | No fsck or repair path; corrupt metadata is rejected and the image is left untouched   |
 
 ---
 
-## 14. References
+## 15. References
 
 - [Btrfs on-disk format](https://btrfs.readthedocs.io/en/latest/btrfs-dev.html)
 - [Btrfs Wiki – Disk Format](https://btrfs.wiki.kernel.org/index.php/Disk_Format)
@@ -644,17 +695,19 @@ allocator/generation check.
   `kernel/fs/btrfs/btrfs_mutate.c`, `kernel/fs/btrfs/btrfs_data.c`,
   `kernel/fs/btrfs/btrfs_selftest.c`, `kernel/fs/btrfs/btrfs_trans_selftest.c`,
   `kernel/fs/btrfs/btrfs_mutate_selftest.c`,
-  `kernel/fs/btrfs/btrfs_data_selftest.c`
+  `kernel/fs/btrfs/btrfs_data_selftest.c`,
+  `kernel/fs/btrfs/btrfs_crash_selftest.c`
 - `scripts/shell/btrfs-test.sh`, `scripts/shell/btrfs-trans-test.sh`,
   `scripts/shell/btrfs-mutate-test.sh`, `scripts/shell/btrfs-data-test.sh`,
-  `scripts/python/create-btrfs-fixture.py`
+  `scripts/shell/storage-crash-test.sh`, `scripts/python/create-btrfs-fixture.py`
 
 ---
 
-## 15. Revision History
+## 16. Revision History
 
 | Date       | Changes                                                                                                                                                                                                                          |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-06 | Added section 12: the S4 durability matrix (test-only `NVTS4CTL` control block, crash hook before/after the COMMITTED header, interruption/corruption outcomes, and the recovery procedure) and the `make storage-crash-test` evidence; renumbered the later sections |
 | 2026-12-05 | Added section 11: the S3 file data path (read-modify-write, 4 KiB block journaling, BLAKE2b `EXTENT_CSUM` items, checksum-tree pruning, commit order, truncate bounds, and the `make btrfs-data-test` evidence); updated the overview, limitations, and references |
 | 2026-12-04 | Added section 10: S2 metadata mutation (rebuild algorithm, `NVTALLOC` allocator state block, items written, commit/rollback order, and the `make btrfs-mutate-test` evidence); updated the overview, limitations, and references |
 | 2026-12-03 | Added section 9: the S1 block-level redo journal in the reserved first megabyte (header/entry layout, alternating slots, commit protocol, crash table, limits) and the `make btrfs-trans-test` evidence                          |

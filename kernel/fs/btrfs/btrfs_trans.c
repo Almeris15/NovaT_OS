@@ -408,8 +408,60 @@ uint64_t btrfs_journal_sequence(void) {
 }
 
 #if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
-    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST) || \
+    (defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST)
 int btrfs_journal_commit_test(int apply) {
     return journal_commit_internal(apply ? 1 : 0);
+}
+#endif
+
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+static void __attribute__((noreturn)) journal_crash_halt(void) {
+    /* Model an interrupted power supply: the CPU stops before any later write
+     * can reach the device. The test harness kills QEMU once it sees the
+     * marker, so the on-disk image reflects exactly the injected point. */
+    for (;;) {
+        __asm__ __volatile__("cli; hlt");
+    }
+}
+
+int btrfs_journal_crash_commit(int point) {
+    if (pending_count == 0) return 0;
+    if (point != BTRFS_JOURNAL_CRASH_BEFORE_COMMIT &&
+        point != BTRFS_JOURNAL_CRASH_AFTER_COMMIT) {
+        return -1;
+    }
+
+    uint64_t sequence = last_sequence + 1;
+    for (int i = 0; i < pending_count; i++) {
+        if (journal_write_entry(i) != 0) {
+            serial_printf("[btrfs] journal: entry %d write failed\n", i);
+            return -1;
+        }
+    }
+    /* Entries are durable before the decision point, so the only difference
+     * between the two cases is the COMMITTED header. */
+    if (block_sync(btrfs_fs.device) != 0) {
+        serial_puts("[btrfs] journal: crash-point sync failed\n");
+        return -1;
+    }
+
+    if (point == BTRFS_JOURNAL_CRASH_BEFORE_COMMIT) {
+        serial_printf("[btrfs-storage-crash-test] CRASH_BEFORE_COMMIT "
+                      "entries=%d\n", pending_count);
+        journal_crash_halt();
+    }
+
+    if (journal_write_header(BTRFS_JOURNAL_STATE_COMMITTED,
+                             (uint32_t)pending_count, sequence) != 0) {
+        return -1;
+    }
+    last_sequence = sequence;
+    journal_state = BTRFS_JOURNAL_STATE_COMMITTED;
+    serial_printf("[btrfs] journal: committed sequence=%llu entries=%d\n",
+                  (unsigned long long)sequence, pending_count);
+    serial_printf("[btrfs-storage-crash-test] CRASH_AFTER_COMMIT entries=%d\n",
+                  pending_count);
+    journal_crash_halt();
 }
 #endif

@@ -470,6 +470,11 @@ void kmain_init(const boot_params_t* boot_params) {
     btrfs_data_selftest_run();
 #endif
 
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+    serial_puts("[init] running storage crash self-test\n");
+    btrfs_crash_selftest_run();
+#endif
+
     /* Btrfs is registered with VFS but not mounted as root in normal boot.
      * Per AGENTS.md: "Btrfs parsing and /mem code are not integrated as a
      * verified mounted filesystem in normal boot." Writes go to /mem overlay. */

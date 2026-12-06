@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-06
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -42,9 +42,10 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
     - [S3 — Data path](#s3--data-path)
     - [S4 — Durability](#s4--durability)
     - [Crash Recovery Plan](#crash-recovery-plan)
-      - [Current State (S0–S3)](#current-state-s0s3)
-      - [Required Before S4 (Durability Gate)](#required-before-s4-durability-gate)
+      - [Current State (S0–S4)](#current-state-s0s4)
+      - [Durability Follow-up (Hardware)](#durability-follow-up-hardware)
       - [G6 Storage Crash Test Requirements](#g6-storage-crash-test-requirements)
+      - [Recovery Procedure](#recovery-procedure)
   - [U — Userland](#u--userland)
     - [U0 — Static user model](#u0--static-user-model)
     - [U1 — Dynamic linking (deferred start)](#u1--dynamic-linking-deferred-start)
@@ -75,7 +76,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; not mounted as root
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; S4/G6 durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; not mounted as root; physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
@@ -179,19 +180,20 @@ Parallel work:
 | G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, and corrupt/unsupported rejection without panic |
 | G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
 | G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, and host-side data/checksum verification on a disposable writable fixture |
-| G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
+| G6 Storage durability | `make storage-crash-test` | Active | Create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and superblock/data/tree corruption rejection |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d, G8 Secure Boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
-`make btrfs-mutate-test`, `make btrfs-data-test`, `make usb-test`, and
-`make secureboot-test`. The remaining gates are added when their targets exist.
+`make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+`make usb-test`, and `make secureboot-test`. The remaining gates are added when
+their targets exist.
 
 ## CI Test Coverage Mapping
 
@@ -207,6 +209,7 @@ input/enumeration baseline on every push: build and toolchain-lock check, then o
 | btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
+| storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
@@ -555,40 +558,83 @@ state remains the allocation record; the journal is not a Btrfs log tree.
 
 ### S4 — Durability
 
-**State:** Not started.
+**State:** Implemented and covered by `make storage-crash-test` (G6). The gate
+drives seven scenarios over disposable `NVTALLOC` fixtures, selecting the
+scenario and boot phase through a control block in the fixture's reserved
+pre-journal area (0x1F000). The host kills QEMU at each injected interruption and
+independently verifies the on-disk trees, journal state, data checksums, and
+superblock generation between boots.
 
-- [ ] create/read/update/reboot cycle.
-- [ ] Power-loss-like interruption matrix.
-- [ ] Corruption detection and a documented recovery strategy.
-- [ ] Keep physical-media writes disabled until this gate passes.
+- [x] create/read/update/reboot cycle: three cold boots create pattern A, read it
+  back and update to pattern B, then read B after another reboot.
+- [x] Power-loss-like interruption matrix: interrupt before the journal COMMITTED
+  header (the previous committed data survives), interrupt after it (the next
+  mount replays the update), and tear the newest header (mount falls back to the
+  previous applied commit).
+- [x] Corruption detection and a documented recovery strategy: a corrupt
+  superblock or metadata tree block is rejected at mount with diagnostics, and a
+  corrupt data block fails its BLAKE2b checksum on read while unrelated files
+  remain readable. Recovery is automatic journal replay or header fallback;
+  otherwise the image is left untouched and read-only.
+- [x] Physical-media writes stay disabled: a read-write mount requires the NovaT
+  `NVTALLOC` allocator state block, which only the disposable fixtures carry, so a
+  standard `mkfs.btrfs` image (and therefore physical media) mounts read-only.
 
-**Acceptance:** Planned G6 passes; recovery behavior is defined for every injected
-failure.
+**Acceptance:** `make storage-crash-test` passes; every injected failure has a
+defined recovery. Physical-media power loss remains H0/H1 work and is not claimed
+by this gate.
+
+**Limits:** The matrix runs under QEMU/TCG with host-side process kills rather
+than a physical power cut; the control block is a test device outside the on-disk
+format; and the journal is not a Btrfs log tree.
 
 ### Crash Recovery Plan
 
-#### Current State (S0–S3)
+#### Current State (S0–S4)
 
 - **Persistent redo journal:** `btrfs_trans.c` writes block images and checksums to the reserved first-megabyte area, then commits with a synced header; replay runs before tree validation
 - **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
 - **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
 - **Data path:** `btrfs_data.c` rewrites a file's 4 KiB data blocks with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
+- **Durability matrix:** `make storage-crash-test` interrupts a real data transaction before and after the COMMITTED header, tears the newest header, and corrupts the superblock, metadata, and data blocks; the host verifies the surviving on-disk state and the kernel verifies recovery or safe rejection on reboot
 - **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
 - **Metadata consistency:** Checksums verify data integrity but cannot repair corrupted trees
 
-#### Required Before S4 (Durability Gate)
+#### Durability Follow-up (Hardware)
 
 1. [x] Implement journal persistence with a dedicated journal and replay on mount (S1).
 2. [x] Add crash-injection harness: stop at the commit point, kill QEMU, replay, and test torn-header recovery.
 3. [x] Define abort/rollback path for partial transactions.
-4. [ ] Validate recovery on hardware after injected power loss.
+4. [ ] Validate recovery on hardware after injected power loss. This is H0/H1
+   work; the S4 software gate runs under QEMU/TCG and does not claim physical
+   power-loss behavior.
 
 #### G6 Storage Crash Test Requirements
 
-- Write to fixture, reboot, verify data survives
-- Inject commit interruption (kill QEMU during write)
-- Corrupt image and verify safe rejection with diagnostic output
-- Document recovery procedure in release notes
+- [x] Write to fixture, reboot, verify data survives (`make storage-crash-test` scenario 1).
+- [x] Inject commit interruption (kill QEMU during write; before and after the
+  commit point, plus torn-header fallback; scenarios 2-4).
+- [x] Corrupt image and verify safe rejection with diagnostic output (superblock,
+  metadata tree, and data checksum; scenarios 5-7).
+- [x] Document recovery procedure in release notes (see below and
+  [`reference/BTRFS_ONDISK_FORMAT.md`](reference/BTRFS_ONDISK_FORMAT.md) §12).
+
+#### Recovery Procedure
+
+1. Boot from the read-only loader media. Normal boot never mounts a data device
+   as root; `mount <dev> /disk rw` is the only write path.
+2. A committed journal is replayed before any tree block is read. If the newest
+   header is torn, mount falls back to the previous applied commit and logs
+   `newest header is torn, using the previous commit`.
+3. If the superblock, chunk tree, filesystem tree, or checksum tree fails
+   validation, mount returns an error and leaves the device untouched; the shell
+   continues to run. Read the `[btrfs]` diagnostic and stop.
+4. If a data checksum fails, the read returns an error and no bytes from that
+   sector are returned; unrelated files remain accessible.
+5. Blocks freed by a transaction are not reused until the commit point is
+   durable, so an interrupted transaction leaves the previous generation intact.
+6. There is no fsck or repair path. Copy the diagnostic output and the image for
+   offline analysis; do not mount a rejected image read-write.
 
 ## U — Userland
 
@@ -709,8 +755,8 @@ Features deferred beyond current release scope, each with entry criteria:
 
 | Track | Feature | Entry Criteria | Target | Blocker |
 | ------- | --------- | ---------------- | -------- | --------- |
-| D-BTRFS-ADV | Btrfs snapshots | S4 durability gate pass | Post-S4 | No crash recovery yet |
-| D-BTRFS-ADV | Compression algorithm | S4 durability gate pass | Post-S4 | Extent tree and crash matrix pending |
+| D-BTRFS-ADV | Btrfs snapshots | S4 durability gate (met 2026-12-06) | Post-S4 | Not started; extent tree and repair path first |
+| D-BTRFS-ADV | Compression algorithm | S4 durability gate (met 2026-12-06) | Post-S4 | Extent tree and repair path first |
 | D-BTRFS-ADV | RAID5/10 support | Single-device writes verified | Post-S4 | Block layer limits |
 | D-BTRFS-ADV | Encryption layer | Secure Boot (T0) pass | Anytime | Security model first |
 | D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
@@ -811,6 +857,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. |
 | 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
 | 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
 | 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |

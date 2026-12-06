@@ -41,6 +41,7 @@ BTRFS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-test
 BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
 BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
+STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -128,6 +129,10 @@ BTRFS_DATA_TEST ?= 0
 ifneq ($(filter 0 1,$(BTRFS_DATA_TEST)),$(BTRFS_DATA_TEST))
 $(error BTRFS_DATA_TEST must be 0 or 1)
 endif
+STORAGE_CRASH_TEST ?= 0
+ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
+$(error STORAGE_CRASH_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -158,6 +163,7 @@ CFLAGS += -DBTRFS_TEST=$(BTRFS_TEST)
 CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
 CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
+CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -182,7 +188,8 @@ FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
 	$(FS_DIR)/btrfs/btrfs_data.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
-	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c
+	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
+	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
@@ -343,6 +350,8 @@ RECORD_VERSIONS_BTRFS_TRANS_TEST = BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' $(R
 RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -694,6 +703,18 @@ btrfs-data-test:
 	@$(MAKE) BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' BTRFS_DATA_TEST=1 all
 	@TEST_TARGET=btrfs-data-test $(RECORD_VERSIONS_BTRFS_DATA_TEST)
 	@BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_DATA_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-data-test.sh
+
+# S4 durability / G6 storage crash test. Rebuilds with STORAGE_CRASH_TEST=1 and
+# drives a multi-boot power-loss matrix over disposable writable fixtures:
+# create/read/update/reboot, interruptions before and after the journal commit
+# point, a torn newest journal header, and safe rejection of corrupt superblock,
+# data, and metadata tree blocks. Every injected failure has a defined recovery
+# and the host checks the on-disk image between boots.
+.PHONY: storage-crash-test
+storage-crash-test:
+	@$(MAKE) BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' STORAGE_CRASH_TEST=1 all
+	@TEST_TARGET=storage-crash-test $(RECORD_VERSIONS_STORAGE_CRASH_TEST)
+	@BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_CRASH_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-crash-test.sh
 
 # T0 Secure Boot gate. The build signs the kernel with the project key and
 # compiles the matching public key into the loader; the loader verifies the
