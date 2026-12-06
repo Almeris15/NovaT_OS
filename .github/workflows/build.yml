@@ -114,6 +114,9 @@ jobs:
           - name: TPM TIS/CRB (make tpm-test)
             target: tpm-test
             timeout: 20
+          - name: Measured boot (make measured-boot-test)
+            target: measured-boot-test
+            timeout: 30
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -155,6 +158,7 @@ jobs:
             build/btrfs-data-test/log/
             build/storage-crash-test/log/
             build/tpm-test/log/
+            build/measured-boot-test/log/
           retention-days: 7
 
   release:

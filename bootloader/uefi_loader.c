@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "kernel/boot/boot_contract.h"
+#include "kernel/boot/tcg2_eventlog.h"
 /* Project-owned public key compiled into the loader image. The build generates
  * this header from the signing key (`scripts/python/novat-sign.py`), so a
  * loader can never be built without a trusted key to check the kernel against. */
@@ -8,6 +9,7 @@
 #define EFIAPI __attribute__((ms_abi))
 #define EFI_ERROR_BIT (1ULL << 63)
 #define EFI_BUFFER_TOO_SMALL (EFI_ERROR_BIT | 5U)
+#define EFI_NOT_FOUND (EFI_ERROR_BIT | 14U)
 #define EFI_PAGE_SIZE 4096U
 #define EFI_ALLOCATE_MAX_ADDRESS 1U
 #define EFI_ALLOCATE_ADDRESS 2U
@@ -21,6 +23,7 @@
 #define UEFI_MAX_ADDRESS 0xFFFFFFFFULL
 #define UEFI_PAGE_TABLE_COUNT 6U
 #define UEFI_STACK_PAGES 4U
+#define TCG2_EVENT_LOG_FORMAT_TCG_2 2U
 
 #ifndef KERNEL_IMAGE_SIZE
 #error KERNEL_IMAGE_SIZE must be supplied by the build
@@ -60,6 +63,30 @@ typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(
     EFI_HANDLE, EFI_GUID*, void**);
 typedef EFI_STATUS (EFIAPI *EFI_EXIT_BOOT_SERVICES)(EFI_HANDLE, uint64_t);
 typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(EFI_GUID*, void*, void**);
+typedef struct __attribute__((packed)) {
+    uint32_t header_size;
+    uint16_t header_version;
+    uint32_t pcr_index;
+    uint32_t event_type;
+} EFI_TCG2_EVENT_HEADER;
+typedef struct __attribute__((packed)) {
+    uint32_t size;
+    EFI_TCG2_EVENT_HEADER header;
+    uint8_t event[1];
+} EFI_TCG2_EVENT;
+typedef EFI_STATUS (EFIAPI *EFI_TCG2_GET_EVENT_LOG)(
+    void*, uint32_t, uint64_t*, uint64_t*, uint8_t*);
+typedef EFI_STATUS (EFIAPI *EFI_TCG2_HASH_LOG_EXTEND_EVENT)(
+    void*, uint64_t, uint64_t, uint64_t, EFI_TCG2_EVENT*);
+typedef struct {
+    void* get_capability;
+    EFI_TCG2_GET_EVENT_LOG get_event_log;
+    EFI_TCG2_HASH_LOG_EXTEND_EVENT hash_log_extend_event;
+    void* submit_command;
+    void* get_active_pcr_banks;
+    void* set_active_pcr_banks;
+    void* get_result_of_set_active_pcr_banks;
+} EFI_TCG2_PROTOCOL;
 
 typedef struct {
     EFI_TABLE_HEADER header;
@@ -240,6 +267,15 @@ static EFI_GUID file_system_guid = {
 };
 static EFI_GUID file_info_guid = {
     0x09576E92, 0x6D3F, 0x11D2, {0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}
+};
+static EFI_GUID tcg2_protocol_guid = {
+    0x607F766C, 0x7455, 0x42BE, {0x93, 0x0B, 0xE4, 0xD7, 0x6D, 0xB2, 0x72, 0x0F}
+};
+static EFI_GUID acpi20_table_guid = {
+    0x8868E871, 0xE4F1, 0x11D3, {0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81}
+};
+static EFI_GUID acpi10_table_guid = {
+    0xEB9D2D30, 0x2D88, 0x11D3, {0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D}
 };
 
 static EFI_SYSTEM_TABLE* system_table;
@@ -668,6 +704,137 @@ static void zero_bytes(void* memory, uint64_t size) {
     for (uint64_t i = 0; i < size; ++i) bytes[i] = 0;
 }
 
+static int guid_equal(const EFI_GUID* left, const EFI_GUID* right) {
+    if (left->a != right->a || left->b != right->b || left->c != right->c) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < sizeof(left->d); ++i) {
+        if (left->d[i] != right->d[i]) return 0;
+    }
+    return 1;
+}
+
+static uint32_t find_acpi_rsdp(EFI_SYSTEM_TABLE* st) {
+    EFI_CONFIGURATION_TABLE* tables = st->configuration_table;
+    if (!tables) return 0;
+    for (uint64_t i = 0; i < st->number_of_table_entries; ++i) {
+        if (guid_equal(&tables[i].guid, &acpi20_table_guid)) {
+            uint64_t address = (uint64_t)(uintptr_t)tables[i].table;
+            if (address != 0 && address <= UINT32_MAX) return (uint32_t)address;
+        }
+    }
+    for (uint64_t i = 0; i < st->number_of_table_entries; ++i) {
+        if (guid_equal(&tables[i].guid, &acpi10_table_guid)) {
+            uint64_t address = (uint64_t)(uintptr_t)tables[i].table;
+            if (address != 0 && address <= UINT32_MAX) return (uint32_t)address;
+        }
+    }
+    return 0;
+}
+
+static int tcg2_event_log_size(const uint8_t* log, uint64_t last_entry,
+                               uint32_t* size_out) {
+    uint64_t base = (uint64_t)(uintptr_t)log;
+    if (!log || !size_out || last_entry < base ||
+        last_entry - base >= TCG2_EVENT_LOG_MAX_SIZE) return 0;
+    uint32_t last_offset = (uint32_t)(last_entry - base);
+    if (last_offset == 0) return 0;
+
+    tcg2_event_algorithm_t algorithms[TCG2_EVENT_LOG_MAX_ALGORITHMS];
+    uint32_t algorithm_count = 0;
+    uint32_t first_entry_size = 0;
+    if (!tcg2_parse_spec_id(log, last_offset + 1U, algorithms,
+                            &algorithm_count, &first_entry_size)) return 0;
+
+    uint32_t offset = first_entry_size;
+    while (offset <= last_offset) {
+        tcg2_event_view_t view;
+        if (!tcg2_parse_event2(log + offset,
+                               TCG2_EVENT_LOG_MAX_SIZE - offset,
+                               algorithms, algorithm_count, &view)) return 0;
+        if (offset == last_offset) {
+            *size_out = offset + view.record_size;
+            return *size_out <= TCG2_EVENT_LOG_MAX_SIZE;
+        }
+        if (offset > last_offset ||
+            view.record_size > last_offset - offset) return 0;
+        offset += view.record_size;
+    }
+    return 0;
+}
+
+static int prepare_tcg2_handoff(EFI_BOOT_SERVICES* bs, const void* kernel,
+                                uint64_t kernel_size, uint64_t* log_address,
+                                uint32_t* log_size) {
+    EFI_TCG2_PROTOCOL* protocol = 0;
+    EFI_STATUS status = bs->locate_protocol(
+        &tcg2_protocol_guid, 0, (void**)&protocol);
+    if (status == EFI_NOT_FOUND) {
+        print_ascii("NovaT UEFI loader: TCG2 unavailable; measured boot disabled\r\n");
+        return 1;
+    }
+    if (status != 0 || !protocol || !protocol->get_event_log ||
+        !protocol->hash_log_extend_event) {
+        fail("invalid TCG2 protocol", status);
+        return 0;
+    }
+
+    uint8_t event_storage[sizeof(uint32_t) + sizeof(EFI_TCG2_EVENT_HEADER) +
+                          sizeof(TCG2_LOADER_EVENT) - 1U];
+    EFI_TCG2_EVENT* event = (EFI_TCG2_EVENT*)event_storage;
+    event->size = (uint32_t)(sizeof(uint32_t) +
+                            sizeof(EFI_TCG2_EVENT_HEADER) +
+                            sizeof(TCG2_LOADER_EVENT) - 1U);
+    event->header.header_size = sizeof(EFI_TCG2_EVENT_HEADER);
+    event->header.header_version = 1U;
+    event->header.pcr_index = TCG2_PCR_LOADER;
+    event->header.event_type = TCG2_EV_EFI_ACTION;
+    for (uint32_t i = 0; i < sizeof(TCG2_LOADER_EVENT) - 1U; ++i) {
+        event->event[i] = (uint8_t)TCG2_LOADER_EVENT[i];
+    }
+    status = protocol->hash_log_extend_event(
+        protocol, 0, (uint64_t)(uintptr_t)kernel, kernel_size, event);
+    if (status != 0) {
+        fail("kernel image measurement failed", status);
+        return 0;
+    }
+
+    uint64_t firmware_log = 0;
+    uint64_t last_entry = 0;
+    uint8_t truncated = 0;
+    status = protocol->get_event_log(
+        protocol, TCG2_EVENT_LOG_FORMAT_TCG_2,
+        &firmware_log, &last_entry, &truncated);
+    if (status != 0 || !firmware_log || truncated) {
+        fail("TCG2 event log unavailable or truncated", status);
+        return 0;
+    }
+
+    uint32_t used_size = 0;
+    if (!tcg2_event_log_size((const uint8_t*)(uintptr_t)firmware_log,
+                             last_entry, &used_size)) {
+        fail("invalid or oversized TCG2 event log", 0);
+        return 0;
+    }
+
+    uint64_t allocation_size = TCG2_EVENT_LOG_MAX_SIZE;
+    uint64_t pages = allocation_size / EFI_PAGE_SIZE;
+    void* copy = 0;
+    if (!allocate_pages(bs, EFI_ALLOCATE_MAX_ADDRESS, UEFI_MAX_ADDRESS,
+                        pages, &copy)) {
+        fail("cannot preserve TCG2 event log", 0);
+        return 0;
+    }
+    for (uint32_t i = 0; i < used_size; ++i) {
+        ((uint8_t*)copy)[i] = ((const uint8_t*)(uintptr_t)firmware_log)[i];
+    }
+
+    *log_address = (uint64_t)(uintptr_t)copy;
+    *log_size = used_size;
+    print_ascii("NovaT UEFI loader: kernel measured into PCR 4\r\n");
+    return 1;
+}
+
 static void print_number(uint64_t value) {
     EFI_CHAR16 wide[24];
     char digits[24];
@@ -907,6 +1074,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     }
     print_ascii("NovaT UEFI loader: kernel signature verified\r\n");
 
+    uint64_t tcg2_log_address = 0;
+    uint32_t tcg2_log_size = 0;
+    if (!prepare_tcg2_handoff(bs, kernel, KERNEL_IMAGE_SIZE,
+                              &tcg2_log_address, &tcg2_log_size)) {
+        return 1;
+    }
+
     uint64_t page_table = setup_page_tables(bs);
     if (!page_table) return fail("cannot allocate page tables", 1);
     void* parameters_pages = 0;
@@ -963,11 +1137,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     parameters->kernel_memory_end = KERNEL_MEMORY_END;
     parameters->kernel_entry = KERNEL_ENTRY;
     parameters->boot_source = BOOT_SOURCE_UEFI;
-    parameters->reserved = 0;
+    parameters->acpi_rsdp = find_acpi_rsdp(st);
     /* The loader verified this blob against the trusted key before it left boot
-     * services; the kernel re-validates the record's bounds. `tcg2_event_log`
-     * stays zeroed: the event log arrives with T2. GOP data is captured before
-     * boot services exit. */
+     * services; the kernel re-validates the record's bounds. */
     parameters->signature.present = 1;
     parameters->signature.algorithm = BOOT_SIG_ALG_RSA2048_SHA256;
     parameters->signature.image_base = UEFI_KERNEL_START;
@@ -975,6 +1147,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
     parameters->signature.signature = (uint64_t)(uintptr_t)signature_blob;
     parameters->signature.signature_size = BOOT_SIG_BLOB_SIZE;
     parameters->signature.reserved = 0;
+    parameters->tcg2_event_log = tcg2_log_address;
+    parameters->tcg2_event_log_size = tcg2_log_size;
+    parameters->tcg2_event_log_format =
+        tcg2_log_size ? BOOT_EVENTLOG_FORMAT_TCG2_SHA256
+                      : BOOT_EVENTLOG_FORMAT_NONE;
     fill_framebuffer_info(bs, &parameters->fb);
 
     print_ascii("NovaT UEFI loader: exiting boot services\r\n");

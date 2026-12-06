@@ -15,15 +15,17 @@
 static vfs_filesystem_t* registered_fs[VFS_MAX_FILESYSTEMS];
 static int fs_count = 0;
 
-/* Simple in-memory filesystem under the path prefixes "/mem" (writable) and
- * "/bin" (populated from the embedded user-program archive at boot). */
+/* Simple in-memory filesystem under "/mem", "/bin", and read-only "/sys". */
 #define MEMFS_MAX_FILES 64
 #define MEMFS_PATH_PREFIX "/mem/"
 #define MEMFS_BIN_PREFIX "/bin/"
+#define MEMFS_SYS_PREFIX "/sys/"
 
 static int memfs_is_path(const char* path) {
     return path && (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0 ||
-                    strncmp(path, MEMFS_BIN_PREFIX, 5) == 0);
+                    strncmp(path, MEMFS_BIN_PREFIX, 5) == 0 ||
+                    strncmp(path, MEMFS_SYS_PREFIX, 5) == 0 ||
+                    strcmp(path, "/sys") == 0);
 }
 
 int vfs_is_memfs_path(const char* path) {
@@ -319,6 +321,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
         if (vfs_open_table[fd].is_memfs) {
             memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
             if (f->is_dir) return -1;
+            if (!(f->mode & 0222U)) return -1;
             uint32_t newsize = vfs_open_table[fd].pos + size;
             if (newsize < vfs_open_table[fd].pos || newsize < size) return -1;
             uint8_t* nd = (uint8_t*)malloc(newsize);
@@ -365,7 +368,8 @@ int vfs_stat(const char* path, vfs_stat_t* stat) {
             }
         }
         if (strcmp(path, "/mem") == 0 || strcmp(path, "/mem/") == 0 ||
-            strcmp(path, "/bin") == 0 || strcmp(path, "/bin/") == 0) {
+            strcmp(path, "/bin") == 0 || strcmp(path, "/bin/") == 0 ||
+            strcmp(path, "/sys") == 0 || strcmp(path, "/sys/") == 0) {
             memset(stat, 0, sizeof(*stat));
             stat->mode = VFS_TYPE_DIR | 0755;
             stat->nlink = 1;

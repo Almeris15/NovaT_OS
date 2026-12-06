@@ -30,6 +30,7 @@
 #include <exec/elf.h>
 #include <exec/user_archive.h>
 #include <boot/boot_contract.h>
+#include <boot/measured_boot.h>
 #include <drivers/acpi.h>
 #include <drivers/tpm.h>
 #include <drivers/pci.h>
@@ -383,7 +384,16 @@ void kmain_init(const boot_params_t* boot_params) {
 
     /* Initialize ACPI platform discovery (Milestone 3) */
     serial_puts("[init] about to acpi_init\n");
-    acpi_init();
+    if (boot_params && boot_params->acpi_rsdp) {
+        rsdp_v2_t* rsdp =
+            (rsdp_v2_t*)(uintptr_t)boot_params->acpi_rsdp;
+        serial_printf("[acpi] RSDP handoff=%x revision=%u length=%u\n",
+                      (unsigned)boot_params->acpi_rsdp,
+                      (unsigned)rsdp->revision, (unsigned)rsdp->length);
+        acpi_init_with_rsdp(rsdp);
+    } else {
+        acpi_init();
+    }
     serial_puts("[init] acpi_init done\n");
 
     serial_puts("[init] about to tpm_init\n");
@@ -496,6 +506,7 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] about to memfs_register_vfs\n");
     memfs_register_vfs();
     serial_puts("[init] memfs_register_vfs\n");
+    measured_boot_init(boot_params);
     serial_puts("[init] about to user_archive_init\n");
     user_archive_init();
     serial_puts("[init] user_archive_init done\n");

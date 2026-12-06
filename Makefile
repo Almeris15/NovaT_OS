@@ -43,6 +43,7 @@ BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
 STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
 TPM_TEST_BUILD_DIR ?= $(BUILD_DIR)/tpm-test
+MEASURED_BOOT_TEST_BUILD_DIR ?= $(BUILD_DIR)/measured-boot-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -196,6 +197,7 @@ FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
+BOOT_SRCS := $(KERNEL_DIR)/boot/measured_boot.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
@@ -220,7 +222,7 @@ C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
 	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
-C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
+C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
 endif
 
@@ -360,6 +362,8 @@ RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(REC
 RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_TPM_TEST = BUILD_DIR='$(TPM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_MEASURED_BOOT_TEST = BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -533,6 +537,10 @@ $(BUILD_DIR)/%.o: $(IPC_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] ✓ Compiled successfully"
 
 $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(KERNEL_DIR)/boot/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
@@ -788,7 +796,7 @@ set -e; \
 endef
 
 $(UEFI_APP): $(KERNEL_BIN) $(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h \
+	kernel/boot/boot_contract.h kernel/boot/tcg2_eventlog.h \
 	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
@@ -806,7 +814,8 @@ UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi
 
 $(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) $(KERNEL_SIG) \
 	$(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
+	kernel/boot/boot_contract.h kernel/boot/tcg2_eventlog.h \
+	scripts/python/fix-efi-object-relocs.py \
 	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
@@ -829,6 +838,15 @@ uefi-smoke-test: $(UEFI_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(UEFI_IMG)' QEMU='$(QEMU)' \
 	  OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/uefi-smoke-test.sh
+
+.PHONY: measured-boot-test
+measured-boot-test:
+	@$(MAKE) BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' uefi-image
+	@TEST_TARGET=measured-boot-test $(RECORD_VERSIONS_MEASURED_BOOT_TEST)
+	@BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' \
+	  OS_IMG='$(MEASURED_BOOT_TEST_BUILD_DIR)/os-uefi.img' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/measured-boot-test.sh
 
 .PHONY: build-log
 build-log:

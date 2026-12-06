@@ -228,7 +228,7 @@ static void cmd_cat(const char* path) {
         return;
     }
     uint64_t to_read = st.size;
-    if (to_read > 4096) to_read = 4096; /* safety */
+    if (to_read > 65536) to_read = 65536; /* bounded kernel report */
     char* buf = (char*)malloc((size_t)to_read + 1);
     if (!buf) { console_write("cat: oom\n"); return; }
     int n = vfs_read(fd, buf, (uint32_t)to_read);

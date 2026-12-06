@@ -80,7 +80,8 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
-  measured boot reserved fields unpopulated (T2)
+  UEFI measured boot is gated with `make measured-boot-test` (T2); physical TPM and
+  firmware validation remains unverified
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
 is to boot reproducibly in named virtual-machine profiles and on 2-3 named physical
@@ -161,7 +162,8 @@ Parallel work:
 - `K2a` (ATA/AHCI) after K1 → unblocks `S0`; `S1`–`S4` then run alongside H0/H1.
 - `K2b` (USB) after K1/P4 → required by H0/H1.
 - `U0` after P2 and K1; `U1` only after the U0 gate.
-- `T1`/`T2` after T0 and H0 (TPM presence is machine-dependent).
+- `T1`/`T2` after T0; QEMU/swtpm validation is independent of H0, while physical
+  TPM and firmware validation remains part of H0/H1.
 - `H2` (VM matrix) after P4; it can run earlier than physical work.
 - `R0`–`R2` never gate a release.
 
@@ -184,17 +186,17 @@ Parallel work:
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G8b TPM driver | `make tpm-test` | Active | Non-fatal no-TPM boot; TIS and CRB PCR read/extend and GetRandom against `swtpm` |
-| G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
+| G9 Measured boot | `make measured-boot-test` | Active | UEFI/OVMF firmware log plus loader PCR 4 and kernel PCR 8 events; shell dump; PCR 8 reproduces across fresh swtpm state |
 | G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-`make tpm-test`, `make usb-test`, and `make secureboot-test`. The remaining gates are added when
-their targets exist.
+`make tpm-test`, `make measured-boot-test`, `make usb-test`, and `make secureboot-test`.
+The remaining gates are added when their targets exist.
 
 ## CI Test Coverage Mapping
 
@@ -212,13 +214,12 @@ their targets exist.
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
 | storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
 | tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
+| measured-boot-test | G9 | OVMF firmware log, loader PCR 4, kernel PCR 8, sysfs shell dump, fresh-state PCR reproducibility | Event ordering, PCR extension/readback, shell dump, or reproducibility fails |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
-**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions; they validate the system rejects or recovers correctly. G9 (Measured boot) remains pending until T2 implementation completes.
-`make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, and `make usb-test`. The remaining gates are added when their
-targets exist.
+**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions;
+they validate the system rejects or recovers correctly.
 
 ## P — Platform and boot
 
@@ -704,7 +705,7 @@ compatibility is inferred from the matrix.
 - [ ] VirtualBox 7.2.22+ BIOS profile: 128 MiB, PIIX3/440FX, IDE disk, BIOS,
   ACPI + I/O APIC + HPET enabled, PIT/PS/2 fallback variants, COM1 raw file
 - [ ] KVM profile when available (requires host support and testing)
-- [ ] `swtpm` profile for T1/T2 (TPM driver implementation dependent)
+- [x] `swtpm` profile for T1/T2 (`make tpm-test` and `make measured-boot-test`)
 - [x] Additional memory sizes verified: 64, 128, 256 MiB in QEMU smoke tests
 
 **Acceptance:** Every named profile is documented and repeatable; CI runs the subset
@@ -741,16 +742,17 @@ H0/H1 and is not claimed by the QEMU gate.
 
 ### T2 — Measured boot
 
-**State:** Not started. Boot-contract v3 reserves validated `tcg2_event_log`,
-`tcg2_event_log_size`, and `tcg2_event_log_format` fields but no loader fills them.
+**State:** Implemented for UEFI/OVMF with QEMU/swtpm and gated by G9. BIOS and
+physical firmware are not verified.
 
 - [x] Loader kernel signature record field exists (P1)
-- [ ] Loader measures the kernel handoff; the kernel extends PCRs at boot
-- [ ] Populate the TCG2 event-log record from firmware, loader, and kernel
-- [ ] Event-log dump via shell `cat /sys/kernel/measured-boot/log` and serial
+- [x] Loader measures the authenticated kernel image into PCR 4
+- [x] Hand off the firmware/loader TCG2 log; kernel extends PCR 8 and appends its event
+- [x] Event-log text dump via shell `cat /sys/kernel/measured-boot/log` and serial
 
-**Acceptance:** Planned G9 passes; PCR values reproduce per machine; the event log
-lists firmware → loader → kernel in order. Requires TPM driver (T1) implementation first.
+**Acceptance:** `make measured-boot-test` verifies firmware → loader → kernel event
+ordering, shell access, and reproducible PCR 8 values across fresh swtpm states on
+the UEFI/OVMF QEMU profile. Physical firmware and TPM behavior remain unverified.
 
 ### Deferred Features Tracking
 
@@ -861,6 +863,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | Date | Decision |
 | ---- | -------- |
 | 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. |
+| 2026-12-06 | Completed T2/G9 for UEFI/OVMF: loader measures the authenticated kernel into PCR 4, the kernel extends PCR 8 and appends the TCG2 event, and the shell/serial expose a bounded log; fresh-state PCR reproducibility is tested with swtpm. BIOS and physical firmware remain unverified. |
 | 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
 | 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
 | 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |
