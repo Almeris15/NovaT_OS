@@ -27,7 +27,7 @@
 #include <drivers/xhci.h>
 #include <mm/paging.h>
 #include <mm/vmm.h>
-#include <string.h>
+#include <lib/string.h>
 
 #define XHCI_MMIO_PAGES       16          /* 64 KiB covers the register file */
 #define XHCI_CMD_TRBS         64          /* including the link TRB */

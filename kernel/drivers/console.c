@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+#include <lib/string.h>
 #include <drivers/framebuffer.h>
 #include <drivers/serial.h>
 
@@ -282,111 +282,215 @@ void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg)
 /* Simple printf-like function for debugging */
 #include <stdarg.h>
 
+/* console_printf used to write its literal text straight to the VGA/framebuffer
+ * cell, so format strings never reached the serial log while %s/%u arguments
+ * did. Route every character through the same mirroring path as console_write()
+ * so headless logs and gates see complete lines. */
+static void console_printf_char(char c) {
+    console_putchar(c);
+    if (c == '\n') serial_putc('\r');
+    serial_putc(c);
+}
+
+static void console_printf_pad(char c, int count) {
+    for (int i = 0; i < count; i++) console_printf_char(c);
+}
+
+/* Render an unsigned value most-significant digit first. Returns the number of
+ * digits written (never more than out_size - 1). */
+static int console_format_uint(char* out, int out_size, uint64_t value,
+                               unsigned base, int uppercase, int min_digits) {
+    const char* alphabet = uppercase ? "0123456789ABCDEF" : "0123456789abcdef";
+    char reversed[24];
+    int n = 0;
+    if (value == 0) {
+        reversed[n++] = '0';
+        value = 0;
+    }
+    while (value > 0 && n < (int)sizeof(reversed)) {
+        reversed[n++] = alphabet[value % base];
+        value /= base;
+    }
+    while (n < min_digits && n < (int)sizeof(reversed)) {
+        reversed[n++] = '0';
+    }
+    if (n > out_size - 1) n = out_size - 1;
+    for (int i = 0; i < n; i++) {
+        out[i] = reversed[n - 1 - i];
+    }
+    out[n] = '\0';
+    return n;
+}
+
+static void console_emit_number(const char* prefix, int prefix_len,
+                                const char* digits, int digit_len,
+                                int width, int zero_pad, int left_align) {
+    int total = prefix_len + digit_len;
+    int pad = width > total ? width - total : 0;
+    for (int i = 0; i < prefix_len; i++) console_printf_char(prefix[i]);
+    if (!left_align) console_printf_pad(zero_pad ? '0' : ' ', pad);
+    for (int i = 0; i < digit_len; i++) console_printf_char(digits[i]);
+    if (left_align) console_printf_pad(' ', pad);
+}
+
+/* Minimal printf: flags (-0+ #), width, .precision, and the l/ll/z/j/t length
+ * modifiers that pass 64-bit integers. Floating point is intentionally absent;
+ * callers format fixed-point values with integer arithmetic instead. */
 void console_printf(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
 
     for (const char* p = fmt; *p; p++) {
-        if (*p == '%' && *(p + 1)) {
+        if (*p != '%') {
+            console_printf_char(*p);
+            continue;
+        }
+
+        p++;
+        if (*p == '%') {
+            console_printf_char('%');
+            continue;
+        }
+        if (!*p) {
+            console_printf_char('%');
+            break;
+        }
+
+        int left_align = 0;
+        int zero_pad = 0;
+        int plus_sign = 0;
+        int space_sign = 0;
+        int alt_form = 0;
+        for (;; p++) {
+            if (*p == '-') left_align = 1;
+            else if (*p == '0') zero_pad = 1;
+            else if (*p == '+') plus_sign = 1;
+            else if (*p == ' ') space_sign = 1;
+            else if (*p == '#') alt_form = 1;
+            else break;
+        }
+
+        int width = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (width < 256) width = width * 10 + (*p - '0');
             p++;
-            switch (*p) {
-                case 'd': {
-                    int value = va_arg(args, int);
-                    if (value < 0) {
-                        console_putchar('-');
-                        value = -value;
-                    }
-                    char buf[16] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        buf[idx++] = '0';
-                    } else {
-                        while (value > 0) {
-                            buf[idx++] = '0' + (value % 10);
-                            value /= 10;
-                        }
-                    }
-                    for (int i = idx - 1; i >= 0; i--) {
-                        console_putchar(buf[i]);
-                    }
-                    break;
-                }
-                case 'u': {
-                    uint32_t value = va_arg(args, uint32_t);
-                    char buf[16] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        buf[idx++] = '0';
-                    } else {
-                        while (value > 0) {
-                            buf[idx++] = '0' + (value % 10);
-                            value /= 10;
-                        }
-                    }
-                    for (int i = idx - 1; i >= 0; i--) {
-                        console_putchar(buf[i]);
-                    }
-                    break;
-                }
-                case 'x': {
-                    uint64_t value = va_arg(args, uint64_t);
-                    const char hex[] = "0123456789abcdef";
-                    char buf[20] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        console_write("0x0");
-                    } else {
-                        while (value > 0) {
-                            buf[idx++] = hex[value & 0xF];
-                            value >>= 4;
-                        }
-                        console_write("0x");
-                        for (int i = idx - 1; i >= 0; i--) {
-                            console_putchar(buf[i]);
-                        }
-                    }
-                    break;
-                }
-                case 'X': {
-                    uint64_t value = va_arg(args, uint64_t);
-                    const char hex[] = "0123456789ABCDEF";
-                    char buf[20] = {0};
-                    int idx = 0;
-                    if (value == 0) {
-                        console_write("0x0");
-                    } else {
-                        while (value > 0) {
-                            buf[idx++] = hex[value & 0xF];
-                            value >>= 4;
-                        }
-                        console_write("0x");
-                        for (int i = idx - 1; i >= 0; i--) {
-                            console_putchar(buf[i]);
-                        }
-                    }
-                    break;
-                }
-                case 's': {
-                    const char* str = va_arg(args, const char*);
-                    if (str) console_write(str);
-                    break;
-                }
-                case 'c': {
-                    int ch = va_arg(args, int);
-                    console_putchar((char)ch);
-                    break;
-                }
-                case '%': {
-                    console_putchar('%');
-                    break;
-                }
-                default:
-                    console_putchar('%');
-                    console_putchar(*p);
-                    break;
+        }
+
+        int precision = -1;
+        if (*p == '.') {
+            p++;
+            precision = 0;
+            while (*p >= '0' && *p <= '9') {
+                if (precision < 256) precision = precision * 10 + (*p - '0');
+                p++;
             }
-        } else {
-            console_putchar(*p);
+        }
+
+        int long_arg = 0;
+        for (;; p++) {
+            if (*p == 'l') long_arg = 1;
+            else if (*p == 'h') { /* promoted to int, already 32-bit */ }
+            else if (*p == 'z' || *p == 'j' || *p == 't') long_arg = 1;
+            else break;
+        }
+
+        char conv = *p;
+        char digits[24];
+        int digit_len = 0;
+        char prefix[3];
+        int prefix_len = 0;
+        int min_digits = precision > 0 ? precision : 0;
+
+        switch (conv) {
+            case 'd':
+            case 'i': {
+                int64_t value = long_arg ? va_arg(args, int64_t)
+                                         : (int64_t)va_arg(args, int);
+                int negative = value < 0;
+                uint64_t magnitude = negative
+                    ? (uint64_t)(-(value + 1)) + 1
+                    : (uint64_t)value;
+                if (negative) prefix[prefix_len++] = '-';
+                else if (plus_sign) prefix[prefix_len++] = '+';
+                else if (space_sign) prefix[prefix_len++] = ' ';
+                digit_len = console_format_uint(digits, (int)sizeof(digits),
+                                                magnitude, 10, 0, min_digits);
+                console_emit_number(prefix, prefix_len, digits, digit_len,
+                                    width, zero_pad, left_align);
+                break;
+            }
+            case 'u': {
+                uint64_t value = long_arg ? va_arg(args, uint64_t)
+                                          : (uint64_t)va_arg(args, uint32_t);
+                digit_len = console_format_uint(digits, (int)sizeof(digits),
+                                                value, 10, 0, min_digits);
+                console_emit_number(prefix, 0, digits, digit_len,
+                                    width, zero_pad, left_align);
+                break;
+            }
+            case 'o': {
+                uint64_t value = long_arg ? va_arg(args, uint64_t)
+                                          : (uint64_t)va_arg(args, uint32_t);
+                if (alt_form) prefix[prefix_len++] = '0';
+                digit_len = console_format_uint(digits, (int)sizeof(digits),
+                                                value, 8, 0, min_digits);
+                console_emit_number(prefix, prefix_len, digits, digit_len,
+                                    width, zero_pad, left_align);
+                break;
+            }
+            case 'x':
+            case 'X': {
+                /* 64-bit by design so pointers print in full. A width or
+                 * precision selects standard digit-only output, which keeps
+                 * `%02x` usable for byte dumps. */
+                uint64_t value = va_arg(args, uint64_t);
+                int uppercase = (conv == 'X');
+                if (alt_form || (width == 0 && precision < 0)) {
+                    prefix[prefix_len++] = '0';
+                    prefix[prefix_len++] = uppercase ? 'X' : 'x';
+                }
+                digit_len = console_format_uint(digits, (int)sizeof(digits),
+                                                value, 16, uppercase, min_digits);
+                console_emit_number(prefix, prefix_len, digits, digit_len,
+                                    width, zero_pad, left_align);
+                break;
+            }
+            case 'p': {
+                uint64_t value = va_arg(args, uint64_t);
+                prefix[prefix_len++] = '0';
+                prefix[prefix_len++] = 'x';
+                digit_len = console_format_uint(digits, (int)sizeof(digits),
+                                                value, 16, 0, min_digits);
+                console_emit_number(prefix, prefix_len, digits, digit_len,
+                                    width, zero_pad, left_align);
+                break;
+            }
+            case 's': {
+                const char* str = va_arg(args, const char*);
+                if (!str) str = "(null)";
+                int len = 0;
+                while (str[len] && (precision < 0 || len < precision)) len++;
+                int pad = width > len ? width - len : 0;
+                if (!left_align) console_printf_pad(' ', pad);
+                for (int i = 0; i < len; i++) console_printf_char(str[i]);
+                if (left_align) console_printf_pad(' ', pad);
+                break;
+            }
+            case 'c': {
+                int ch = va_arg(args, int);
+                int pad = width > 1 ? width - 1 : 0;
+                if (!left_align) console_printf_pad(' ', pad);
+                console_printf_char((char)ch);
+                if (left_align) console_printf_pad(' ', pad);
+                break;
+            }
+            case '%':
+                console_printf_char('%');
+                break;
+            default:
+                console_printf_char('%');
+                if (conv) console_printf_char(conv);
+                break;
         }
     }
 

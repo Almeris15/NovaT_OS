@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 
 /* GDT Segment Descriptor */
 typedef struct {

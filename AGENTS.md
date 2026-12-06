@@ -4,8 +4,9 @@
 
 Experimental 64-bit x86 operating system with a C monolithic kernel. The BIOS and
 UEFI loaders reach the kernel shell in separate QEMU profiles. Physical hardware,
-physical USB controllers, USB mass storage and hubs, Secure Boot/TPM, writable
-Btrfs, and standalone user programs are not verified.
+physical USB controllers, Secure Boot/TPM on real firmware, physical-media Btrfs
+durability (metadata mutation, file data writes, and the QEMU crash matrix are
+verified on disposable images), and standalone user programs are not verified.
 
 Read `docs/ROADMAP.md` before starting non-trivial work: it defines the committed
 scope, non-goals, track IDs (`P`, `K`, `S`, `U`, `H`, `T`, `R`), release gates, and
@@ -50,13 +51,31 @@ make interrupt-test
 # Memory-hardening fault-injection gate (allocator, NX/W^X, controlled OOM)
 make memory-test
 
-# USB xHCI bring-up, enumeration, and boot-protocol HID keyboard input
+# Real-format Btrfs read path (mount, metadata/data checksums, rejection)
+make btrfs-test
+
+# Btrfs journal crash/replay gate (commit point, replay, abort, torn header)
+make btrfs-trans-test
+
+# Btrfs metadata mutation gate (create/rename/unlink, split/merge, remount)
+make btrfs-mutate-test
+
+# Btrfs data-path gate (write/fsync, crash replay, append, truncate, reboot)
+make btrfs-data-test
+
+# S4 durability / G6 crash matrix (interruptions, torn header, corruption)
+make storage-crash-test
+
+# USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
 # User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
 make test
 
-# User programs (separate Makefile; not packaged into the OS image)
+# Packaged /bin launch check (argv/env through shell `exec`)
+make u0-test
+
+# User programs (separate Makefile; the root build packages a curated subset under /bin)
 make -C user_prog
 
 # Fast minimal build (for iteration/debugging)
@@ -79,8 +98,10 @@ make versions
 ```
 
 **Important**: User programs are built with a separate Makefile in `user_prog/`.
-They are not built or packaged by the root `make`; building both does not produce a
-verified runnable system.
+The root `make` packages a curated static subset (`hello`, `u0test`,
+`test_mmap`) into an embedded `/bin` archive because the BIOS loader stages the
+kernel in the 512 KiB window below `0xA0000`; the full `make -C user_prog` set is
+not packaged into the boot image.
 
 The Docker base image is pinned by digest. `toolchain.lock` records the gcc, ld,
 objcopy, nasm, QEMU, Python, and OVMF versions; regenerate it only inside the pinned
@@ -97,28 +118,34 @@ make debug        # Launch paused for GDB (port 1234)
 - `make run` delegates to `scripts/shell/run.sh` (checks the configured image exists and selects display mode based on the QEMU build)
 - `make debug` delegates to `scripts/shell/qemu-debug.sh` (starts QEMU paused, GDB on tcp:1234)
 - `make smoke-test` clean-builds the image and requires the serial `[shell] ready` and `[fb] console ready` markers within 60 seconds
-- `make test` runs the embedded ring-3 integration profile; it does not launch standalone binaries from disk
+- `make test` runs the embedded ring-3 integration profile and then injects a zero-length `exec /mem/broken` (which must be rejected without killing the shell) plus `exec /bin/u0test alpha beta` through the shell, requiring deterministic `[U0] PASS` output from the packaged binary
+- `make u0-test` clean-builds and runs only the packaged launch check: a rejected zero-length ELF, a bare-name `exec u0test alpha beta bare` that exercises `PATH` resolution, and archive registration plus argv/`PATH`/`USER` delivery
 - `make bootloader-test` checks stage-1 short reads, undersized disks, invalid kernel signatures, injected malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile
 - `make uefi-map-test` builds three fault-injected UEFI loaders: malformed-map and uncovered-kernel images must be rejected, and a map-mutation image must recover through the `ExitBootServices` retry to `[shell] ready`
 - `make uefi-smoke-test` tests the FAT16 removable-media image with OVMF (default 128 MiB; `SMOKE_MEMORY` can be overridden)
 - `make acpi-test` compiles the kernel ACPI parser for the host with synthetic RSDP/RSDT/XSDT/MADT/TPM2/HPET fixtures; malformed checksums, lengths, and MADT entries must be rejected with diagnostics
 - `make platform-test` boots the image on SeaBIOS `pc` and `q35`, requires LAPIC/I/O APIC reporting and the PIC-fallback marker, and asserts that PCI enumeration finds the host bridge, VGA, and an injected `pci-testdev` (1b36:0005)
-- `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
+- `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, switches to AZERTY and back through injected keys, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
 - `make storage-test` builds with `STORAGE_TEST=1` and boots a two-disk fixture on `pc` (ATA PIO + bus-master DMA) and `q35` (AHCI), requiring fixture read/write, a >256-sector transfer, and cache hit/invalidate/writeback/eviction markers; the host then verifies the read-only fixture sectors are unchanged
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires `[shell] ready` with no block device registered
-- `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, a clean boot, and an untouched fixture
-- `make smoke-test`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, and `make usb-test`; each job uploads its logs and provenance
+- `make btrfs-test` builds with `BTRFS_TEST=1`, boots `q35`/AHCI with one valid and four fault-injected real-format Btrfs fixtures, requires mount/chunk-map/root-tree/path/`readdir`/`cat`/nested/large-file/seek/sparse-hole/stat/data-checksum markers plus superblock, unsupported-feature, metadata, and data rejection diagnostics, drives `mount`/`ls`/`stat`/`cat` through the shell, and verifies the fixtures are unchanged
+- `make btrfs-trans-test` builds with `BTRFS_TRANS_TEST=1` and boots a disposable journal fixture three times: the first stops after the synced journal commit point and is killed, the second must replay the committed entries before mounting and then prove commit/abort, and the third tears the newest header and must fall back to the previous commit
+- `make btrfs-mutate-test` builds with `BTRFS_MUTATE_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSMUT`, carrying the `NVTALLOC` allocator state block) three times: create/rename/unlink and a forced leaf split, a cold boot plus unlink to force a merge/repack, and a final cold boot; the host independently walks the on-disk trees to re-check the `DIR_ITEM` entries, validates the allocator state, and requires the superblock generation to advance
+- `make btrfs-data-test` builds with `BTRFS_DATA_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSDATA`) three times: write and `fsync` pattern A then stop at the journal commit point (the host kills QEMU and verifies the on-disk tree still holds A with the journal committed), replay B plus append C and truncate to 10240 bytes then remount and verify, and a final cold boot; the host independently resolves the file, reconstructs its extents, verifies every data checksum, compares the bytes, and checks the allocator generation advanced
+- `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven scenarios over disposable writable fixtures: create/read/update/reboot persistence; a transaction interrupted before the journal COMMITTED header (previous data survives, no replay); one interrupted after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The kernel selects the scenario and boot phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, and allocator generation between boots
+- `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, an AZERTY switch round trip through the HID path, a clean boot, and an untouched fixture
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, and `make secureboot-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
 Planned gates that do not exist yet (do not cite them as passing):
-`make storage-crash-test`, `make secureboot-test`, `make measured-boot-test`.
+`make measured-boot-test`.
 
-`make usb-test` exists but currently verifies only the K2b phase-2 xHCI bring-up,
-root-port enumeration/configuration, boot-protocol HID keyboard input, a clean
-`q35` boot with USB devices attached, and an untouched USB fixture; it does not
-yet cover report-protocol HID, hubs, hotplug, or USB mass storage.
+`make usb-test` verifies controller bring-up, hub topology, root-port
+enumeration/configuration, boot- and report-protocol HID input, BOT/SCSI mass
+storage I/O, storage and keyboard hotplug, and an untouched fixture on `q35`;
+it does not yet cover physical controllers or non-`q35` host controllers.
 
 ## Debugging
 
@@ -159,7 +186,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   - `kernel/mm/` – frame allocator, heap, VMM, paging, CoW
   - `kernel/task/` – tasks, scheduler, signals, sync, pipes
   - `kernel/fs/` – VFS, DevFS/MemFS, Btrfs
-  - `kernel/drivers/` – ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe, xHCI, USB HID
+  - `kernel/drivers/` – ATA, block/cache, console, keyboard/keymap, timer, PCI, ACPI, NVMe, xHCI, USB HID
   - `kernel/ipc/` – capability, endpoint, message, portal sources (not all compiled)
   - `kernel/exec/` – ELF loader and user-mode transition
   - `kernel/shell/` – kernel shell
@@ -177,6 +204,11 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `INTERRUPT_TEST=1` | 0 | Add boot-time exception/spurious-IRQ self-tests |
 | `INTERRUPT_STRESS_SECONDS` | 60 | Timer-stress window for `make interrupt-test` |
 | `USB_TEST=1` | 0 | Add USB self-test markers and HID keyboard checks for `make usb-test` |
+| `BTRFS_TEST=1` | 0 | Add the S0 read-path self-test for `make btrfs-test` |
+| `BTRFS_TRANS_TEST=1` | 0 | Add the S1 journal crash/replay self-test for `make btrfs-trans-test` |
+| `BTRFS_MUTATE_TEST=1` | 0 | Add the S2 metadata-mutation self-test for `make btrfs-mutate-test` |
+| `BTRFS_DATA_TEST=1` | 0 | Add the S3 data-path self-test for `make btrfs-data-test` |
+| `STORAGE_CRASH_TEST=1` | 0 | Add the S4 durability/crash-matrix self-test for `make storage-crash-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -187,23 +219,42 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 
 ## Known Limitations
 
-- Btrfs is registered with VFS but not mounted; reads are unverified and tree
-  operations are read-only. Writes use an in-memory Phase 1 CoW path that never
-  reaches disk.
+- Btrfs is registered with VFS but not mounted as root; `make btrfs-test` mounts a
+  real-format fixture read-only at `/disk` and verifies metadata and data
+  checksums. S1 adds a block-level redo journal (`make btrfs-trans-test`) covering
+  commit, crash replay, abort, and torn-header recovery. S2 adds metadata mutation
+  (`make btrfs-mutate-test`): `create`/`mkdir`/`rename`/`unlink` rebuild the
+  affected tree, CoW-allocate and journal new blocks, and commit through the S1
+  journal, so the entries survive remount and cold boot on a disposable image
+  carrying the NovaT `NVTALLOC` allocator block. S3 adds file data writes
+  (`make btrfs-data-test`): `btrfs_data.c` rewrites a file's 4 KiB data blocks,
+  hashes each block with BLAKE2b-256, adds `EXTENT_CSUM` items, and commits the
+  data, checksum, filesystem, and root trees through the journal; writes are
+  bounded to 128 KiB per file, the extent tree is not updated, and the journal is
+  not a Btrfs log tree, so images mutated through it are not expected to mount in
+  another Btrfs implementation. S4 (`make storage-crash-test`) adds a seven-scenario
+  crash matrix: create/read/update/reboot persistence, interruption before and
+  after the journal COMMITTED header, torn-header fallback, and safe rejection of
+  corrupt superblock, data, and metadata tree blocks. It runs under QEMU/TCG with
+  host-side process kills; physical power loss remains H0/H1 work.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
   timing and sync-primitive contention are unverified.
 - AHCI is verified on the `q35` QEMU profile and ATA PIO/bus-master DMA on `pc`
-  (`make storage-test`); physical disks, hotplug, and DMA above 4 GiB are untested.
-  xHCI is initialized and enumerates root-port devices, and a boot-protocol HID
-  keyboard feeds the shell on `q35`; report-protocol HID, hubs, USB mass storage,
-  and physical controllers are unimplemented or untested. The NVMe source is a PCI
-  probe stub.
+  (`make storage-test`); physical disks, ATA/AHCI hotplug, and DMA above 4 GiB are
+  untested. xHCI enumerates root-port devices, a hub with its child keyboard, and a
+  USB mass-storage device; `make usb-test` verifies report-protocol HID input,
+  BOT/SCSI fixture I/O, and storage/keyboard hotplug on `q35`. Physical controllers
+  and non-`q35` host controllers are untested. The NVMe source is a PCI probe stub.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
   QEMU-injected PS/2 scancodes end-to-end; `make usb-test` verifies QEMU-injected
-  USB HID boot-protocol keys. Physical keyboards are untested.
-- No Secure Boot signing, TPM driver, or measured boot.
+  USB HID report-protocol keys. Both gates also switch to AZERTY with `keymap fr`
+  and back to US through injected keys. Only US QWERTY and French AZERTY are
+  implemented; physical keyboards are untested.
+- Secure Boot signing and OVMF enrollment are verified by `make secureboot-test`;
+  there is no TPM driver or measured boot, and physical firmware enrollment is
+  untested.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.
 - No verified OOM recovery; some user page faults still panic.

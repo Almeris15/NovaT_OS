@@ -26,13 +26,17 @@ def directory_entry(name, attributes, cluster, size=0):
 
 
 def main():
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: create-uefi-image.py BOOTX64.EFI kernel.bin output.img")
-    efi_path, kernel_path, output_path = map(Path, sys.argv[1:])
+    if len(sys.argv) != 5:
+        raise SystemExit(
+            "usage: create-uefi-image.py BOOTX64.EFI kernel.bin kernel.sig|- output.img\n"
+            "       pass '-' for kernel.sig to build an unsigned image (negative test)")
+    efi_path, kernel_path, signature_path, output_path = map(Path, sys.argv[1:])
     files = [
         (b"BOOTX64 EFI", efi_path.read_bytes()),
         (b"KERNEL  BIN", kernel_path.read_bytes()),
     ]
+    if str(signature_path) != "-":
+        files.append((b"KERNEL  SIG", signature_path.read_bytes()))
 
     fat_sectors = 1
     while True:
@@ -106,8 +110,13 @@ def main():
     image[root_start:root_start + 32] = directory_entry(b"NOVAT UEFI ", 0x08, 0)
     image[root_start + 32:root_start + 64] = directory_entry(
         b"EFI        ", 0x10, efi_directory)
-    image[root_start + 64:root_start + 96] = directory_entry(
-        file_records[1][0], 0x20, file_records[1][1], file_records[1][2])
+    # Root entries after the EFI directory: the kernel image and its detached
+    # signature blob, both at documented fixed paths (docs/reference/SECURE_BOOT.md).
+    offset = 64
+    for name, cluster, size in file_records[1:]:
+        image[root_start + offset:root_start + offset + 32] = directory_entry(
+            name, 0x20, cluster, size)
+        offset += 32
 
     fat_bytes = b"".join(struct.pack("<H", entry) for entry in fat)
     fat_bytes = fat_bytes.ljust(fat_sectors * SECTOR_SIZE, b"\0")

@@ -19,6 +19,7 @@
 #define VGA_LIGHTCYAN   0xB
 #define VGA_LIGHTRED    0xC
 #define VGA_LIGHTMAG    0xD
+#define VGA_LIGHTMAGENTA VGA_LIGHTMAG
 #define VGA_YELLOW      0xE
 #define VGA_WHITE       0xF
 

@@ -13,7 +13,9 @@ qemu_cmd="${QEMU:-qemu-system-x86_64}"
 timeout_seconds="${SMOKE_TIMEOUT_SECONDS:-60}"
 memory_size="${SMOKE_MEMORY:-128M}"
 require_usermode="${REQUIRE_USERMODE:-0}"
+require_u0="${REQUIRE_U0:-0}"
 qemu_pid=""
+monitor_port=4444
 
 if [[ ! "$timeout_seconds" =~ ^[1-9][0-9]*$ ]]; then
   echo "[smoke-test] Invalid SMOKE_TIMEOUT_SECONDS: $timeout_seconds" >&2
@@ -27,6 +29,12 @@ if [[ "$require_usermode" != 0 && "$require_usermode" != 1 ]]; then
   echo "[smoke-test] Invalid REQUIRE_USERMODE: $require_usermode" >&2
   exit 2
 fi
+if [[ "$require_u0" != 0 && "$require_u0" != 1 ]]; then
+  echo "[smoke-test] Invalid REQUIRE_U0: $require_u0" >&2
+  exit 2
+fi
+want_u0=0
+if [[ "$require_usermode" == 1 || "$require_u0" == 1 ]]; then want_u0=1; fi
 if [[ ! -f "$img_path" ]]; then
   echo "[smoke-test] OS image not found: $img_path" >&2
   exit 2
@@ -60,7 +68,7 @@ trap 'exit 143' TERM
   -cpu qemu64 \
   -drive "if=ide,media=disk,format=raw,file=$img_path" \
   -boot c -m "$memory_size" \
-  -display none -monitor none \
+  -display none -monitor "tcp:127.0.0.1:$monitor_port,server=on,wait=off" \
   -serial "file:$serial_log" \
   -no-reboot >> "$qemu_log" 2>&1 &
 qemu_pid=$!
@@ -80,7 +88,27 @@ declare -a required_markers=(
   '[init] vfs_init done'
   '[init] syscall_init done'
 )
+required_markers+=('[userbin] archive ready count=')
 declare -a failure_markers=()
+if [[ "$want_u0" == 1 ]]; then
+  required_markers+=('[U0] packaged argv/env launch')
+  required_markers+=('[U0] argv alpha beta PASSED')
+  required_markers+=('[U0] env PATH=/bin PASSED')
+  required_markers+=('[U0] env USER=root PASSED')
+  required_markers+=('[U0] PASS')
+  # A rejected ELF must leave the kernel and the shell alive.
+  required_markers+=('[elf] Invalid program size for /mem/broken')
+  required_markers+=('exec: failed to load program')
+  if [[ "$require_u0" == 1 && "$require_usermode" != 1 ]]; then
+    # `make u0-test` launches the packaged binary by bare name so the gate
+    # covers shell PATH resolution as well as argv/env forwarding.
+    required_markers+=('[U0] bare-name PATH resolution PASSED')
+  fi
+  failure_markers+=('[U0] argv FAILED')
+  failure_markers+=('[U0] env PATH FAILED')
+  failure_markers+=('[U0] env USER FAILED')
+  failure_markers+=('[U0] FAIL')
+fi
 if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('Hello from user mode!')
   required_markers+=('[CHILD] CoW write completed')
@@ -121,6 +149,45 @@ if [[ "$require_usermode" == 1 ]]; then
 fi
 
 declare -a seen_markers=()
+u0_injected=0
+send_smoke_key() {
+  printf 'sendkey %s\n' "$1" >&3
+  sleep 0.12
+}
+send_smoke_text() {
+  local text="$1" i ch key
+  for (( i=0; i<${#text}; i++)); do
+    ch="${text:i:1}"
+    case "$ch" in
+      [a-z0-9]) key="$ch" ;;
+      '/') key='slash' ;;
+      ' ') key='spc' ;;
+      '-') key='minus' ;;
+      '_') key='shift-minus' ;;
+      *) key='' ;;
+    esac
+    [[ -n "$key" ]] && send_smoke_key "$key"
+  done
+  send_smoke_key ret
+}
+inject_u0_launch() {
+  if exec 3<>"/dev/tcp/127.0.0.1/$monitor_port" 2>/dev/null; then
+    # 1. Reject a zero-length ELF. The loader must fail and the shell must
+    #    survive to process the launch below.
+    send_smoke_text 'touch /mem/broken'
+    sleep 0.5
+    send_smoke_text 'exec /mem/broken'
+    sleep 0.5
+    # 2. Launch the packaged program with argv/env. `make u0-test` uses the
+    #    bare name to cover PATH resolution; `make test` keeps /bin.
+    if [[ "$require_u0" == 1 && "$require_usermode" != 1 ]]; then
+      send_smoke_text 'exec u0test alpha beta bare'
+    else
+      send_smoke_text 'exec /bin/u0test alpha beta'
+    fi
+    exec 3>&- 2>/dev/null || true
+  fi
+}
 
 check_marker() {
   local marker="$1"
@@ -172,6 +239,13 @@ while (( SECONDS < deadline )); do
   for m in "${required_markers[@]}"; do
     check_marker "$m" || true
   done
+
+  if [[ "$want_u0" == 1 && "$u0_injected" == 0 ]] &&
+     grep -Fq '[shell] ready' "$serial_log" &&
+     grep -Fq '[userbin] archive ready count=' "$serial_log"; then
+    inject_u0_launch
+    u0_injected=1
+  fi
 
   # Fatal failure checks
   if grep -Eiq 'panic|triple fault|fatal exception|===EXC_START===' "$serial_log" "$qemu_log"; then

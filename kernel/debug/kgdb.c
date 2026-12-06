@@ -1,12 +1,12 @@
 #include <debug/kgdb.h>
-#include <debug.h>
+#include <lib/debug.h>
 #include <drivers/serial.h>
 #include <drivers/timer.h>
 #include <panic.h>
 #include <task/task.h>
 #include <arch/x86_64/apic.h>
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>

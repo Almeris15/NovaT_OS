@@ -5,7 +5,7 @@
 #include <mm/heap.h>
 #include <task/task.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 
 /* Portal - capability transfer mechanism */
 

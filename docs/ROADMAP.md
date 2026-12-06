@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-06
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -10,7 +10,77 @@ Status meanings follow [STATUS_MATRIX.md](STATUS_MATRIX.md): **Implemented** mea
 code exists; **Initialized** means normal boot calls it; **Tested** means a named
 test exercises it. “Partial” means a specific path is covered, not the subsystem.
 
+## Table of contents
+
+- [NovaT\_OS Roadmap: Virtual Machines to Bare Metal](#novat_os-roadmap-virtual-machines-to-bare-metal)
+  - [Table of contents](#table-of-contents)
+  - [Scope and non-goals](#scope-and-non-goals)
+    - [Quick status indicators](#quick-status-indicators)
+    - [Committed scope](#committed-scope)
+    - [Non-goals for this roadmap](#non-goals-for-this-roadmap)
+    - [Deferred, but committed later](#deferred-but-committed-later)
+  - [Support policy](#support-policy)
+  - [Critical path](#critical-path)
+  - [Release gates](#release-gates)
+  - [CI Test Coverage Mapping](#ci-test-coverage-mapping)
+  - [P — Platform and boot](#p--platform-and-boot)
+    - [P0 — Baseline and reproducible profiles](#p0--baseline-and-reproducible-profiles)
+    - [P1 — Boot contract and memory map](#p1--boot-contract-and-memory-map)
+    - [P2 — Dual firmware and framebuffer handoff](#p2--dual-firmware-and-framebuffer-handoff)
+    - [P3 — Platform discovery and console](#p3--platform-discovery-and-console)
+    - [P4 — Interrupts, exceptions, and timers](#p4--interrupts-exceptions-and-timers)
+    - [Security Testing Matrix](#security-testing-matrix)
+  - [K — Kernel core](#k--kernel-core)
+    - [K0 — Memory management hardening](#k0--memory-management-hardening)
+    - [K1 — Scheduler and core services](#k1--scheduler-and-core-services)
+    - [K2a — ATA and AHCI](#k2a--ata-and-ahci)
+    - [K2b — USB](#k2b--usb)
+  - [S — Storage](#s--storage)
+    - [S0 — Btrfs read path](#s0--btrfs-read-path)
+    - [S1 — On-disk transactions](#s1--on-disk-transactions)
+    - [S2 — Tree mutation](#s2--tree-mutation)
+    - [S3 — Data path](#s3--data-path)
+    - [S4 — Durability](#s4--durability)
+    - [Crash Recovery Plan](#crash-recovery-plan)
+      - [Current State (S0–S4)](#current-state-s0s4)
+      - [Durability Follow-up (Hardware)](#durability-follow-up-hardware)
+      - [G6 Storage Crash Test Requirements](#g6-storage-crash-test-requirements)
+      - [Recovery Procedure](#recovery-procedure)
+  - [U — Userland](#u--userland)
+    - [U0 — Static user model](#u0--static-user-model)
+    - [U1 — Dynamic linking (deferred start)](#u1--dynamic-linking-deferred-start)
+  - [H — Hardware compatibility](#h--hardware-compatibility)
+    - [H0 — First reference machine](#h0--first-reference-machine)
+    - [H1 — Support matrix (2-3 machines)](#h1--support-matrix-2-3-machines)
+    - [H2 — VM matrix](#h2--vm-matrix)
+  - [T — Trust and security](#t--trust-and-security)
+    - [T0 — Secure Boot](#t0--secure-boot)
+    - [T1 — TPM 2.0](#t1--tpm-20)
+    - [T2 — Measured boot](#t2--measured-boot)
+    - [Deferred Features Tracking](#deferred-features-tracking)
+  - [R — Research (non-binding)](#r--research-non-binding)
+    - [R0 — Rust kernel skeleton](#r0--rust-kernel-skeleton)
+    - [R1 — musl and ldso experiments](#r1--musl-and-ldso-experiments)
+    - [R2 — Capability IPC](#r2--capability-ipc)
+  - [Change Advisory and Rollback Process](#change-advisory-and-rollback-process)
+    - [When Changes Require Documentation](#when-changes-require-documentation)
+    - [Rollback Strategies](#rollback-strategies)
+    - [Change Notification Protocol](#change-notification-protocol)
+  - [Known gaps and quick wins](#known-gaps-and-quick-wins)
+  - [Mapping from the previous milestone numbering](#mapping-from-the-previous-milestone-numbering)
+  - [Decision log](#decision-log)
+  - [Revision history](#revision-history)
+
 ## Scope and non-goals
+
+### Quick status indicators
+
+- **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; S4/G6 durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; not mounted as root; physical power loss unverified
+- **User mode:** Static binaries, ring 3 integration via `make test`
+- **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
+- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
+  measured boot reserved fields unpopulated (T2)
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
 is to boot reproducibly in named virtual-machine profiles and on 2-3 named physical
@@ -106,16 +176,44 @@ Parallel work:
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
 | G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
-| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent. Btrfs mount is not covered yet. |
-| G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
+| G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent |
+| G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, and corrupt/unsupported rejection without panic |
+| G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
+| G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, and host-side data/checksum verification on a disposable writable fixture |
+| G6 Storage durability | `make storage-crash-test` | Active | Create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and superblock/data/tree corruption rejection |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
-| G8 Secure Boot | `make secureboot-test` | Planned | Signed image boots; unsigned or modified kernel rejected |
+| G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
-| G10 USB | `make usb-test` | Active (partial) | xHCI keyboard and mass storage in QEMU and on hardware. Phase-2 baseline exists: controller bring-up, root-port enumeration/configuration, boot-protocol HID keyboard input reaching the shell, clean boot, untouched fixture. Report-protocol HID, BOT/SCSI, hotplug, and hardware remain. |
+| G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
-CI runs G0-G4, G1b/G1c, the active G5 storage gate, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
-`make test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+`make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+`make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
+`make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+`make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+`make usb-test`, and `make secureboot-test`. The remaining gates are added when
+their targets exist.
+
+## CI Test Coverage Mapping
+
+| CI Job | Primary Gates | Secondary Checks | Fails When |
+| -------- | -------------- | ------------------ | ------------ |
+| build-and-check | G0 | Toolchain-lock validation | Build errors, version drift |
+| test-qemu-bios | G1, G1c, G4 | Platform discovery, interrupts | BIOS shell timeout, interrupt storm |
+| user-launch-u0 | U0 | `PATH` resolution, rejected-ELF survival | Packaged launch fails or the shell dies after a bad image |
+| test-q35-uefi | G2, G1b, G1c, G4 | UEFI framebuffer, ACPI/PCI | OVMF boot failure, PCI enumeration incomplete |
+| uefi-map-faults | G3 (map mutation) | ExitBootServices retry | Malformed map recovery fails |
+| bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
+| storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
+| btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
+| btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
+| btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
+| storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
+| memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
+| secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
+
+**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions; they validate the system rejects or recovers correctly. G9 (Measured boot) remains pending until T2 implementation completes.
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, and `make usb-test`. The remaining gates are added when their
 targets exist.
@@ -231,6 +329,17 @@ on both profiles.
 **Acceptance:** 60 s timer stress without a double fault; the keyboard test passes;
 spurious IRQs are logged, not fatal; exception diagnostics are visible on serial.
 
+### Security Testing Matrix
+
+| Test | Command | Status | Coverage |
+| ------ | --------- | -------- | ---------- |
+| T-MEMORY-FAULT | `make memory-test` | Active | Guard page, NX violation, OOM handling, invalid frame free |
+| T-INVALID-ELF | `make u0-test` (partial) | Active (partial) | Zero-length/truncated image rejection with the shell surviving; corrupt headers, bad sections, and relocation overflow remain deferred |
+| T-DOWNRIGHT-ATTEMPT | `user_prog/downright.c` | Planned | Kernel pointers, read user memory as kernel |
+| T-SIGBUS-FLOOD | Shell test harness | Planned | Repeated SIGBUS triggers stability, no cascading faults |
+
+**Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. All gates run in CI under TCG before physical validation.
+
 ## K — Kernel core
 
 ### K0 — Memory management hardening
@@ -328,81 +437,225 @@ open.
 
 ### S0 — Btrfs read path
 
-**State:** Btrfs is registered with VFS but not mounted; tree code is read-only;
-Btrfs reads are unverified even though the ATA/AHCI block path beneath them is
-covered by `make storage-test`.
+**State:** Implemented for the real on-disk format and covered by `make btrfs-test`;
+the filesystem is mounted read-only at `/disk`, while writes remain deferred to
+later storage tracks.
 
-- [ ] Fixture image generator with known files and metadata.
-- [ ] Mount read-only at `/` (or `/disk`), validate the superblock, reject
-  unsupported feature flags.
-- [ ] Verify metadata and data checksums (BLAKE2b exists in `kernel/lib/crypto.c`).
-- [ ] Shell assertions: `ls`, `cat`, `stat`.
-- [ ] Corrupt or unsupported images fail safely with diagnostics.
+Supported subset: one device, single-copy chunks, 4096-byte sectors/nodes,
+BLAKE2b-256 checksums, no compression, `MIXED_BACKREF`/`MIXED_GROUPS`/
+`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES`. Multi-device, RAID/DUP,
+`BLOCK_GROUP_TREE`, compression, and encryption are rejected at mount.
 
-**Acceptance:** A Btrfs fixture mounts read-only, `ls`/`cat`/`stat` succeed, and a
-corrupt fixture is rejected without panic. The raw transport path beneath it is
-already covered by G5 (`make storage-test`).
+- [x] Fixture image generator with known files and metadata, plus superblock,
+  feature, metadata, and data fault variants.
+- [x] Mount read-only at `/disk`: superblock at `0x10000`, BLAKE2b checksum,
+  system chunk array, root/FS/checksum tree roots, feature validation.
+- [x] Metadata and data checksums (BLAKE2b in `kernel/lib/crypto.c`), verified per
+  4 KiB sector against `EXTENT_CSUM`.
+- [x] Inline, regular, preallocated, and sparse-hole extents; nested paths,
+  `seek`, and large files.
+- [x] Shell assertions through the VFS: `mount`, `ls`, `cat`, `stat`.
+- [x] Corrupt or unsupported images fail safely with diagnostics instead of
+  panicking, and the fixtures stay byte-identical.
+
+**Acceptance:** A real-format Btrfs fixture mounts read-only, `ls`/`cat`/`stat`
+succeed, metadata and data checksums are enforced, and a corrupt fixture is
+rejected without panic. The raw transport path beneath it is already covered by
+G5 (`make storage-test`).
 
 ### S1 — On-disk transactions
 
-**State:** `btrfs_trans.c` has an in-memory WAL and extent bitmap; nothing is persisted.
+**State:** Implemented and covered by `make btrfs-trans-test`. `btrfs_trans.c` is a
+block-level redo journal in the 1 MiB area Btrfs reserves below the first chunk
+(`0x20000..0x100000`). A transaction writes entry payloads and checksums, then a
+COMMITTED header; that synced header is the commit point. Replay before mount
+applies committed entries idempotently, so a crash during apply converges on the
+next boot. Two alternating header slots make a torn newest header recoverable
+from the previous commit, per-entry checksums cover the target, length, and
+payload so a corrupted entry is rejected instead of applied, and a header that
+was never committed is discarded. The journal is optional: an image
+with an empty journal area (including standard `mkfs.btrfs` output) mounts
+normally. The journal is not a Btrfs log tree, so a filesystem modified through
+this path is not expected to be mounted by another Btrfs implementation yet.
 
-- [ ] Persist the WAL (log tree or dedicated journal) and replay it on mount.
-- [ ] Crash-injection harness: truncate writes, drop flushes, interrupt commits.
-- [ ] Abort and rollback path.
+- [x] Persist transactions to a dedicated journal, sync at the commit point, and
+  replay them before any tree block is read.
+- [x] Crash-injection harness: `make btrfs-trans-test` kills QEMU after the
+  COMMITTED header but before apply, and verifies the pre-commit state and the
+  converged replay on the next boot; a torn newest header must fall back to the
+  previous commit.
+- [x] Abort and rollback: uncommitted entries are discarded; a committed
+  transaction is never silently dropped.
 
 **Acceptance:** An injected crash yields the pre-commit state; replay converges
-without corruption.
+without corruption. Covered by `make btrfs-trans-test` (commit before apply,
+replay, commit, abort, and torn-header recovery).
 
 ### S2 — Tree mutation
 
-**State:** Tree search and iteration only; no insert, delete, split, or merge.
+**State:** Implemented for metadata and covered by `make btrfs-mutate-test`.
+`btrfs_mutate.c` rebuilds the affected tree from a key-ordered in-memory item
+list: it applies insert/replace/delete to the collected items, repacks leaves and
+internal nodes bottom-up (greedy packing gives splits and merges), CoW-allocates
+every new block, journals all writes, and only then swaps the FS root and root
+tree root and rewrites the superblock. The transaction either commits fully or
+rolls back the allocator, so a failed mutation leaves the previous generation
+intact. `btrfs_alloc.c` is a NovaT append allocator whose state block
+(`NVTALLOC`) lives in a reserved block of the mixed chunk and records the
+allocation cursor, a persisted free list, `next_inode`, and `next_dir_index`;
+frees are deferred until the transaction commits so old blocks are never reused
+before the journal makes the new tree durable. `mount <dev> /disk rw` validates
+that state block; a standard `mkfs.btrfs` image without it stays read-only.
+Metadata only: `create`/`mkdir`/`rename`/`unlink` write `INODE_ITEM`,
+`DIR_ITEM`, `DIR_INDEX`, and `INODE_REF` items; S3 (next section) adds file data
+writes and checksum-tree pruning.
+The extent tree and checksum tree are not updated; the allocator state is the
+persisted allocation record, and unlink frees the inode's data extents.
 
-- [ ] Item insert/delete and node split/merge.
-- [ ] Inode and directory item updates.
-- [ ] Persist extent allocation and free; update generation and root pointers.
+- [x] Item insert/delete and node split/merge through the rebuild path.
+- [x] Inode and directory item updates, including the CRC32C `DIR_ITEM` hash,
+  `DIR_INDEX`, and classic `INODE_REF` entries.
+- [x] Persist extent allocation and free; update generation and root pointers in
+  the FS root item, root tree, and superblock, committed through the S1 journal.
+- [x] Shell writes on a writable mount: `touch`, `mkdir`, `mv`, `rm`.
+- [x] `make btrfs-mutate-test`: three boots over one disposable fixture
+  (create/rename/unlink/split, cold-boot merge, final cold boot), an independent
+  host-side tree walk that re-checks the on-disk `DIR_ITEM` entries, and an
+  allocator/superblock generation check.
 
 **Acceptance:** create/rename/unlink survive remount in a disposable image.
+Covered by `make btrfs-mutate-test`.
 
 ### S3 — Data path
 
-**State:** The write path is Phase 1 in-memory CoW; no data reaches disk.
+**State:** Implemented for bounded file data and covered by
+`make btrfs-data-test`. A write is a bounded read-modify-write: the current
+contents are read back through the verified read path, merged with the new bytes,
+and rewritten as freshly allocated 4 KiB data blocks. Each block is journaled,
+hashed with BLAKE2b-256, and paired with an `EXTENT_CSUM` item; the inode's
+`EXTENT_DATA` items and `INODE_ITEM` are rebuilt in the same transaction.
+Replacing the data frees the old blocks and prunes their checksum items through
+the mutation engine, so the checksum tree now follows writes and truncation.
+The journal commit point orders the data blocks, checksum tree, filesystem tree,
+root tree, superblock, and allocator state: a crash before it leaves the previous
+file intact, and a crash after it is replayed before the next mount.
+`fsync`/`sync` is a durability barrier because every write commits synchronously.
 
-- [ ] Data-block allocation and checksums on write.
-- [ ] `fsync`/`sync` flush ordering; superblock commit and root swap.
-- [ ] create, append, and truncate.
+- [x] Data-block allocation, BLAKE2b checksums, and `EXTENT_CSUM` items on write.
+- [x] `fsync`/`sync` flush ordering; superblock commit and root swap.
+- [x] create, append, and truncate (bounded to 128 KiB per file, 32 data blocks).
+- [x] Shell `truncate` and `sync` on a writable `/disk`; `echo` writes to `/disk`.
+- [x] `make btrfs-data-test`: three boots over one disposable fixture
+  (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), an
+  independent host-side data and checksum walk, and an allocator/generation check.
 
 **Acceptance:** Written files survive reboot; the fsync ordering test passes.
+Covered by `make btrfs-data-test`.
+
+**Limits:** Writes rewrite the whole file from a 128 KiB static buffer, so larger
+files are rejected; the extent tree is not updated and the `NVTALLOC` allocator
+state remains the allocation record; the journal is not a Btrfs log tree.
 
 ### S4 — Durability
 
-**State:** Not started.
+**State:** Implemented and covered by `make storage-crash-test` (G6). The gate
+drives seven scenarios over disposable `NVTALLOC` fixtures, selecting the
+scenario and boot phase through a control block in the fixture's reserved
+pre-journal area (0x1F000). The host kills QEMU at each injected interruption and
+independently verifies the on-disk trees, journal state, data checksums, and
+superblock generation between boots.
 
-- [ ] create/read/update/reboot cycle.
-- [ ] Power-loss-like interruption matrix.
-- [ ] Corruption detection and a documented recovery strategy.
-- [ ] Keep physical-media writes disabled until this gate passes.
+- [x] create/read/update/reboot cycle: three cold boots create pattern A, read it
+  back and update to pattern B, then read B after another reboot.
+- [x] Power-loss-like interruption matrix: interrupt before the journal COMMITTED
+  header (the previous committed data survives), interrupt after it (the next
+  mount replays the update), and tear the newest header (mount falls back to the
+  previous applied commit).
+- [x] Corruption detection and a documented recovery strategy: a corrupt
+  superblock or metadata tree block is rejected at mount with diagnostics, and a
+  corrupt data block fails its BLAKE2b checksum on read while unrelated files
+  remain readable. Recovery is automatic journal replay or header fallback;
+  otherwise the image is left untouched and read-only.
+- [x] Physical-media writes stay disabled: a read-write mount requires the NovaT
+  `NVTALLOC` allocator state block, which only the disposable fixtures carry, so a
+  standard `mkfs.btrfs` image (and therefore physical media) mounts read-only.
 
-**Acceptance:** Planned G6 passes; recovery behavior is defined for every injected
-failure.
+**Acceptance:** `make storage-crash-test` passes; every injected failure has a
+defined recovery. Physical-media power loss remains H0/H1 work and is not claimed
+by this gate.
+
+**Limits:** The matrix runs under QEMU/TCG with host-side process kills rather
+than a physical power cut; the control block is a test device outside the on-disk
+format; and the journal is not a Btrfs log tree.
+
+### Crash Recovery Plan
+
+#### Current State (S0–S4)
+
+- **Persistent redo journal:** `btrfs_trans.c` writes block images and checksums to the reserved first-megabyte area, then commits with a synced header; replay runs before tree validation
+- **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
+- **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
+- **Data path:** `btrfs_data.c` rewrites a file's 4 KiB data blocks with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
+- **Durability matrix:** `make storage-crash-test` interrupts a real data transaction before and after the COMMITTED header, tears the newest header, and corrupts the superblock, metadata, and data blocks; the host verifies the surviving on-disk state and the kernel verifies recovery or safe rejection on reboot
+- **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
+- **Metadata consistency:** Checksums verify data integrity but cannot repair corrupted trees
+
+#### Durability Follow-up (Hardware)
+
+1. [x] Implement journal persistence with a dedicated journal and replay on mount (S1).
+2. [x] Add crash-injection harness: stop at the commit point, kill QEMU, replay, and test torn-header recovery.
+3. [x] Define abort/rollback path for partial transactions.
+4. [ ] Validate recovery on hardware after injected power loss. This is H0/H1
+   work; the S4 software gate runs under QEMU/TCG and does not claim physical
+   power-loss behavior.
+
+#### G6 Storage Crash Test Requirements
+
+- [x] Write to fixture, reboot, verify data survives (`make storage-crash-test` scenario 1).
+- [x] Inject commit interruption (kill QEMU during write; before and after the
+  commit point, plus torn-header fallback; scenarios 2-4).
+- [x] Corrupt image and verify safe rejection with diagnostic output (superblock,
+  metadata tree, and data checksum; scenarios 5-7).
+- [x] Document recovery procedure in release notes (see below and
+  [`reference/BTRFS_ONDISK_FORMAT.md`](reference/BTRFS_ONDISK_FORMAT.md) §12).
+
+#### Recovery Procedure
+
+1. Boot from the read-only loader media. Normal boot never mounts a data device
+   as root; `mount <dev> /disk rw` is the only write path.
+2. A committed journal is replayed before any tree block is read. If the newest
+   header is torn, mount falls back to the previous applied commit and logs
+   `newest header is torn, using the previous commit`.
+3. If the superblock, chunk tree, filesystem tree, or checksum tree fails
+   validation, mount returns an error and leaves the device untouched; the shell
+   continues to run. Read the `[btrfs]` diagnostic and stop.
+4. If a data checksum fails, the read returns an error and no bytes from that
+   sector are returned; unrelated files remain accessible.
+5. Blocks freed by a transaction are not reused until the commit point is
+   durable, so an interrupted transaction leaves the previous generation intact.
+6. There is no fsck or repair path. Copy the diagnostic output and the image for
+   offline analysis; do not mount a rejected image read-write.
 
 ## U — Userland
 
 ### U0 — Static user model
 
-**State:** The embedded hello is tested; standalone binaries are not packaged or
-launched from disk.
+**State:** Ring-3 integration and static packaged-user launch are implemented. A clean BIOS/UEFI image embeds a curated static user-program archive under `/bin` (the BIOS stage cannot stage a full archive above the 0xA0000 hole; see `bootloader/boot.asm`); shell `exec` resolves bare names through `PATH` and forwards argv plus the shell environment.
 
-- [ ] Publish the syscall ABI: numbers, error conventions, register preservation,
-  user-pointer rules. All six arguments are exercised through anonymous mmap;
-  file-backed mmap is not.
-- [ ] Invalid ELF images terminate the task, not the kernel.
-- [ ] Install `user_prog/` binaries into a test image.
-- [ ] Shell `exec` with argv/env.
-- [ ] A deterministic launch test per packaged binary.
+**Implemented:**
 
-**Acceptance:** A clean build produces a test image containing the binaries; every
-launch test reports a deterministic result from the shell.
+- [x] Invalid ELF images are rejected by the loader without killing the caller; `make u0-test`/`make test` exec a zero-length file and require the shell to survive
+- [x] Anonymous mmap zero-fill and release exercised through tests
+- [x] Syscall ABI formally documented (error conventions, register preservation rules) in [`docs/reference/SYSCALL_ABI.md`](reference/SYSCALL_ABI.md)
+- [x] Install static `user_prog/` binaries into the test image for deterministic launch tests
+- [x] Shell `exec` with argv/env support (`env`, `setenv`, `unsetenv`) and `PATH` resolution for bare names
+
+**Acceptance:** A clean build produces a test image containing the packaged
+binaries. `make test` injects `exec /bin/u0test alpha beta` through the shell and
+requires deterministic `[U0] PASS` output, argv forwarding, and environment
+delivery. `make u0-test` additionally rejects a zero-length ELF (the shell must
+keep running) and launches the same binary by bare name (`exec u0test alpha beta
+bare`) to cover `PATH` resolution.
 
 ### U1 — Dynamic linking (deferred start)
 
@@ -443,54 +696,74 @@ compatibility is inferred from the matrix.
 
 ### H2 — VM matrix
 
-**State:** BIOS `pc` and OVMF profiles exist; `q35`, KVM, and `swtpm` profiles do not.
+**State:** BIOS `pc` (SeaBIOS) and UEFI `q35` (OVMF) profiles are implemented and tested in CI; VirtualBox 7.2.22+ has a BIOS/PIIX3 profile helper but remains manual-evidence pending. KVM and `swtpm` profiles are not integrated.
 
-- [ ] `q35` profile with AHCI and xHCI.
-- [ ] KVM profile when available.
-- [ ] `swtpm` profile for T1/T2.
-- [ ] Additional memory sizes; a second VM product only after its firmware and
-  device profile are configured and tested.
+- [x] `q35` profile: AHCI, xHCI keyboard, boot-tested with OVMF 128 MiB
+- [ ] VirtualBox 7.2.22+ BIOS profile: 128 MiB, PIIX3/440FX, IDE disk, BIOS,
+  ACPI + I/O APIC + HPET enabled, PIT/PS/2 fallback variants, COM1 raw file
+- [ ] KVM profile when available (requires host support and testing)
+- [ ] `swtpm` profile for T1/T2 (TPM driver implementation dependent)
+- [x] Additional memory sizes verified: 64, 128, 256 MiB in QEMU smoke tests
 
 **Acceptance:** Every named profile is documented and repeatable; CI runs the subset
-its runners can host.
+its runners can host. q35's firmware settings, device topology, and serial console output are captured for release notes.
 
 ## T — Trust and security
 
 ### T0 — Secure Boot
 
-**State:** No signing tooling, key management, or loader-side verification.
+**State:** Implemented and tested (G8). QEMU/OVMF loader and firmware-enforcement paths are covered.
 
-- [ ] Key generation, storage, and signing tooling for the loader and kernel.
-- [ ] Sign `BOOTX64.EFI`; embed the public key and verify the kernel image in the
-  loader before handoff.
-- [ ] Setup-mode enrollment and a per-machine recovery document.
-- [ ] Negative test: an unsigned or modified kernel is rejected.
+- [x] Key generation tooling for project-owned kernel keys and loader PK/KEK/db keys
+- [x] Key storage and secure rotation procedures documented
+- [x] Sign `BOOTX64.EFI` and kernel image; embed the kernel public key in the loader
+- [x] Loader verifies kernel signature before handoff
+- [x] Setup-mode enrollment tool for OVMF and documented physical firmware procedure
+- [x] Recovery and rotation documentation for compromised keys
+- [x] Negative tests for missing, truncated, modified, and foreign-key signatures
 
-**Acceptance:** Planned G8 passes: the signed image boots with Secure Boot enforcing,
-the unsigned kernel is rejected, and the BIOS path is unaffected.
+**Acceptance:** `make secureboot-test` passes in Docker/OVMF, including signed-loader boot and rejection of unsigned loaders under firmware enforcement, plus fail-closed kernel signature cases. BIOS is unaffected. Physical-machine enrollment remains part of H0/H1.
 
 ### T1 — TPM 2.0
 
-**State:** No TPM support; the TPM2 ACPI table is not parsed.
+**State:** ACPI table parsing reserved in boot-contract v3; driver implementation not yet on boot path.
 
-- [ ] Parse the TPM2 table; implement TIS and CRB transports.
-- [ ] Command submission, PCR extend/read, and RNG.
-- [ ] No-TPM path: continue booting with a warning.
+- [ ] Parse the TPM2 table (TIS/CRB) in init code
+- [ ] Implement command submission, PCR extend/read, and RNG interfaces
+- [ ] No-TPM path: continue booting with `[tpm] disabled` serial marker
+- [x] Boot-contract fields reserved for event log pointers
 
 **Acceptance:** PCR read/extend verified with `swtpm` and on hardware; a missing TPM
-is non-fatal.
+is non-fatal. Status matrix shows "Initialized" once parser integrated.
 
 ### T2 — Measured boot
 
 **State:** Not started. Boot-contract v3 reserves validated `tcg2_event_log`,
 `tcg2_event_log_size`, and `tcg2_event_log_format` fields but no loader fills them.
 
-- [ ] Loader measures the kernel handoff; the kernel extends PCRs.
-- [ ] Populate the TCG2 event-log record from firmware and the loader.
-- [ ] Event-log dump via shell and serial.
+- [x] Loader kernel signature record field exists (P1)
+- [ ] Loader measures the kernel handoff; the kernel extends PCRs at boot
+- [ ] Populate the TCG2 event-log record from firmware, loader, and kernel
+- [ ] Event-log dump via shell `cat /sys/kernel/measured-boot/log` and serial
 
 **Acceptance:** Planned G9 passes; PCR values reproduce per machine; the event log
-lists firmware → loader → kernel in order.
+lists firmware → loader → kernel in order. Requires TPM driver (T1) implementation first.
+
+### Deferred Features Tracking
+
+Features deferred beyond current release scope, each with entry criteria:
+
+| Track | Feature | Entry Criteria | Target | Blocker |
+| ------- | --------- | ---------------- | -------- | --------- |
+| D-BTRFS-ADV | Btrfs snapshots | S4 durability gate (met 2026-12-06) | Post-S4 | Not started; extent tree and repair path first |
+| D-BTRFS-ADV | Compression algorithm | S4 durability gate (met 2026-12-06) | Post-S4 | Extent tree and repair path first |
+| D-BTRFS-ADV | RAID5/10 support | Single-device writes verified | Post-S4 | Block layer limits |
+| D-BTRFS-ADV | Encryption layer | Secure Boot (T0) pass | Anytime | Security model first |
+| D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
+| D-GFX | VGA framebuffer capture | P2 framebuffer console ready | Current state | Already mapped |
+| D-AUD | Basic audio playback | P3/H0 hardware validation | Post-H1 | Sound card not in scope yet |
+
+Deferred items remain outside the release gates unless promoted through explicit decision log entry.
 
 ## R — Research (non-binding)
 
@@ -520,17 +793,47 @@ verified.
 - [ ] Document the design intent.
 - [ ] Promote only through a new scope decision.
 
+## Change Advisory and Rollback Process
+
+### When Changes Require Documentation
+
+1. **Feature gates that modify user-visible behavior:** Storage writes, secure boot enrollment, measured boot PCR logging
+2. **Security-critical code paths:** Memory safety checks, privilege escalation guards, interrupt handler modifications
+3. **Hardware compatibility additions/removals:** New platform support, driver deprecation notices
+
+### Rollback Strategies
+
+| Scenario | Rollback Action | Verification |
+| ---------- | ----------------- | --------------- |
+| Storage write fails G6 | Revert to read-only Btrfs; mark disk as degraded | Read verification, checksum validation |
+| Secure Boot key compromise | Rotate keys in setup mode; regenerate signatures | Boot unsigned kernel rejected, new signature accepted |
+| TPM driver regression | Disable T1, continue boot with warning | Serial shows `[tpm] disabled` marker |
+| USB hotplug causes instability | Revert to polled-only mode, disable IRQ paths | `make usb-test` still passes with `-nodefaults` |
+
+### Change Notification Protocol
+
+- Update `docs/ROADMAP.md` revision history with date and impact summary
+- Modify release notes in `RELEASE.md` (when created) or commit message
+- Tag affected build artifacts with changelog hash if CI integration exists
+
 ## Known gaps and quick wins
 
 Small, well-scoped items that improve correctness or remove documentation drift:
 
-- Deadline-based `task_sleep_ms()` (K1).
-- Map the P1 framebuffer record in the VMM and initialize the framebuffer console
-  (P2).
-- Replace the in-memory Btrfs WAL with a persisted journal before any write claim
-  (S1).
-- Keep `docs/archived/` clearly marked as historical; do not cite archived plans as
-  current requirements.
+**Completed but not removed from backlog:**
+
+- Deadline-based `task_sleep_ms()` (K1) - implemented but needs acceptance test update
+
+**Pending work:**
+
+- Map P1 framebuffer record through VMM direct-map alias, not huge page overlay (P2 edge case)
+- Fix H0/H1 hardware matrix: document recovery path and firmware settings per machine (blocked on H0 acceptance)
+- Update decision log entries with timestamps and change IDs for audit trail
+
+**Documentation drift:**
+
+- Keep `docs/archived/` clearly marked as historical; do not cite archived plans as current requirements
+- CI job descriptions kept in sync with actual gate coverage (see CI Test Coverage Mapping)
 
 ## Mapping from the previous milestone numbering
 
@@ -554,6 +857,10 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. |
+| 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
+| 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
+| 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |
 | 2026-11-17 | C monolithic kernel is the shipping implementation; Rust remains a non-binding research track. |
 | 2026-11-17 | BIOS and UEFI are both release-tested loader profiles. |
 | 2026-11-17 | Writable Btrfs is committed (single device, metadata and data); snapshots, compression, RAID, encryption, and send/receive are deferred advanced features. |
@@ -572,20 +879,21 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
 | 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
 | 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
+| 2026-12-02 | S0 reads the real Btrfs on-disk format and rejects anything it cannot verify: one device, single-copy chunks, 4096-byte sectors/nodes, BLAKE2b-256, no compression/encryption, and only `MIXED_BACKREF`/`MIXED_GROUPS`/`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES` incompatible bits. Unsupported or corrupt images fail at mount with diagnostics rather than being partially read, and data sectors are checked against `EXTENT_CSUM` before any byte is returned. |
+| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us / fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
 
 ## Revision history
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-03 | Completed S1: `btrfs_trans.c` is a block-level redo journal in the reserved first megabyte, with a synced COMMITTED header as the commit point, idempotent replay before tree validation, per-entry checksums over target/length/payload, and alternating header slots for torn-write recovery. Added `make btrfs-trans-test` (G5c), which kills QEMU after commit but before apply, verifies the pre-commit state, requires replay on the next boot, and covers commit, abort, and torn-header fallback. The journal is not a Btrfs log tree and file-level writes remain S2/S3 work. |
+| 2026-12-02 | Completed S0 against the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, extent checksums, and atomic rejection of corrupt/unsupported images; `make btrfs-test` now covers mount, chunk map, tree roots, paths, `ls`/`cat`/`stat`, data checksums, sparse files, and four rejection fixtures, and is a CI gate (G5b). Fixed `console_printf` length modifiers and zero padding, corrected `date` to the 100 Hz tick source, and added runtime US/AZERTY keyboard layouts (`keymap`) for PS/2 and USB HID with gate coverage. |
+| 2026-11-28 | Added **Security Testing Matrix** section after P4 with planned test gates, Added **Crash Recovery Plan** after S4 documenting current state and G6 requirements, Added **CI Test Coverage Mapping** table showing which CI jobs cover which gates, Added **Change Advisory and Rollback Process** with rollback strategies for common scenarios, Updated **H2 VM matrix** to correctly reflect q35 profile exists (contradiction fixed), Updated **U0 Static user model** to mark implemented items (Invalid ELF, anonymous mmap), Expanded **T-track (Trust/Security)** with detailed implementation notes and dependencies, Added **Deferred Features Tracking** table for future work outside current scope, Fixed **Known gaps** section to distinguish completed vs pending items, Updated quick status indicators at top for easy reference |
 | 2026-11-26 | Completed K2b phase 2: the xHCI driver switches a boot-protocol keyboard to boot mode, configures its interrupt-IN endpoint, and arms polled reports; `usbhid.c` translates the 8-byte boot report and injects characters into the shared keyboard ring. `make usb-test` starts with `-nodefaults`, injects `help` through the monitor, and requires `[usbhid]` markers and the shell's `Commands:` output. Also fixed initial kernel-task stack alignment after an aligned SSE spill in `serial_printf()` faulted. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
-| 2026-11-25 | Completed K2b phase 1: the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
-| 2026-11-25 | Started K2b phase 0: the kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain. |
+| 2026-11-25 | Completed K2b phase 0 & 1: The kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain.the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
 | 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, a range-checked block-device layer, and a 64-entry write-back block cache; `make storage-test` verifies fixture reads/writes, transfers above the 256-sector command limit, and cache hit/invalidate/writeback/eviction behavior, while `make storage-absent-test` keeps the storage-absent boot path. Hardened PRD/PRDT limits, CAP.NP port decoding, DMA completion checks, AHCI link polling, and dirty-eviction error handling. |
 | 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
-| 2026-11-18 | Completed P3: ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
-| 2026-11-18 | Completed P2: the kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. |
-| 2026-11-18 | Completed P1: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. |
-| 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. |
-| 2026-11-17 | Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |
+| 2026-11-18 | Completed P1, P2 & P3: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. The kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker.ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
+| 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |
 | 2026-11-16 | Recorded firmware-backed allocator reservations, stack-bounded demand paging, address-space teardown, and Docker BIOS/user-mode test results for Milestone 5. |
 | 2026-11-15 | Reconciled the starting point and milestone progress with current BIOS/UEFI QEMU tests, timer/scheduler behavior, user-mode integration coverage, the syscall argument-forwarding gap, and the unmounted Btrfs state. |

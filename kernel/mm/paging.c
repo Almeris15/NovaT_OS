@@ -1,7 +1,6 @@
 #include <stdint.h>
-#include <string.h>
 #include <stdint.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/paging.h>
 #include "serial.h"
 

@@ -13,7 +13,7 @@
 #include <drivers/serial.h>
 #include <drivers/storagetest.h>
 #include <mm/heap.h>
-#include <string.h>
+#include <lib/string.h>
 
 #if defined(STORAGE_TEST) && STORAGE_TEST
 

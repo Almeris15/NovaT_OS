@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+#include <lib/string.h>
 #include <stdlib.h>
 #include <drivers/serial.h>
 #include <task/task.h>
@@ -355,6 +355,46 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
         current_task->context.rsp = frame->rsp;
     }
     current_task->time_used++;
+
+    /* A ring-3 task that is currently running kernel code just staged a new
+     * user image through exec. Enter the staged user context directly instead
+     * of looking for another runnable task; otherwise a lone shell task would
+     * loop in the kernel forever. */
+    if ((frame->cs & 3) == 0 && current_task->ring == 3 &&
+        current_task->pending_user_entry && current_task->state == TASK_RUNNING) {
+        current_task->pending_user_entry = 0;
+        current_task->context = current_task->syscall_context;
+        current_task->context.rax = current_task->syscall_retval;
+        irq_frame_t* user_frame =
+            (irq_frame_t*)((uint64_t)current_task->stack +
+                           current_task->stack_size - sizeof(irq_frame_t));
+        user_frame->r15 = current_task->context.r15;
+        user_frame->r14 = current_task->context.r14;
+        user_frame->r13 = current_task->context.r13;
+        user_frame->r12 = current_task->context.r12;
+        user_frame->r11 = current_task->context.r11;
+        user_frame->r10 = current_task->context.r10;
+        user_frame->r9  = current_task->context.r9;
+        user_frame->r8  = current_task->context.r8;
+        user_frame->rbp = current_task->context.rbp;
+        user_frame->rdi = current_task->context.rdi;
+        user_frame->rsi = current_task->context.rsi;
+        user_frame->rdx = current_task->context.rdx;
+        user_frame->rcx = current_task->context.rcx;
+        user_frame->rbx = current_task->context.rbx;
+        user_frame->rax = current_task->context.rax;
+        user_frame->rip = current_task->context.rip;
+        user_frame->rflags = current_task->context.rflags | 0x200;
+        user_frame->cs = (uint64_t)USER_CS_SELECTOR;
+        user_frame->int_no = 0;
+        user_frame->err_code = 0;
+        user_frame->rsp = current_task->context.rsp;
+        user_frame->ss = (uint64_t)USER_SS_SELECTOR;
+        if (current_task->stack) {
+            tss_set_rsp0((uint64_t)current_task->stack + current_task->stack_size);
+        }
+        return (uint64_t)user_frame;
+    }
 
     task_t* next = task_pick_next(current_task);
 

@@ -10,12 +10,14 @@
  * feeds. The shell therefore needs no USB-specific code.
  */
 #include <drivers/keyboard.h>
+#include <drivers/keymap.h>
 #include <drivers/serial.h>
 #include <drivers/usbhid.h>
 
 /* Boot-report modifier bits (USB HID 1.11, appendix B.1). */
 #define USBHID_MOD_LSHIFT 0x02u
 #define USBHID_MOD_RSHIFT 0x20u
+#define USBHID_MOD_RALT   0x40u
 
 /* HID item prefix: bTag [7:4], bType [3:2], bSize [1:0]. */
 #define HID_ITEM_TYPE_MAIN   0
@@ -41,45 +43,13 @@
 /* Last report's usage IDs, so held keys do not repeat on every report. */
 static uint8_t previous_keys[8];
 
-/* Translate a USB HID usage ID on usage page 0x07 (keyboard) to ASCII. The
- * kernel shell only needs the main typing block, Enter, Escape, Backspace and
- * Tab, so the keypad and media usages are intentionally omitted. */
-static char hid_usage_to_ascii(uint8_t usage, int shift) {
-    if (usage >= 0x04 && usage <= 0x1D) {  /* a-z */
-        char ch = (char)('a' + (usage - 0x04));
-        return shift ? (char)(ch - 'a' + 'A') : ch;
-    }
-    if (usage >= 0x1E && usage <= 0x27) {  /* 1-9 then 0 */
-        static const char plain[11] = "1234567890";
-        static const char shifted[11] = "!@#$%^&*()";
-        return (shift ? shifted : plain)[usage - 0x1E];
-    }
-
-    switch (usage) {
-        case 0x28: return '\n';              /* Enter */
-        case 0x29: return 0x1B;              /* Escape */
-        case 0x2A: return '\b';              /* Backspace */
-        case 0x2B: return '\t';              /* Tab */
-        case 0x2C: return ' ';               /* Space */
-        case 0x2D: return shift ? '_' : '-';
-        case 0x2E: return shift ? '+' : '=';
-        case 0x2F: return shift ? '{' : '[';
-        case 0x30: return shift ? '}' : ']';
-        case 0x31: return shift ? '|' : '\\';
-        case 0x32: return shift ? '~' : '#';
-        case 0x33: return shift ? ':' : ';';
-        case 0x34: return shift ? '"' : '\'';
-        case 0x35: return shift ? '~' : '`';
-        case 0x36: return shift ? '<' : ',';
-        case 0x37: return shift ? '>' : '.';
-        case 0x38: return shift ? '?' : '/';
-        default: return 0;
-    }
-}
-
+/* Key translation is layout-specific and shared with PS/2: a usage ID
+ * identifies a physical key position, so keymap.c owns the mapping and the
+ * `keymap` shell selection applies to both input paths. */
 static void hid_inject_keys(const uint8_t* modifiers, const uint8_t* keys,
                             uint8_t key_count) {
     int shift = ((*modifiers) & (USBHID_MOD_LSHIFT | USBHID_MOD_RSHIFT)) != 0;
+    int altgr = ((*modifiers) & USBHID_MOD_RALT) != 0;
 
     for (uint8_t i = 0; i < key_count; i++) {
         uint8_t usage = keys[i];
@@ -94,7 +64,7 @@ static void hid_inject_keys(const uint8_t* modifiers, const uint8_t* keys,
         }
         if (held) continue;
 
-        char ch = hid_usage_to_ascii(usage, shift);
+        char ch = keymap_hid_char(usage, shift, altgr);
         if (ch == 0) continue;
 
         if (ch >= 32 && ch < 127) {

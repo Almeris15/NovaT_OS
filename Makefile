@@ -17,6 +17,12 @@ HOST_LD ?= ld
 HOST_OBJCOPY ?= objcopy
 OVMF ?= /usr/share/qemu/OVMF.fd
 
+# Secure Boot (T0) kernel signing key. The default is the committed QEMU test
+# key (tests/secureboot/keys/README.md); a release build overrides it with the
+# project key, e.g. `make SECUREBOOT_KEY=/secure/novatos/kernel.key`.
+SECUREBOOT_KEY ?= tests/secureboot/keys/kernel-test.key
+SIGN_TOOL := scripts/python/novat-sign.py
+
 # Directories
 BUILD_DIR ?= build
 BUILD_LOG_DIR := $(BUILD_DIR)/log
@@ -31,6 +37,11 @@ SCHEDULER_BUILD_DIR ?= $(BUILD_DIR)/scheduler
 STORAGE_BUILD_DIR ?= $(BUILD_DIR)/storage
 STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-test
 USB_TEST_BUILD_DIR ?= $(BUILD_DIR)/usb-test
+BTRFS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-test
+BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
+BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
+BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
+STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -53,6 +64,9 @@ BOOT_BIN := $(BUILD_DIR)/boot.bin
 EFI_BOOT := $(BUILD_DIR)/bootx64.efi
 KERNEL_ELF := $(BUILD_DIR)/kernel.elf
 KERNEL_BIN := $(BUILD_DIR)/kernel.bin
+# Detached kernel signature (T0) and the loader's compiled-in trusted key.
+KERNEL_SIG := $(BUILD_DIR)/kernel.sig
+TRUSTED_KEY_HEADER := $(BUILD_DIR)/trusted_kernel_key.h
 OS_IMG ?= $(BUILD_DIR)/os.img
 UEFI_IMG ?= $(BUILD_DIR)/uefi.img
 UEFI_TEST_STALE_KEY ?= 0
@@ -99,6 +113,26 @@ USB_TEST ?= 0
 ifneq ($(filter 0 1,$(USB_TEST)),$(USB_TEST))
 $(error USB_TEST must be 0 or 1)
 endif
+BTRFS_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_TEST)),$(BTRFS_TEST))
+$(error BTRFS_TEST must be 0 or 1)
+endif
+BTRFS_TRANS_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_TRANS_TEST)),$(BTRFS_TRANS_TEST))
+$(error BTRFS_TRANS_TEST must be 0 or 1)
+endif
+BTRFS_MUTATE_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_MUTATE_TEST)),$(BTRFS_MUTATE_TEST))
+$(error BTRFS_MUTATE_TEST must be 0 or 1)
+endif
+BTRFS_DATA_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_DATA_TEST)),$(BTRFS_DATA_TEST))
+$(error BTRFS_DATA_TEST must be 0 or 1)
+endif
+STORAGE_CRASH_TEST ?= 0
+ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
+$(error STORAGE_CRASH_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -106,6 +140,7 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(KERNEL_DIR) \
 	-I$(KERNEL_DIR)/boot \
 	-I$(KERNEL_DIR)/include \
+	-I$(KERNEL_DIR)/include/lib \
 	-I$(KERNEL_DIR)/include/task \
 	-I$(KERNEL_DIR)/include/drivers \
 	-I$(KERNEL_DIR)/include/mm \
@@ -124,6 +159,11 @@ CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
 CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
 CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
 CFLAGS += -DUSB_TEST=$(USB_TEST)
+CFLAGS += -DBTRFS_TEST=$(BTRFS_TEST)
+CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
+CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
+CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
+CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -144,14 +184,20 @@ MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
 	$(TASK_DIR)/schedtest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
-	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c
+	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
+	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
+	$(FS_DIR)/btrfs/btrfs_data.c \
+	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
+	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
+	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
+	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
-EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c
+EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
 INIT_SRCS := $(INIT_DIR)/kernel.c
@@ -166,7 +212,7 @@ ifeq ($(MINIMAL),1)
 C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
 	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
-	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
 C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
@@ -187,6 +233,15 @@ HELLO_EMBED_SYMS := $(subst -,_,$(subst /,_,$(HELLO_ELF)))
 MTEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(MTEST_ELF)))
 STEST_EMBED_SYMS := $(subst -,_,$(subst /,_,$(STEST_ELF)))
 
+# Static user-program archive packaged in every normal and test image.
+USER_ARCHIVE_BIN := $(BUILD_DIR)/user_archive.bin
+USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
+USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
+# A curated subset is packaged because the BIOS loader stages the kernel in the
+# 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
+PACKAGED_USER_PROGS := hello u0test test_mmap
+PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
+
 # The normal image embeds hello; the test profiles embed their own program so
 # the kernel has no unused user image.
 ifeq ($(MEMORY_TEST),1)
@@ -197,8 +252,14 @@ else
 EMBED_OBJECTS := $(HELLO_EMBED_O)
 endif
 
+ifeq ($(MINIMAL),1)
+STATIC_USER_OBJECTS :=
+else
+STATIC_USER_OBJECTS := $(USER_ARCHIVE_O)
+endif
+
 .PHONY: user_progs
-user_progs: $(EMBED_OBJECTS)
+user_progs: $(EMBED_OBJECTS) $(STATIC_USER_OBJECTS)
 
 $(HELLO_ELF): $(USER_PROG_DIR)/hello.c $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(USER_PROG_DIR)/Makefile | $(BUILD_DIR)
 	@echo "[USER] Building user program: hello"
@@ -233,11 +294,29 @@ $(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
 	@objcopy --redefine-sym _binary_$(STEST_EMBED_SYMS)_start=_stest_embed_start --redefine-sym _binary_$(STEST_EMBED_SYMS)_end=_stest_embed_end $@
 	@echo "[EMBED] ✓ stest embedded (_stest_embed_start.._stest_embed_end)"
 
+$(USER_ARCHIVE_BIN): $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
+	@echo "[USER] Building packaged static user programs"
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' all
+	@set -e; \
+	 set --; \
+	 for prog in $(PACKAGED_USER_PROGS); do \
+	   file='$(PACKAGED_USER_BUILD_DIR)/'$$prog; \
+	   test -f "$$file" || { echo "[USER] Missing packaged binary: $$prog" >&2; exit 1; }; \
+	   set -- "$$@" -f "$$prog=$$file"; \
+	 done; \
+	 python3 scripts/python/mk-user-archive.py --output '$@' "$$@"
+
+$(USER_ARCHIVE_O): $(USER_ARCHIVE_BIN) | $(BUILD_DIR)
+	@echo "[EMBED] Embedding static user-program archive"
+	@ld -r -b binary -o $@ $<
+	@objcopy --redefine-sym _binary_$(USER_ARCHIVE_SYMS)_start=_user_archive_start --redefine-sym _binary_$(USER_ARCHIVE_SYMS)_end=_user_archive_end $@
+	@echo "[EMBED] ✓ user archive embedded (_user_archive_start.._user_archive_end)"
+
 # Object files - flatten names (like asm objects) to keep pattern rules simple
 C_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(notdir $(C_SOURCES)))
 
 # All object files (includes the selected embedded user program)
-ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS)
+ALL_OBJECTS := $(ASM_OBJECTS) $(C_OBJECTS) $(EMBED_OBJECTS) $(STATIC_USER_OBJECTS)
 
 # QEMU configuration (from toolchain.mk)
 # Prefer the system QEMU binary to avoid snap/libc conflicts on some hosts
@@ -263,6 +342,16 @@ RECORD_VERSIONS_STORAGE = BUILD_DIR='$(STORAGE_BUILD_DIR)' $(RECORD_VERSIONS_ENV
 RECORD_VERSIONS_STORAGE_TEST = BUILD_DIR='$(STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_USB_TEST = BUILD_DIR='$(USB_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_TEST = BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_TRANS_TEST = BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -354,6 +443,18 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@$(OBJCOPY) -O binary $< $@
 	@echo "[OBJCOPY] ✓ Kernel binary created successfully"
 
+# T0 Secure Boot: sign the kernel image and render the public key the loader
+# compiles in. PKCS#1 v1.5 is deterministic, so the same key and image produce
+# the same blob. The signature is detached and shipped next to the kernel.
+$(TRUSTED_KEY_HEADER): $(SECUREBOOT_KEY) $(SIGN_TOOL) | $(BUILD_DIR)
+	@echo "[SIGN] Rendering trusted kernel key header from $(SECUREBOOT_KEY)"
+	@python3 $(SIGN_TOOL) pubkey-header --key '$(SECUREBOOT_KEY)' --out '$@'
+
+$(KERNEL_SIG): $(KERNEL_BIN) $(SECUREBOOT_KEY) $(SIGN_TOOL) | $(BUILD_DIR)
+	@echo "[SIGN] Signing kernel image: $@"
+	@python3 $(SIGN_TOOL) sign --key '$(SECUREBOOT_KEY)' \
+	  --input '$(KERNEL_BIN)' --output '$@'
+
 # Link kernel
 $(KERNEL_ELF): $(ALL_OBJECTS) $(RUST_LIBS)
 	@echo "[LD] Linking kernel: $@"
@@ -376,6 +477,11 @@ rust-clean:
 cargo-check:
 	@echo "[CARGO-CHECK] Checking Rust code..."
 	@cd kernel && cargo check --target x86_64-novatos 2>&1 || true
+
+# Verify that local C/C-header includes resolve in the current layout.
+.PHONY: headers-check
+headers-check:
+	@python3 scripts/python/check_kernel_headers.py
 
 # Show Rust toolchain info
 .PHONY: rust-info
@@ -469,7 +575,7 @@ smoke-test:
 	@$(MAKE) clean
 	@$(MAKE) all
 	@TEST_TARGET='$(if $(TEST_TARGET),$(TEST_TARGET),smoke-test)' $(RECORD_VERSIONS)
-	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' IMAGE_SIZE_SECTORS='$(IMAGE_SIZE_SECTORS)' SMOKE_MEMORY='$(SMOKE_MEMORY)' REQUIRE_USERMODE='$(USERMODE_TEST)' REQUIRE_U0='$(REQUIRE_U0)' QEMU='$(QEMU)' bash $(SCRIPTS_SH_DIR)/smoke-test.sh
 
 bootloader-test: $(OS_IMG)
 	@TEST_TARGET=bootloader-test $(RECORD_VERSIONS)
@@ -551,6 +657,78 @@ usb-test:
 	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
 	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
 
+# S0 Btrfs read-path test. Rebuilds with BTRFS_TEST=1 and boots q35/AHCI with
+# one valid fixture plus four fault-injected images. The kernel mounts the
+# valid filesystem, exercises ls/cat/stat, checksums, seek and hole reads, and
+# requires every fault variant to be rejected without a panic. The host also
+# verifies that the read-only fixtures are byte-identical after the boot.
+.PHONY: btrfs-test
+btrfs-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' BTRFS_TEST=1 all
+	@TEST_TARGET=btrfs-test $(RECORD_VERSIONS_BTRFS_TEST)
+	@BUILD_DIR='$(BTRFS_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-test.sh
+
+# S1 Btrfs journal test. Rebuilds with BTRFS_TRANS_TEST=1 and boots the same
+# q35/AHCI profile three times against one disposable image. The first boot
+# stops after the journal commit point; the host kills QEMU and verifies the
+# targets are untouched. The second boot must replay the transaction before
+# mounting, then prove commit and abort semantics, and the third must recover
+# from a torn newest header via the previous commit.
+.PHONY: btrfs-trans-test
+btrfs-trans-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' BTRFS_TRANS_TEST=1 all
+	@TEST_TARGET=btrfs-trans-test $(RECORD_VERSIONS_BTRFS_TRANS_TEST)
+	@BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_TRANS_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-trans-test.sh
+
+# S2 Btrfs tree-mutation test. Rebuilds with BTRFS_MUTATE_TEST=1 and boots a
+# disposable writable fixture. The kernel creates files and a directory, forces
+# a leaf split, renames and unlinks entries, remounts the same image, and must
+# observe the persisted state plus the untouched S0 files. The host then checks
+# the superblock generation and journal state and boots a second time to prove
+# the state survives another cold boot.
+.PHONY: btrfs-mutate-test
+btrfs-mutate-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' BTRFS_MUTATE_TEST=1 all
+	@TEST_TARGET=btrfs-mutate-test $(RECORD_VERSIONS_BTRFS_MUTATE_TEST)
+	@BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_MUTATE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-mutate-test.sh
+
+# S3 Btrfs data-path test. Rebuilds with BTRFS_DATA_TEST=1 and boots the
+# disposable writable fixture three times. Boot 1 writes and fsyncs a file, then
+# stops exactly at the journal commit point; the host kills QEMU and checks that
+# the on-disk tree still describes the old data. Boot 2 replays the committed
+# transaction, appends, truncates and remounts, and boot 3 verifies the final
+# data and checksums after a cold boot.
+.PHONY: btrfs-data-test
+btrfs-data-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' BTRFS_DATA_TEST=1 all
+	@TEST_TARGET=btrfs-data-test $(RECORD_VERSIONS_BTRFS_DATA_TEST)
+	@BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_DATA_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-data-test.sh
+
+# S4 durability / G6 storage crash test. Rebuilds with STORAGE_CRASH_TEST=1 and
+# drives a multi-boot power-loss matrix over disposable writable fixtures:
+# create/read/update/reboot, interruptions before and after the journal commit
+# point, a torn newest journal header, and safe rejection of corrupt superblock,
+# data, and metadata tree blocks. Every injected failure has a defined recovery
+# and the host checks the on-disk image between boots.
+.PHONY: storage-crash-test
+storage-crash-test:
+	@$(MAKE) BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' STORAGE_CRASH_TEST=1 all
+	@TEST_TARGET=storage-crash-test $(RECORD_VERSIONS_STORAGE_CRASH_TEST)
+	@BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_CRASH_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-crash-test.sh
+
+# T0 Secure Boot gate. The build signs the kernel with the project key and
+# compiles the matching public key into the loader; the loader verifies the
+# kernel before handoff. The test boots the signed image, then requires the
+# loader to reject a missing, truncated, mismatched, or foreign-key signature.
+.PHONY: secureboot-test
+secureboot-test: $(UEFI_IMG) $(KERNEL_SIG) $(TRUSTED_KEY_HEADER)
+	@TEST_TARGET=secureboot-test $(RECORD_VERSIONS)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(UEFI_IMG)' KERNEL_BIN='$(KERNEL_BIN)' \
+	  KERNEL_SIG='$(KERNEL_SIG)' UEFI_APP='$(UEFI_APP)' \
+	  SIGN_TOOL='$(SIGN_TOOL)' SECUREBOOT_KEY='$(SECUREBOOT_KEY)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/secureboot-test.sh
+
 # Build the EFI application. The loader is compiled as an ELF object and converted
 # to PE/COFF with objcopy; fix-efi-object-relocs.py then repairs the section
 # relocations and addends that objcopy drops. `-x` is required: without it,
@@ -575,7 +753,7 @@ set -e; \
  echo "[UEFI] Compiling x86-64 EFI application ($(1))"; \
  $(HOST_CC) -m64 -mabi=ms -mno-red-zone -ffreestanding -fshort-wchar \
    -fno-stack-protector -fno-builtin -fpie \
-   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. \
+   -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -I. -I'$(BUILD_DIR)' \
    -DKERNEL_IMAGE_SIZE=$$kernel_bytes \
    -DKERNEL_MEMORY_END=0x$$kernel_memory_end \
    -DKERNEL_ENTRY=0x$$kernel_entry \
@@ -593,15 +771,16 @@ set -e; \
  python3 scripts/python/finalize-efi-image.py '$(1)'
 endef
 
-$(UEFI_APP): $(KERNEL_BIN) bootloader/uefi_loader.c kernel/boot/boot_contract.h \
+$(UEFI_APP): $(KERNEL_BIN) $(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
+	kernel/boot/boot_contract.h \
 	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
 
-$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
+$(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) $(KERNEL_SIG) scripts/python/create-uefi-image.py
 	@echo "[UEFI] Creating FAT removable-media image: $@"
 	@python3 scripts/python/create-uefi-image.py \
-	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$@'
+	  '$(UEFI_APP)' '$(KERNEL_BIN)' '$(KERNEL_SIG)' '$@'
 
 # Fault-injected loader variants exercised by `make uefi-map-test`. Faults 1
 # and 2 must be rejected; fault 3 mutates the map and must recover via the
@@ -609,14 +788,15 @@ $(UEFI_IMG): $(UEFI_APP) $(KERNEL_BIN) scripts/python/create-uefi-image.py
 UEFI_MAP_FAULTS := 1 2 3
 UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi-mapfault-$(fault).img)
 
-$(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) bootloader/uefi_loader.c \
+$(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) $(KERNEL_SIG) \
+	$(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
 	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
 	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
 	@$(call BUILD_UEFI_APP,$(BUILD_DIR)/uefi-mapfault-$*.efi,$*)
 	@python3 scripts/python/create-uefi-image.py \
-	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$@'
+	  '$(BUILD_DIR)/uefi-mapfault-$*.efi' '$(KERNEL_BIN)' '$(KERNEL_SIG)' '$@'
 
 .PHONY: uefi-map-test
 uefi-map-test: $(UEFI_MAP_FAULT_IMAGES)
@@ -670,6 +850,30 @@ debug-int: $(OS_IMG)
 	@echo "[DEBUG-INT] Running QEMU with interrupt logging (-d int,cpu_reset)..."
 	@mkdir -p $(BUILD_DIR)/log
 	@$(QEMU) $(QEMU_FLAGS) -d int,cpu_reset -D $(BUILD_DIR)/log/qemu_int.log 2>&1 | head -100
+
+# Create a repeatable VirtualBox 7.2.22+ BIOS/PIIX3 profile.
+.PHONY: virtualbox-vm virtualbox-image
+virtualbox-image: $(OS_IMG)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+
+virtualbox-vm: virtualbox-image
+
+.PHONY: virtualbox-test
+virtualbox-test: $(OS_IMG)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' VBOX_START=1 \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+
+.PHONY: virtualbox-storage-test
+virtualbox-storage-test:
+	@$(MAKE) BUILD_DIR='build/virtualbox-storage' STORAGE_TEST=1 all
+	@mkdir -p build/virtualbox-storage/fixture
+	@python3 scripts/python/create-storage-fixture.py \
+	  --output build/virtualbox-storage/fixture/fixture.img --size-mb 4
+	@BUILD_DIR='build/virtualbox-storage' \
+	  OS_IMG='build/virtualbox-storage/os.img' \
+	  VBOX_FIXTURE_PATH='build/virtualbox-storage/fixture/fixture.img' \
+	  VBOX_START=1 \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
 
 # Run in QEMU with UEFI (OVMF)
 .PHONY: run-uefi
@@ -754,6 +958,11 @@ user:
 .PHONY: test
 test:
 	@$(MAKE) USERMODE_TEST=1 TEST_TARGET=user-mode-test smoke-test
+
+# Deterministic packaged-user launch through the shell (U0).
+.PHONY: u0-test
+u0-test:
+	@$(MAKE) REQUIRE_U0=1 TEST_TARGET=u0-test smoke-test
 
 # Run in QEMU headless (foreground) - suitable for Docker/CI
 # Serial output is written to $(BUILD_DIR)/log/serial.log

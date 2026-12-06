@@ -1,9 +1,9 @@
 #include <fs/vfs.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
 #include <fs/devfs.h>
 #include <drivers/serial.h>
 #include <mm/heap.h>
-#include <string.h>
+#include <lib/string.h>
 #include <task/pipe.h>
 #include <task/task.h>
 #include <task/signal.h>
@@ -15,9 +15,20 @@
 static vfs_filesystem_t* registered_fs[VFS_MAX_FILESYSTEMS];
 static int fs_count = 0;
 
-/* Simple in-memory filesystem under path prefix "/mem" */
+/* Simple in-memory filesystem under the path prefixes "/mem" (writable) and
+ * "/bin" (populated from the embedded user-program archive at boot). */
 #define MEMFS_MAX_FILES 64
 #define MEMFS_PATH_PREFIX "/mem/"
+#define MEMFS_BIN_PREFIX "/bin/"
+
+static int memfs_is_path(const char* path) {
+    return path && (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0 ||
+                    strncmp(path, MEMFS_BIN_PREFIX, 5) == 0);
+}
+
+int vfs_is_memfs_path(const char* path) {
+    return memfs_is_path(path);
+}
 
 typedef struct {
     int in_use;
@@ -199,7 +210,7 @@ int vfs_open(const char* path) {
     }
     
     /* Check memfs */
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         for (int i = 0; i < MEMFS_MAX_FILES; i++) {
             if (memfs_files[i].in_use && strcmp(memfs_files[i].path, path) == 0) {
                 if (memfs_files[i].is_dir) {
@@ -320,7 +331,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
             vfs_open_table[fd].pos += size;
             return (int)size;
         } else {
-            /* Route write to BTRFS (Phase 1: in-memory CoW) */
+            /* Route writes to the Btrfs data path (S3: journaled, checksummed). */
             return btrfs_write((int)vfs_open_table[fd].btrfs_fd, buffer, size);
         }
     }
@@ -341,7 +352,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
 
 int vfs_stat(const char* path, vfs_stat_t* stat) {
     if (!path || !stat) return -1;
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         for (int i = 0; i < MEMFS_MAX_FILES; i++) {
             if (memfs_files[i].in_use && strcmp(memfs_files[i].path, path) == 0) {
                 memset(stat, 0, sizeof(*stat));
@@ -353,7 +364,8 @@ int vfs_stat(const char* path, vfs_stat_t* stat) {
                 return 0;
             }
         }
-        if (strcmp(path, "/mem") == 0 || strcmp(path, "/mem/") == 0) {
+        if (strcmp(path, "/mem") == 0 || strcmp(path, "/mem/") == 0 ||
+            strcmp(path, "/bin") == 0 || strcmp(path, "/bin/") == 0) {
             memset(stat, 0, sizeof(*stat));
             stat->mode = VFS_TYPE_DIR | 0755;
             stat->nlink = 1;
@@ -375,7 +387,7 @@ int vfs_stat(const char* path, vfs_stat_t* stat) {
 
 /* Internal: create an empty memfs entry (file or dir) */
 static int memfs_create(const char* path, int is_dir, uint32_t mode) {
-    if (!path || strncmp(path, MEMFS_PATH_PREFIX, 5) != 0) return -1;
+    if (!memfs_is_path(path)) return -1;
     for (int i = 0; i < MEMFS_MAX_FILES; i++) {
         if (memfs_files[i].in_use && strcmp(memfs_files[i].path, path) == 0) {
             return 0; /* already exists */
@@ -401,7 +413,7 @@ static int memfs_create(const char* path, int is_dir, uint32_t mode) {
 
 /* Internal: remove a memfs file */
 static int memfs_unlink(const char* path) {
-    if (!path || strncmp(path, MEMFS_PATH_PREFIX, 5) != 0) return -1;
+    if (!memfs_is_path(path)) return -1;
     for (int i = 0; i < MEMFS_MAX_FILES; i++) {
         if (memfs_files[i].in_use && strcmp(memfs_files[i].path, path) == 0) {
             if (memfs_files[i].is_dir) {
@@ -425,16 +437,38 @@ static int memfs_unlink(const char* path) {
 
 int vfs_unlink(const char* path) {
     if (!path) return -1;
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         return memfs_unlink(path);
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
     return btrfs_unlink(path);
+}
+
+int vfs_create(const char* path, uint32_t mode) {
+    if (!path) return -1;
+    if (memfs_is_path(path)) {
+        return memfs_create(path, 0, mode ? mode : (VFS_TYPE_FILE | 0644));
+    }
+    return btrfs_create(path, VFS_TYPE_FILE | (mode & 0777));
+}
+
+int vfs_truncate(const char* path, uint64_t size) {
+    if (!path) return -1;
+    if (memfs_is_path(path)) return -1;
+    return btrfs_truncate(path, size);
+}
+
+int vfs_rename(const char* oldpath, const char* newpath) {
+    if (!oldpath || !newpath) return -1;
+    if (memfs_is_path(oldpath) || memfs_is_path(newpath)) {
+        /* memfs has no rename operation yet. */
+        return -1;
+    }
+    return btrfs_rename(oldpath, newpath);
 }
 
 int vfs_readdir(const char* path) {
     if (!path) return -1;
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         serial_printf("[memfs] Listing %s\n", path);
         size_t plen = strlen(path);
         char prefix[256];
@@ -465,6 +499,28 @@ int vfs_readdir(const char* path) {
 /* Public helper for creating memfs files */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode) {
     return memfs_create(path, is_dir, mode);
+}
+
+/* Public helper for creating a memfs file with initial contents. Used by the
+ * embedded user-program archive to populate /bin at boot. */
+int vfs_create_mem_blob(const char* path, const void* data, uint32_t size, uint32_t mode) {
+    if (!memfs_is_path(path) || (!data && size != 0)) return -1;
+    if (memfs_create(path, 0, mode ? mode : (VFS_TYPE_FILE | 0755)) != 0) return -1;
+    for (int i = 0; i < MEMFS_MAX_FILES; i++) {
+        if (!memfs_files[i].in_use || strcmp(memfs_files[i].path, path) != 0) continue;
+        uint8_t* copy = NULL;
+        if (size) {
+            copy = (uint8_t*)malloc(size);
+            if (!copy) return -1;
+            memcpy(copy, data, size);
+        }
+        if (memfs_files[i].data) free(memfs_files[i].data);
+        memfs_files[i].data = copy;
+        memfs_files[i].size = size;
+        memfs_files[i].mode = mode ? mode : (VFS_TYPE_FILE | 0755);
+        return 0;
+    }
+    return -1;
 }
 
 /* ============ musl port helpers ============ */
@@ -565,18 +621,18 @@ int vfs_dup2(int oldfd, int newfd) {
 
 int vfs_rmdir(const char* path) {
     if (!path) return -1;
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         return memfs_unlink(path); /* memfs uses same unlink for dirs */
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
+    /* Route to the Btrfs mutation path (S2). */
     return btrfs_rmdir(path);
 }
 
 int vfs_mkdir(const char* path, uint32_t mode) {
-    if (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0) {
+    if (memfs_is_path(path)) {
         return memfs_create(path, 1, mode ? mode : (VFS_TYPE_DIR | 0755));
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
+    /* Route to the Btrfs mutation path (S2). */
     return btrfs_mkdir(path, mode ? mode : (VFS_TYPE_DIR | 0755));
 }
 

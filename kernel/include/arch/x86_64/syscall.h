@@ -89,6 +89,8 @@ typedef struct {
 #define SYS_GETTID 59
 #define SYS_CLONE 60
 #define SYS_SIGRETURN 61
+/* NovaT extension: exec with an explicit environment array. */
+#define SYS_EXEC_WITH_ARGS_ENV 62
 
 /* arch_prctl codes (Linux-compatible for musl TLS) */
 #define ARCH_SET_FS 0x1002
@@ -137,6 +139,8 @@ int sys_stat(const char* path, void* user_stat /* vfs_stat_t */);
 int sys_unlink(const char* path);
 int sys_exec(const char* path);
 int sys_exec_with_args(const char* path, int argc, const char** argv);
+int sys_exec_with_args_env(const char* path, int argc, const char** argv,
+                           int envc, const char** envp);
 int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp);
 int sys_wait(int* status_out);
 int sys_kill(uint32_t pid, int signum);

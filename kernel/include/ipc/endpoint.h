@@ -3,9 +3,9 @@
 
 #include <stdint.h>
 #include <capability/capability.h>
-#include <ipc/ipc_queue.h>
 
 typedef struct endpoint endpoint_t;
+typedef struct ipc_queue ipc_queue_t;
 
 struct endpoint {
     uint64_t id;

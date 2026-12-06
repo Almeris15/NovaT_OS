@@ -18,7 +18,7 @@
 #include <drivers/serial.h>
 #include <drivers/usb.h>
 #include <drivers/usbmsc.h>
-#include <string.h>
+#include <lib/string.h>
 
 #define USBMSC_MAX_DEVICES   4
 #define USBMSC_CHUNK_SECTORS 8u

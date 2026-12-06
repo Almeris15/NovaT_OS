@@ -2,10 +2,11 @@
 #include <drivers/console.h>
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
-#include <string.h>
+#include <drivers/keymap.h>
+#include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
-#include "btrfs.h"
+#include <fs/btrfs.h>
 #include <arch/x86_64/syscall.h>
 #include <arch/x86_64/idt.h>
 #include <mm/paging.h>
@@ -15,6 +16,75 @@
 #define MAX_PATH 256
 
 static char current_dir[MAX_PATH] = "/";  /* Track current working directory */
+
+/* Shell environment. Stored as NAME=VALUE strings copied into a fixed table so
+ * exec can hand a stable envp vector to user programs. Defaults match the
+ * packaged user-program layout under /bin. */
+#define SHELL_ENV_MAX 16
+#define SHELL_ENV_ENTRY_MAX 128
+
+static char shell_env_store[SHELL_ENV_MAX][SHELL_ENV_ENTRY_MAX];
+static char* shell_env_table[SHELL_ENV_MAX + 1];
+static int shell_env_count;
+static int shell_env_ready;
+
+static int shell_env_index(const char* name) {
+    size_t n = strlen(name);
+    for (int i = 0; i < shell_env_count; i++) {
+        if (strncmp(shell_env_table[i], name, n) == 0 && shell_env_table[i][n] == '=')
+            return i;
+    }
+    return -1;
+}
+
+static const char* shell_env_get(const char* name) {
+    int idx = shell_env_index(name);
+    if (idx < 0) return NULL;
+    return shell_env_table[idx] + strlen(name) + 1;
+}
+
+static int shell_env_set(const char* name, const char* value) {
+    if (!name || !name[0] || !value) return -1;
+    size_t nlen = strlen(name);
+    size_t vlen = strlen(value);
+    for (size_t i = 0; i < nlen; i++) {
+        if (name[i] == '=') return -1;
+    }
+    if (nlen + 1 + vlen + 1 > SHELL_ENV_ENTRY_MAX) return -1;
+
+    int idx = shell_env_index(name);
+    if (idx < 0) {
+        if (shell_env_count >= SHELL_ENV_MAX) return -1;
+        idx = shell_env_count++;
+        shell_env_table[idx] = shell_env_store[idx];
+        shell_env_table[shell_env_count] = NULL;
+    }
+    char* dst = shell_env_store[idx];
+    memcpy(dst, name, nlen);
+    dst[nlen] = '=';
+    memcpy(dst + nlen + 1, value, vlen + 1);
+    return 0;
+}
+
+static int shell_env_unset(const char* name) {
+    int idx = shell_env_index(name);
+    if (idx < 0) return -1;
+    /* Keep the vector dense: move the last entry into the freed slot. */
+    shell_env_count--;
+    if (idx != shell_env_count) {
+        shell_env_table[idx] = shell_env_table[shell_env_count];
+    }
+    shell_env_table[shell_env_count] = NULL;
+    return 0;
+}
+
+static void shell_env_init(void) {
+    if (shell_env_ready) return;
+    shell_env_ready = 1;
+    shell_env_set("PATH", "/bin");
+    shell_env_set("HOME", "/");
+    shell_env_set("USER", "root");
+}
 
 static void shell_prompt(void) {
     console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
@@ -95,18 +165,27 @@ static void cmd_help(void) {
     console_write("  ls [path]       - List directory\n");
     console_write("  cd <path>       - Change directory (cd / or cd /mem or cd ..)\n");
     console_write("  pwd             - Print working directory\n");
-    console_write("  mkdir <path>    - Create directory (use /mem/...)\n");
+    console_write("  mkdir <path>    - Create directory (/mem or writable /disk)\n");
     console_write("  cat <path>      - Print file contents\n");
-    console_write("  touch <path>    - Create empty file (use /mem/...)\n");
-    console_write("  rm <path>       - Remove file (use /mem/...)\n");
-    console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
-    console_write("  exec <path>     - Execute ELF64 user program\n");
+    console_write("  stat <path>     - Show file type, mode, size and ownership\n");
+    console_write("  mount <dev> [path] [rw] - Mount a Btrfs image (default /disk, read-only)\n");
+    console_write("  touch <path>    - Create empty file (/mem or writable /disk)\n");
+    console_write("  rm <path>       - Remove file\n");
+    console_write("  mv <old> <new>  - Rename a file or directory\n");
+    console_write("  echo [text] [> | >>] <path> - Print or write text (memfs or writable /disk)\n");
+    console_write("  truncate <path> <size> - Truncate or extend a file (writable /disk)\n");
+    console_write("  sync            - Flush writes (every write is already durable)\n");
+    console_write("  exec <path> [args...] - Execute ELF64 user program from /bin or /mem\n");
+    console_write("  env             - List environment variables\n");
+    console_write("  setenv NAME VAL - Set an environment variable\n");
+    console_write("  unsetenv NAME   - Remove an environment variable\n");
     console_write("  kill <pid> [sig] - Send signal to process (default SIGTERM)\n");
     console_write("  testpipe        - Test pipe functionality\n");
     console_write("  testdev         - Test /dev/ device files\n");
     console_write("  top             - Show running tasks and memory\n");
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
     console_write("  date            - Show system uptime\n");
+    console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
 }
 
 static void cmd_clear(void) {
@@ -157,20 +236,75 @@ static void cmd_cat(const char* path) {
         buf[n] = '\0';
         console_write(buf);
     }
+    vfs_close(fd);
     free(buf);
+}
+
+static void cmd_stat(const char* path) {
+    if (!path || !path[0]) { console_write("stat: missing path\n"); return; }
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0) {
+        console_printf("stat: cannot stat %s\n", path);
+        return;
+    }
+    const char* type = "file";
+    if ((st.mode & 0xF000) == VFS_TYPE_DIR) type = "dir";
+    else if ((st.mode & 0xF000) == 0x6000) type = "device";
+    console_printf("  File: %s\n", path);
+    console_printf("  Type: %s  Mode: %x  Links: %u\n", type,
+                   (uint64_t)(st.mode & 0xFFF), (uint32_t)st.nlink);
+    console_printf("  Size: %u bytes  Uid: %u  Gid: %u\n",
+                   (uint32_t)st.size, (uint32_t)st.uid, (uint32_t)st.gid);
+}
+
+static void cmd_mount(const char* device, const char* path, const char* mode) {
+    if (!device || !device[0]) {
+        console_write("mount: usage: mount <device> [path] [rw]\n");
+        console_write("  devices: run 'ls /dev' or check the boot log for block device names\n");
+        return;
+    }
+    const char* target = (path && path[0]) ? path : "/disk";
+    int writable = (mode && strcmp(mode, "rw") == 0);
+    if (btrfs_is_mounted()) {
+        console_write("mount: a filesystem is already mounted\n");
+        return;
+    }
+    btrfs_set_mount_path(target);
+    if ((writable ? btrfs_mount_rw(device) : btrfs_mount(device)) != 0) {
+        console_printf("mount: %s could not be mounted at %s\n", device, target);
+        return;
+    }
+    console_printf("mount: %s mounted %s at %s (label \"%s\")\n",
+                   device, writable ? "read-write" : "read-only", target,
+                   btrfs_fs.label);
+}
+
+static int shell_writable_btrfs_path(const char* path) {
+    if (!btrfs_is_mounted() || !btrfs_fs.writable || !path) return 0;
+    size_t len = strlen(btrfs_fs.mount_path);
+    return strncmp(path, btrfs_fs.mount_path, len) == 0 &&
+           (path[len] == '\0' || path[len] == '/');
 }
 
 static void cmd_touch(const char* path) {
     if (!path || !path[0]) { console_write("touch: missing path\n"); return; }
-    if (strncmp(path, "/mem/", 5) != 0) {
-        console_write("touch: only supported under /mem (volatile)\n");
+    if (strncmp(path, "/mem/", 5) == 0) {
+        if (vfs_create_mem(path, 0, 0644) == 0) {
+            console_printf("Created: %s\n", path);
+        } else {
+            console_printf("touch: failed: %s\n", path);
+        }
         return;
     }
-    if (vfs_create_mem(path, 0, 0644) == 0) {
-        console_printf("Created: %s\n", path);
-    } else {
-        console_printf("touch: failed: %s\n", path);
+    if (shell_writable_btrfs_path(path)) {
+        if (vfs_create(path, 0644) == 0) {
+            console_printf("Created: %s\n", path);
+        } else {
+            console_printf("touch: failed: %s\n", path);
+        }
+        return;
     }
+    console_write("touch: only supported under /mem or a writable /disk mount\n");
 }
 
 static void cmd_rm(const char* path) {
@@ -182,12 +316,17 @@ static void cmd_rm(const char* path) {
     }
 }
 
+static int shell_path_exists(const char* path) {
+    vfs_stat_t st;
+    return vfs_stat(path, &st) == 0;
+}
+
 static void cmd_echo(int argc, char* argv[]) {
     /* Forms:
        - echo TEXT               -> print TEXT
-       - echo TEXT > /mem/file   -> overwrite file with TEXT
-       - echo TEXT >> /mem/file  -> append TEXT to file
-    */
+       - echo TEXT > <path>      -> overwrite file with TEXT
+       - echo TEXT >> <path>     -> append TEXT to file
+       Paths may be under /mem or a writable /disk mount. */
     if (argc <= 1) { console_write("\n"); return; }
     if (argc == 2) { console_write(argv[1]); console_write("\n"); return; }
     int append = 0;
@@ -201,24 +340,109 @@ static void cmd_echo(int argc, char* argv[]) {
         append = 0;
     }
     if (!path || !path[0]) { console_write("echo: missing path\n"); return; }
-    if (strncmp(path, "/mem/", 5) != 0) {
-        console_write("echo: only supports /mem paths\n");
+
+    int is_mem = (strncmp(path, "/mem/", 5) == 0);
+    if (!is_mem && !shell_writable_btrfs_path(path)) {
+        console_write("echo: path must be under /mem or a writable /disk mount\n");
         return;
     }
+
     const char* text = argv[1];
     if (!append) {
-        /* Overwrite: unlink if exists, then create */
-        vfs_unlink(path);
-        vfs_create_mem(path, 0, 0644);
+        if (is_mem) {
+            vfs_unlink(path);
+            vfs_create_mem(path, 0, 0644);
+        } else {
+            if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
+                console_write("echo: cannot create file\n");
+                return;
+            }
+            if (vfs_truncate(path, 0) != 0) {
+                console_write("echo: cannot truncate file\n");
+                return;
+            }
+        }
     } else {
-        /* Ensure exists for append */
-        vfs_create_mem(path, 0, 0644);
+        if (is_mem) {
+            vfs_create_mem(path, 0, 0644);
+        } else if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
+            console_write("echo: cannot create file\n");
+            return;
+        }
     }
+
     int fd = vfs_open(path);
     if (fd < 0) { console_write("echo: cannot open file\n"); return; }
+    if (append) {
+        vfs_stat_t st;
+        if (vfs_stat(path, &st) == 0) {
+            (void)vfs_lseek(fd, (int64_t)st.size, 0);
+        }
+    }
     int n = vfs_write(fd, text, (uint32_t)strlen(text));
     if (n < 0) { console_write("echo: write failed\n"); }
     vfs_close(fd);
+}
+
+static void cmd_truncate(const char* path, const char* size_text) {
+    if (!path || !path[0] || !size_text || !size_text[0]) {
+        console_write("truncate: usage: truncate <path> <size>\n");
+        return;
+    }
+    uint64_t size = 0;
+    for (const char* p = size_text; *p; p++) {
+        if (*p < '0' || *p > '9') {
+            console_write("truncate: size must be a decimal byte count\n");
+            return;
+        }
+        size = size * 10 + (uint64_t)(*p - '0');
+    }
+    if (vfs_truncate(path, size) == 0) {
+        console_printf("Truncated: %s to %u bytes\n", path, (uint32_t)size);
+    } else {
+        console_printf("truncate: failed: %s\n", path);
+    }
+}
+
+static void cmd_sync(void) {
+    if (btrfs_sync() == 0) {
+        console_write("sync: all writes are durable\n");
+    } else {
+        console_write("sync: failed\n");
+    }
+}
+
+/* Resolve a bare program name through PATH; paths containing '/' are used as
+ * given. Falls back to the original name when nothing matches so the exec
+ * syscall can report a failure. */
+static int shell_resolve_program(const char* name, char* out, size_t out_len) {
+    if (!name || !name[0] || !out || out_len == 0) return -1;
+    if (strchr(name, '/')) {
+        if (strlen(name) + 1 > out_len) return -1;
+        memcpy(out, name, strlen(name) + 1);
+        return 0;
+    }
+    const char* path = shell_env_get("PATH");
+    if (!path || !path[0]) path = "/bin";
+    size_t nlen = strlen(name);
+    while (*path) {
+        const char* end = path;
+        while (*end && *end != ':') end++;
+        size_t dlen = (size_t)(end - path);
+        if (dlen + 1 + nlen + 1 <= out_len) {
+            memcpy(out, path, dlen);
+            out[dlen] = '/';
+            memcpy(out + dlen + 1, name, nlen + 1);
+            vfs_stat_t st;
+            if (vfs_stat(out, &st) == 0 && (st.mode & 0xF000) == VFS_TYPE_FILE)
+                return 0;
+        }
+        if (*end != ':') break;
+        path = end + 1;
+    }
+    if (nlen + 1 > out_len) return -1;
+    memcpy(out, name, nlen + 1);
+    return 0;
 }
 
 static void cmd_exec(int argc, char* argv[]) {
@@ -226,15 +450,50 @@ static void cmd_exec(int argc, char* argv[]) {
         console_write("exec: missing path\n");
         return;
     }
-    const char* path = argv[0];
-    int prog_argc = argc - 1;  /* argc counts the command name, subtract it */
-    const char** prog_argv = (const char**)&argv[1];
-    
-    int rc = sys_exec_with_args(path, prog_argc, prog_argv);
+    char resolved[MAX_PATH];
+    if (shell_resolve_program(argv[0], resolved, sizeof(resolved)) != 0) {
+        console_write("exec: path too long\n");
+        return;
+    }
+    /* argv[0] is the program path: pass the whole vector through so the user
+     * program sees its own name followed by the supplied arguments. */
+    int prog_argc = argc;
+    const char** prog_argv = (const char**)argv;
+
+    int rc = sys_exec_with_args_env(resolved, prog_argc, prog_argv,
+                                    shell_env_count,
+                                    (const char**)(const void*)shell_env_table);
     if (rc != 0) {
         console_write("exec: failed to load program\n");
     } else {
         console_write("exec: program loaded; will enter user mode on schedule\n");
+    }
+}
+
+static void cmd_env(void) {
+    for (int i = 0; i < shell_env_count; i++) {
+        console_write(shell_env_table[i]);
+        console_write("\n");
+    }
+}
+
+static void cmd_setenv(int argc, char* argv[]) {
+    if (argc < 3) {
+        console_write("setenv: usage: setenv NAME VALUE\n");
+        return;
+    }
+    if (shell_env_set(argv[1], argv[2]) != 0) {
+        console_write("setenv: invalid name or environment full\n");
+    }
+}
+
+static void cmd_unsetenv(int argc, char* argv[]) {
+    if (argc < 2) {
+        console_write("unsetenv: usage: unsetenv NAME\n");
+        return;
+    }
+    if (shell_env_unset(argv[1]) != 0) {
+        console_write("unsetenv: variable not found\n");
     }
 }
 
@@ -328,17 +587,44 @@ static void cmd_mkdir(const char* path) {
     }
     full_path[sizeof(full_path) - 1] = '\0';
 
-    /* Only allow mkdir in /mem */
-    if (strncmp(full_path, "/mem", 4) != 0) {
-        console_write("mkdir: only supported under /mem (volatile)\n");
+    if (strncmp(full_path, "/mem", 4) != 0 &&
+        !shell_writable_btrfs_path(full_path)) {
+        console_write("mkdir: only supported under /mem or a writable /disk mount\n");
         return;
     }
 
-    /* For now, we create marker files as directories */
-    if (vfs_create_mem(full_path, 0, 0644) == 0) {
+    if (vfs_mkdir(full_path, 0755) == 0) {
         console_printf("Created directory: %s\n", full_path);
     } else {
         console_printf("mkdir: failed to create: %s\n", full_path);
+    }
+}
+
+static void cmd_mv(const char* old_path, const char* new_path) {
+    if (!old_path || !old_path[0] || !new_path || !new_path[0]) {
+        console_write("mv: usage: mv <old> <new>\n");
+        return;
+    }
+
+    char old_full[MAX_PATH];
+    char new_full[MAX_PATH];
+    const char* sources[2] = { old_path, new_path };
+    char* destinations[2] = { old_full, new_full };
+    for (int i = 0; i < 2; i++) {
+        if (sources[i][0] == '/') {
+            strncpy(destinations[i], sources[i], MAX_PATH - 1);
+        } else if (strcmp(current_dir, "/") == 0) {
+            snprintf(destinations[i], MAX_PATH, "/%s", sources[i]);
+        } else {
+            snprintf(destinations[i], MAX_PATH, "%s/%s", current_dir, sources[i]);
+        }
+        destinations[i][MAX_PATH - 1] = '\0';
+    }
+
+    if (vfs_rename(old_full, new_full) == 0) {
+        console_printf("Renamed: %s -> %s\n", old_full, new_full);
+    } else {
+        console_printf("mv: failed: %s -> %s\n", old_full, new_full);
     }
 }
 
@@ -468,17 +754,36 @@ static void cmd_top(void) {
     task_list_all();
     console_write("\n=== Memory Status ===\n");
     uint32_t free = paging_free_frames();
-    console_printf("Free frames: %d (%.1f MB)\n", free, (free * 4.0) / 1024.0);
+    /* 4 KiB frames; keep the MB figure in tenths so no floating point is
+     * needed inside the kernel. */
+    uint32_t tenths_mb = (free * 40u) / 1024u;
+    console_printf("Free frames: %u (%u.%u MB)\n",
+                   free, tenths_mb / 10u, tenths_mb % 10u);
 }
 
 static void cmd_date(void) {
-    extern uint64_t timer_get_ticks(void);
-    uint64_t ticks = timer_get_ticks();
-    uint64_t seconds = ticks / 1000;  /* Assuming 1ms ticks */
-    uint64_t hours = seconds / 3600;
-    uint64_t minutes = (seconds % 3600) / 60;
-    uint64_t secs = seconds % 60;
-    console_printf("Uptime: %llu hours %llu minutes %llu seconds\n", hours, minutes, secs);
+    extern uint32_t timer_get_seconds(void);
+    uint32_t total = timer_get_seconds();
+    uint32_t days = total / 86400u;
+    uint32_t hours = (total % 86400u) / 3600u;
+    uint32_t minutes = (total % 3600u) / 60u;
+    uint32_t secs = total % 60u;
+    console_printf("Uptime: %u days %02u:%02u:%02u (%u seconds)\n",
+                   days, hours, minutes, secs, total);
+}
+
+static void cmd_keymap(const char* name) {
+    if (!name || !name[0]) {
+        console_printf("Keyboard layout: %s\n", keymap_label(keymap_current()));
+        console_write("Available: us (QWERTY), fr (AZERTY)\n");
+        console_write("Usage: keymap <us|fr>\n");
+        return;
+    }
+    if (keymap_set_by_name(name) != 0) {
+        console_printf("keymap: unknown layout '%s' (available: us, fr)\n", name);
+        return;
+    }
+    console_printf("Keyboard layout: %s\n", keymap_label(keymap_current()));
 }
 
 /* ============ Job Control Commands ============ */
@@ -527,6 +832,7 @@ static void cmd_bg(int argc, char* argv[]) {
 void shell_run(void) {
     char line[SHELL_BUF];
     char* argv[8];
+    shell_env_init();
     serial_puts("[shell] ready\n");
     console_write("Simple shell. Type 'help'.\n");
     for (;;) {
@@ -545,9 +851,24 @@ void shell_run(void) {
         if (strcmp(argv[0], "cd") == 0) { cmd_cd(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "mkdir") == 0) { cmd_mkdir(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "cat") == 0) { cmd_cat(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "stat") == 0) { cmd_stat(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "mount") == 0) {
+            cmd_mount(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL,
+                      argc > 3 ? argv[3] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "touch") == 0) { cmd_touch(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "rm") == 0) { cmd_rm(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "mv") == 0) {
+            cmd_mv(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
+        if (strcmp(argv[0], "truncate") == 0) {
+            cmd_truncate(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "sync") == 0) { cmd_sync(); continue; }
         if (strcmp(argv[0], "exec") == 0) { 
             /* Pass all argv starting from index 1 (the program path and its args) */
             if (argc > 1) {
@@ -557,6 +878,9 @@ void shell_run(void) {
             }
             continue;
         }
+        if (strcmp(argv[0], "env") == 0) { cmd_env(); continue; }
+        if (strcmp(argv[0], "setenv") == 0) { cmd_setenv(argc, argv); continue; }
+        if (strcmp(argv[0], "unsetenv") == 0) { cmd_unsetenv(argc, argv); continue; }
         if (strcmp(argv[0], "kill") == 0) {
             /* Pass all argv starting from index 1 (PID and optional signal) */
             if (argc > 1) {
@@ -580,6 +904,10 @@ void shell_run(void) {
         }
         if (strcmp(argv[0], "date") == 0) {
             cmd_date();
+            continue;
+        }
+        if (strcmp(argv[0], "keymap") == 0) {
+            cmd_keymap(argc > 1 ? argv[1] : 0);
             continue;
         }
         if (strcmp(argv[0], "jobs") == 0) {

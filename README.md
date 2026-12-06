@@ -9,22 +9,33 @@ has not been verified.
 - The normal, non-minimal boot initializes the kernel memory manager, VFS, syscall
   interface, block/cache and ATA layers, registers Btrfs, and mounts DevFS at `/dev`
   and MemFS at `/mem`.
-- Btrfs is **not mounted as root**. Disk-backed filesystem reads, ATA DMA, and
-  physical storage behavior are not established by the release tests.
+- Btrfs is **not mounted as root**. `make btrfs-test` mounts a real-format fixture
+  read-only at `/disk` and verifies metadata and data checksums,
+  `make btrfs-trans-test` exercises the S1 block-level journal across a simulated
+  crash, `make btrfs-mutate-test` verifies S2 metadata mutation
+  (create/rename/unlink, leaf split/merge) across remount and cold boot on a
+  disposable image, and `make btrfs-data-test` verifies S3 file data writes
+  (write/fsync ordering, crash replay, append, truncate, reboot persistence) with
+  independent host-side checksum verification; `make storage-crash-test` adds the
+  S4/G6 power-loss matrix (interruption before and after the journal commit point,
+  torn-header fallback, and safe rejection of corrupt superblock, data, and
+  metadata blocks) on disposable images. Physical storage behavior is not
+  established by the release tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
   Timer-driven scheduling runs in QEMU, but fairness, sleep/wakeup, and general
   kernel-task context switching need further validation.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
   demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
   return.
-- xHCI enumerates root-port devices on `q35`, and a boot-protocol USB HID keyboard
-  feeds the shared shell input ring. `make usb-test` injects `help` and verifies
-  the input end-to-end; report-protocol HID, hubs, and USB mass storage are not
-  implemented yet.
-- CI runs the build, a pinned-toolchain check, `make test`, `make uefi-smoke-test`,
-  `make uefi-map-test`, `make bootloader-test`, `make acpi-test`,
-  `make platform-test`, `make interrupt-test`, `make memory-test`,
-  `make storage-test`, and `make usb-test`; each run records its tool versions
+- xHCI enumerates root-port devices on `q35`, including a hub with a keyboard
+  behind it. `make usb-test` verifies report-protocol HID input, keyboard and
+  storage hotplug, and a BOT/SCSI read/write/verify cycle on the QEMU fixture.
+- CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
+  `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
+  `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
+  `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+  `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+  `make usb-test`, and `make secureboot-test`; each run records its tool versions
   and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
@@ -42,7 +53,8 @@ boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
 
 The root Makefile uses host GNU tools by default. `CROSS_COMPILE` and individual
 tool variables can override them. The repository's Dockerfile provides a
-containerized Linux build environment.
+containerized Linux build environment, and a Linux virtual machine can be used
+the same way.
 
 ### Native Linux or WSL
 
@@ -63,30 +75,70 @@ Build the image once:
 docker build -t novatos-build .
 ```
 
-Run these from Linux/WSL:
+Run these from Linux/WSL, passing your UID/GID so the container does not leave
+root-owned build files behind:
 
 ```bash
-docker run --rm -v "$(pwd):/src" novatos-build make smoke-test
-docker run --rm -v "$(pwd):/src" novatos-build make test
+docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd):/src" novatos-build make smoke-test
+docker run --rm -u "$(id -u):$(id -g)" -v "$(pwd):/src" novatos-build make test
 ```
 
 From Windows PowerShell with Docker Desktop, mount the repository using its
-PowerShell path:
+PowerShell path and take the UID/GID from WSL:
 
 ```powershell
-docker run --rm -v "${PWD}:/src" novatos-build make smoke-test
-docker run --rm -v "${PWD}:/src" novatos-build make test
+docker run --rm -u "$(wsl id -u):$(wsl id -g)" -v "${PWD}:/src" novatos-build make smoke-test
+docker run --rm -u "$(wsl id -u):$(wsl id -g)" -v "${PWD}:/src" novatos-build make test
 ```
+
+Without `--user`, Docker writes `build/` as root and a later WSL `make clean` or
+the VirtualBox helper cannot overwrite it.
+
+### Linux virtual machine
+
+Use a Linux guest when the host has neither a native Linux environment nor
+WSL/Docker. Any hypervisor works (VirtualBox, VMware, Hyper-V, QEMU); the test
+gates run QEMU under TCG, so nested virtualization and `/dev/kvm` are optional.
+
+Create a 64-bit Ubuntu/Debian guest with at least 2 CPUs, 4 GiB RAM, and 20 GiB
+of disk, then install the build and test dependencies inside the guest:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential nasm qemu-system-x86 qemu-utils \
+  ovmf sbsigntool python3-virt-firmware openssl python3 parted dosfstools \
+  procps xorriso git
+```
+
+Clone or copy the repository into the guest filesystem rather than building
+over a shared folder (vboxsf/vmhgfs/9p); shared mounts are slower and can break
+file timestamps.
+
+```bash
+git clone <repository-url> NovaT_OS
+cd NovaT_OS
+make clean && make
+make smoke-test
+```
+
+The smoke, loader, filesystem, and driver gates boot QEMU headlessly
+(`-display none`), so the guest does not need a desktop session. `make run` uses
+the GTK backend when a display is available and falls back to headless
+otherwise, logging to `build/log/serial.log`. Set
+`OVMF=/path/to/OVMF.fd` if the firmware is not at the default location.
 
 ### Useful Make targets
 
 | Command | Purpose |
 | ------- | ------- |
 | `make` | Build the BIOS kernel image (`build/os.img`). |
+| `make all` | Explicit form of the default target; build the BIOS kernel image. |
 | `make clean && make` | Clean BIOS image build. |
+| `make rebuild` | Clean the build directory and rebuild the BIOS image. |
 | `make smoke-test` | Clean-build and boot the BIOS image; require `[shell] ready` within 60 seconds. |
-| `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, and shell scheduling. |
-| `make user` | Build standalone programs from `user_prog/`; does not package them into the OS image. |
+| `make test` | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, shell scheduling, and a packaged `/bin/u0test` launch with argv/env. |
+| `make u0-test` | Clean-build and run only the packaged `/bin` launch check (archive registration, argv forwarding, `PATH`/`USER` delivery). |
+| `make user` | Build all standalone programs from `user_prog/`; only a curated subset is packaged into the kernel image under `/bin`. |
 | `make user_progs` | Build the embedded hello ELF object used by the kernel image. |
 | `make bootloader-test` | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile. |
 | `make uefi-image` | Build the UEFI removable-media image. |
@@ -95,35 +147,107 @@ docker run --rm -v "${PWD}:/src" novatos-build make test
 | `make acpi-test` | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET). |
 | `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
 | `make usb-test` | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture. |
+| `make storage-crash-test` | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and corrupt superblock/data/tree rejection. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
+| `make iso` | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path. |
+| `make virtualbox-vm` | Convert `build/os.img` to `build/NovaT_OS-vbox.vdi` and create the VirtualBox BIOS VM (7.2.22+; run on the host, not in Docker). |
+| `make virtualbox-test` | Start that VM headlessly and require `[shell] ready` (host only). |
 | `make run` | Run the BIOS image in the configured QEMU profile. |
 | `make run-serial` | Run QEMU with serial logging to `build/log/serial.log`. |
 | `make debug` | Start QEMU paused for GDB on port 1234. |
 
 `make smoke-test` is a boot smoke test, not a filesystem or hardware test.
-`make test` uses the embedded hello executable; it does not prove that standalone
-programs can be launched from disk. The user programs have a separate Makefile and
-are not installed into the boot image.
+`make test` runs the embedded ring-3 profile and then injects
+`exec /bin/u0test alpha beta` through the shell, requiring deterministic
+`[U0] PASS` output from the packaged binary. Programs outside the curated
+subset (`hello`, `u0test`, `test_mmap`) are built by `make user` but are not
+installed into the boot image.
 
 ### VirtualBox (experimental BIOS testing)
 
-VirtualBox is not yet a verified project test profile. The steps below are a
-manual experiment using the BIOS raw disk image; they do not establish general
-VirtualBox compatibility. Do not use the ISO target for booting.
+The supported VirtualBox profile is BIOS only, for VirtualBox **7.2.22 or later**.
+VirtualBox 7.2.22+ is the only VM version range covered by this profile; EFI,
+older VirtualBox releases, VMware, QEMU, and physical compatibility are separate
+concerns. Do not use the ISO target for booting.
 
-On Windows, from PowerShell in the repository root, build and run the known QEMU
-BIOS smoke test first. This also produces `build\os.img`:
+The VirtualBox targets run on the **host**, because they call the host's
+`VBoxManage`. Do not pass them to `docker run`; the container only builds
+`build/os.img`. Build in the container or on the host, then run the helper from
+WSL or Git Bash.
+
+On Windows, run these from PowerShell in the repository root to build
+`build\os.img` and then create the VDI and VM through WSL. `make` is not a
+Windows command, so `make virtualbox-vm` fails in PowerShell; run the helper
+script directly instead:
 
 ```powershell
-docker run --rm -v "${PWD}:/src" novatos-build make smoke-test
-
-VBoxManage convertfromraw "build\os.img" "build\NovaT_OS-vbox.vdi" --format VDI
-# or with full path eg. "C:\Program Files\Oracle\VirtualBox\VboxManage.exe"
+docker run --rm -u "$(wsl id -u):$(wsl id -g)" -v "${PWD}:/src" novatos-build make all
+wsl bash scripts/shell/virtualbox-profile.sh
 ```
 
-If that VDI filename already exists or VirtualBox reports that it is not unique,
-choose a different output filename. In VirtualBox 7.x:
+Git Bash works too: run `bash scripts/shell/virtualbox-profile.sh`. The helper
+finds `VBoxManage.exe` in the default `C:\Program Files\Oracle\VirtualBox`
+location and converts the POSIX paths for the Windows binary. For a clean
+rebuild, pass `make rebuild` to the container; Windows PowerShell 5.1 does not
+accept `&&`.
+
+If `build/` was created by an earlier Docker run without `--user`, it is owned by
+root inside WSL. Remove it once (`wsl -u root rm -rf build`) and rebuild with
+`--user`, or run the helper as root: `wsl -u root bash
+scripts/shell/virtualbox-profile.sh`.
+
+`make virtualbox-vm` verifies the VirtualBox version, converts `build/os.img` to
+`build/NovaT_OS-vbox.vdi`, and creates a BIOS/PIIX3 VM named
+`NovaT_OS-VirtualBox-BIOS`. It records COM1 output at
+`build/log/virtualbox-serial.log`.
+
+#### VirtualBox disk image (VDI)
+
+The VDI is the supported VirtualBox medium. Build the raw BIOS image first, then
+convert and register it:
+
+```bash
+make all
+# Run on the host (WSL/Git Bash), not through docker run:
+make virtualbox-vm
+```
+
+| Artifact | Path |
+| --- | --- |
+| Raw BIOS image | `build/os.img` |
+| VirtualBox disk | `build/NovaT_OS-vbox.vdi` |
+| VM definition | `NovaT_OS-VirtualBox-BIOS` |
+
+`make virtualbox-vm` requires VirtualBox 7.2.22 or later and `VBoxManage`;
+the helper looks on `PATH` and in the default Windows install location. It
+reuses an existing VDI, so delete `build/NovaT_OS-vbox.vdi` before re-running
+to capture a new build. A clean rebuild also removes `build/`; just re-run the
+helper afterwards, because it recreates the VDI with the UUID the existing VM
+already references and reattaches it. To convert without creating a VM:
+
+```bash
+VBoxManage convertfromraw build/os.img build/NovaT_OS-vbox.vdi --format VDI
+```
+
+Attach the VDI as an IDE hard disk (primary master), never as an optical drive.
+
+#### ISO image
+
+`make iso` packages the kernel and bootloader into `build/NovaT_OS.iso`:
+
+```bash
+sudo apt-get install genisoimage
+make iso
+```
+
+The ISO is **not a bootable or verified path**. NovaT_OS boots through its own
+BIOS/UEFI loaders rather than a GRUB/multiboot loader, so `make iso` produces a
+data-only image that VirtualBox and physical firmware cannot boot. Use the VDI
+above for VirtualBox; `make test-iso`, `make bootable`, and `make iso` are
+diagnostic packaging targets only.
+
+Manual configuration equivalent:
 
 1. Create a VM with type **Other/Unknown (64-bit)**, one CPU, and 128 MiB RAM.
 2. Choose **Do not add a virtual hard disk** in the creation wizard.
@@ -133,12 +257,27 @@ choose a different output filename. In VirtualBox 7.x:
    an IDE controller (primary master if available). Do not attach it as an optical
    drive.
 5. Start the VM, click inside its window to capture the keyboard, and try `help`.
-   Backspace should erase the character before the cursor.
+   Backspace should erase the character before the cursor. If the host uses an
+   AZERTY keyboard, run `keymap fr` first; `keymap us` switches back.
 
 For serial diagnostics, enable COM1 and select **Raw File**, using an absolute
 host path for the log file. The shell's `/mem` files are volatile; this test does
 not verify persistent disk writes. If the VM fails to boot or accept input, record
 the VirtualBox version, firmware setting, storage controller, and serial output.
+
+The profile defaults to ACPI, I/O APIC, and HPET enabled. Legacy PIT and PS/2
+keyboard paths remain active as fallbacks. The exact settings are recorded in
+`build/log/virtualbox-profile.txt` and the machine-readable configuration in
+`build/log/virtualbox-machine.txt`.
+Set `VBOX_HOST_CPU` with the physical/host processor name when creating the
+evidence profile, for example `VBOX_HOST_CPU="AMD Ryzen 7 7735HS" make virtualbox-vm`.
+
+Run `make virtualbox-test` to start the VM headlessly and require `[shell] ready`
+within 60 seconds. Use `VBOX_IOAPIC=off VBOX_HPET=off make virtualbox-vm` to create
+a legacy fallback variant. Use `VBOX_ACPI=off` only for a diagnostic isolation run.
+Run `make virtualbox-storage-test` for the first ATA PIO/bus-master DMA storage
+profile: it rebuilds the storage-self-test kernel and attaches a deterministic
+4 MiB IDE fixture as the secondary master.
 
 ## Kernel shell
 
@@ -177,7 +316,7 @@ POSIX or Linux-compatible behavior.
 | `kernel/mm/` | Frame allocation, heap, VMM, CoW |
 | `kernel/task/` | Tasks, signals, synchronization, pipes |
 | `kernel/fs/` | VFS, DevFS, Btrfs |
-| `kernel/drivers/` | ATA, block/cache, console, keyboard, timer, PCI, ACPI, NVMe, xHCI, and USB HID sources |
+| `kernel/drivers/` | ATA, block/cache, console, keyboard/keymap, timer, PCI, ACPI, NVMe, xHCI, and USB HID sources |
 | `kernel/ipc/` | Capability, endpoint, message, and portal sources; not all are in the default build |
 | `kernel/exec/` | ELF loader and user-mode transition helpers |
 | `user_prog/` | Separately built user programs and user libc |
@@ -186,26 +325,40 @@ POSIX or Linux-compatible behavior.
 ## Limitations
 
 - BIOS and OVMF boot have been tested in QEMU only; no physical machine is verified.
-- Btrfs is registered but not mounted as root; disk-backed VFS reads are unverified,
-  and writes use an in-memory CoW path that never reaches disk.
+- Btrfs is registered but not mounted as root; `make btrfs-test` mounts a real-format
+  fixture read-only at `/disk` and verifies metadata and data checksums.
+  `make btrfs-trans-test` covers the S1 block-level redo journal (commit, crash
+  replay, abort, torn header), `make btrfs-mutate-test` covers S2 metadata
+  mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
+  crash replay, append, truncate, reboot persistence) on a disposable writable
+  image. `make storage-crash-test` adds the S4/G6 durability matrix: create,
+  update, and reboot persistence; interruption before and after the journal
+  COMMITTED header; torn-header fallback; and safe rejection of corrupt
+  superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file,
+  the extent tree is not updated, and the journal is not a Btrfs log tree.
+  Physical power loss remains unverified.
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
-  image by `make storage-test`; physical disks, hotplug, and DMA above 4 GiB are
-  untested. The xHCI controller is initialized and enumerates root-port devices;
-  a boot-protocol HID keyboard is verified by `make usb-test`, but report-protocol
-  HID, hubs, USB mass storage, and physical controllers are not implemented yet.
-  NVMe is a PCI probe stub.
-- No Secure Boot signing, TPM driver, or measured boot support exists yet.
+  image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
+  4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and
+  its child keyboard, and a USB mass-storage device; `make usb-test` verifies
+  report-protocol HID input, BOT/SCSI I/O, and hotplug on `q35`. Physical USB
+  controllers and non-`q35` host controllers are untested. NVMe is a PCI probe stub.
+- Secure Boot is implemented for UEFI: `make secureboot-test` verifies signed kernels,
+  rejects invalid signatures, and exercises OVMF firmware-enforced loader enrollment.
+  TPM 2.0 and measured boot remain unimplemented.
 - IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
-  PS/2 input; `make usb-test` verifies injected USB HID boot-protocol input.
-  Physical keyboards and non-US layouts are untested.
+  PS/2 input; `make usb-test` verifies injected USB HID report-protocol input. Both
+  gates switch to AZERTY and back with the shell's `keymap` command. Physical
+  keyboards are untested; only US QWERTY and French AZERTY are implemented.
 - User page faults in the lower user address range are broadly demand-mapped; there
   is no complete VMA policy. Invalid user faults terminate the task; kernel faults
   remain fatal.
 - Scheduler deadlines, timer preemption, and a 60-second stress profile are verified
   by `make scheduler-test`; physical scheduling and sync-primitive contention remain
   unverified.
-- Standalone user programs are not packaged into the image; dynamic linking and
-  runtime disk `exec` are not verified.
+- A curated static subset (`hello`, `u0test`, `test_mmap`) is packaged under
+  `/bin`; other standalone programs are built separately but not installed.
+  Dynamic linking and runtime disk `exec` are not verified.
 - `make iso` and `make bootable` are not validated boot paths.
 
 ## Documentation
@@ -217,6 +370,7 @@ POSIX or Linux-compatible behavior.
 - [Documentation index](docs/README.md)
 - [Boot contract](docs/reference/BOOT_CONTRACT.md)
 - [User-mode programming](docs/reference/USER_MODE_PROGRAMMING.md)
+- [Syscall ABI](docs/reference/SYSCALL_ABI.md)
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
 - [Debugging](docs/reference/DEBUGGING.md)

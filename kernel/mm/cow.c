@@ -2,7 +2,7 @@
 #include <mm/vmm.h>
 #include <mm/heap.h>
 #include <drivers/serial.h>
-#include <string.h>
+#include <lib/string.h>
 #include <mm/paging.h>
 
 static cow_page_t cow_pages[COW_MAX_PAGES];

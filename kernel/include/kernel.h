@@ -38,8 +38,6 @@
 #include <drivers/acpi.h>
 #include <drivers/nvme.h>
 #include <drivers/xhci.h>
-#include <drivers/i915.h>
-#include <drivers/hda.h>
 
 /* Capability IPC */
 #include <capability/capability.h>

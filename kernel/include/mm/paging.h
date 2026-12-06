@@ -2,7 +2,7 @@
 #define PAGING_H
 
 #include <stdint.h>
-#include "boot_contract.h"
+#include <boot/boot_contract.h>
 
 #ifndef KERNEL_BASE
 #define KERNEL_BASE 0xFFFF800000000000ULL

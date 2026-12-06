@@ -15,7 +15,7 @@
 #include <drivers/usbmsc.h>
 #include <drivers/usbtest.h>
 #include <drivers/xhci.h>
-#include <string.h>
+#include <lib/string.h>
 
 #define USBTEST_MIN_DEVICES        3   /* hub + keyboard + disk */
 #define USBTEST_MIN_HID_KEYBOARDS  1

@@ -18,12 +18,27 @@
  * reports `available = 0` until the VBE path exists (P2). */
 #define BOOT_FB_MAX_DIMENSION 16384U
 
-/* Kernel signature record, reserved for the T0 Secure Boot work. A present
- * record describes a detached signature over the kernel file image. */
+/* Kernel signature record (T0 Secure Boot). A present record describes a
+ * detached RSA-2048 PKCS#1 v1.5 / SHA-256 signature over the kernel file image.
+ * The signature blob starts with the 16-byte `novat_sig_header_t` below and is
+ * produced by `scripts/python/novat-sign.py`. */
 #define BOOT_SIG_ALG_NONE 0U
-#define BOOT_SIG_ALG_PKCS7_SHA256 1U
-#define BOOT_SIG_ALG_MAX BOOT_SIG_ALG_PKCS7_SHA256
+#define BOOT_SIG_ALG_RSA2048_SHA256 1U
+#define BOOT_SIG_ALG_MAX BOOT_SIG_ALG_RSA2048_SHA256
 #define BOOT_SIG_MAX_SIZE (1024U * 1024U)
+#define BOOT_SIG_MAGIC 0x4749534EU /* "NSIG" */
+#define BOOT_SIG_FORMAT_VERSION 1U
+#define BOOT_SIG_RSA2048_BYTES 256U
+#define BOOT_SIG_BLOB_SIZE (16U + BOOT_SIG_RSA2048_BYTES)
+
+/* Header of the detached signature blob. The RSA signature follows it. */
+typedef struct __attribute__((packed)) {
+    uint32_t magic;      /* BOOT_SIG_MAGIC */
+    uint16_t version;    /* BOOT_SIG_FORMAT_VERSION */
+    uint16_t algorithm;  /* BOOT_SIG_ALG_* */
+    uint32_t image_size; /* Bytes covered by the signature */
+    uint32_t key_id;     /* Identifier of the signing key */
+} novat_sig_header_t;
 
 /* TCG2 event-log handoff, reserved for the T2 measured-boot work. */
 #define BOOT_EVENTLOG_FORMAT_NONE 0U
@@ -86,6 +101,9 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(boot_fb_info_t) == 24, "boot_fb_info_t must stay 24 bytes");
 _Static_assert(sizeof(boot_signature_info_t) == 40,
                "boot_signature_info_t must stay 40 bytes");
+_Static_assert(sizeof(novat_sig_header_t) == 16,
+               "novat_sig_header_t must stay 16 bytes");
+_Static_assert(BOOT_SIG_BLOB_SIZE == 272, "signature blob must stay 272 bytes");
 _Static_assert(sizeof(boot_params_t) == 152, "boot_params_t must stay 152 bytes");
 _Static_assert(offsetof(boot_params_t, fb) == 72,
                "boot_params_t.fb must start at offset 72");

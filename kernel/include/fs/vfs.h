@@ -87,14 +87,29 @@ int vfs_unlink(const char* path);
 /* Read directory entries */
 int vfs_readdir(const char* path);
 
-/* Create directory (currently only memfs) */
+/* Create an empty file */
+int vfs_create(const char* path, uint32_t mode);
+
+/* Truncate or extend a file to `size` bytes (btrfs data path) */
+int vfs_truncate(const char* path, uint64_t size);
+
+/* Create directory */
 int vfs_mkdir(const char* path, uint32_t mode);
 
 /* Remove directory */
 int vfs_rmdir(const char* path);
 
+/* Rename a file or directory */
+int vfs_rename(const char* oldpath, const char* newpath);
+
 /* Create empty memfs file/dir (helper) */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode);
+
+/* Create a memfs file with initial contents (used for /bin at boot) */
+int vfs_create_mem_blob(const char* path, const void* data, uint32_t size, uint32_t mode);
+
+/* True when path belongs to the in-memory /mem or /bin filesystem */
+int vfs_is_memfs_path(const char* path);
 
 /* Register memfs under VFS and mount at /mem */
 int memfs_register_vfs(void);
