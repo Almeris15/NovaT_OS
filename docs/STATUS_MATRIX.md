@@ -84,6 +84,9 @@ Active gates:
   block, or metadata tree block with diagnostics. The host kills QEMU at each
   interruption and independently verifies data, journal state, and allocator
   generation between boots.
+- `make tpm-test` builds with `TPM_TEST=1`, requires a non-fatal boot without a
+  TPM, and exercises TPM 2.0 TIS and CRB PCR read/extend plus GetRandom using
+  separate `swtpm` instances.
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires the shell to
   start with no block device registered (`storage: optional failed`).
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, a USB
@@ -144,7 +147,8 @@ specific path, not the subsystem as a whole.
 | ACPI table discovery | Yes | Yes | Yes | RSDP scan validates signature/length/checksums in the EBDA and BIOS ROM; RSDT/XSDT child tables are checksum- and bounds-checked with rejection diagnostics; TPM2 and HPET are parsed. `make acpi-test` covers valid and malformed fixtures. |
 | PCI enumeration | Yes | Yes | Yes | `make platform-test` asserts host bridge, VGA and injected `pci-testdev` (1b36:0005) on `pc` and `q35`; configuration space uses CONFIG_DATA at `0xCFC`. |
 | Secure Boot | Yes | Yes (UEFI) | Yes | `make secureboot-test` verifies loader and kernel signature enforcement, including signed/unsigned loader checks with OVMF firmware enrollment. Physical firmware enrollment and BIOS signing remain unverified. |
-| TPM 2.0 / measured boot | Partial | No | No | ACPI table parsed (platform class/CA/SF discovered); no driver/PCR/RNG. TCG2 event-log fields reserved but unpopulated. Deferred until T1 driver implemented; see [ROADMAP.md](ROADMAP.md) for entry criteria. |
+| TPM 2.0 driver | Yes | Yes | Yes (QEMU/swtpm) | `kernel/drivers/tpm.c` initializes ACPI-discovered TIS/CRB MMIO, submits TPM2 commands, and exposes PCR read/extend and GetRandom; `make tpm-test` verifies both interfaces and the non-fatal absent-device path. Physical TPMs remain unverified. |
+| Measured boot | No | No | No | TCG2 event-log fields are reserved but unpopulated; loader measurement and PCR policy are T2 work. |
 | Event Log / Measured Boot Record | Partial | No | No | `tcg2_event_log*` fields exist in boot-contract v3 (P1). Loader measurement path not connected to PCRs yet. TCG2 log populated by firmware→loader→kernel once TPM driver complete. |
 | Hardware support matrix | No | N/A | No | Physical reference machines unverified (H0). Two-disk fixture tested in QEMU only. See [ROADMAP.md](ROADMAP.md) H-track for per-machine documentation requirements and firmware settings. |
 | Dynamic linking | Partial | No | No | `user_prog/ldso` and `test_dlopen.c` are experiments; not packaged or verified. |
@@ -171,7 +175,7 @@ specific path, not the subsystem as a whole.
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | Yes | Yes | Yes (`make test`, `make u0-test`) | The clean build embeds the static `/bin` archive and the boot path registers it in memfs; shell `exec` launches `/bin/u0test` with argv and environment, and `make u0-test` launches it by bare name to prove `PATH` resolution. A rejected image restores the caller's address space and ring instead of stranding the shell. Only the curated subset is packaged; runtime disk `exec` is unverified. |
-| q35, KVM, swtpm, VirtualBox | No | Yes (q35) | Partial (q35 + pc) | SeaBIOS `pc` and UEFI `q35` profiles implemented and tested in CI under TCG; H2 VM matrix includes the q35 QEMU profile. The VirtualBox 7.2.22+ BIOS/PIIX3 profile helper is implemented, but user-hosted boot evidence is pending; KVM and swtpm remain pending. See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
+| q35, KVM, swtpm, VirtualBox | Partial | Yes (q35) | Partial (q35 + pc + swtpm) | SeaBIOS `pc` and UEFI `q35` profiles are tested in CI under TCG; `make tpm-test` exercises TIS/CRB with `swtpm`. H2 VM matrix includes the q35 QEMU profile. The VirtualBox 7.2.22+ BIOS/PIIX3 profile helper is implemented, but user-hosted boot evidence is pending; KVM remains pending. See [ROADMAP.md](ROADMAP.md) for firmware/device documentation per profile. |
 
 ## What the tests do not establish
 
@@ -194,12 +198,12 @@ specific path, not the subsystem as a whole.
 | ISO boot path | `make iso` is not a validated boot path. |
 | Physical hardware | BIOS and UEFI verification is in QEMU; physical machines are untested. |
 | Secure Boot | UEFI loader/kernel signing and OVMF enforcement are verified by `make secureboot-test`; physical-machine setup, a Microsoft/third-party signed shim, and BIOS signing remain unverified. |
-| TPM and measured boot | The TPM2 ACPI table is parsed for discovery only; no TPM driver or PCR use exists, and the event-log field is validated but never populated. |
+| TPM and measured boot | TIS/CRB PCR and RNG commands are tested with `swtpm`; physical TPM behavior is unverified. Loader measurement and the TCG2 event log are not implemented (T2). |
 | USB | xHCI bring-up, root-port and hub enumeration, report-protocol HID keyboard input, BOT/SCSI mass storage, and storage/keyboard hotplug are verified on `q35` by `make usb-test`; physical controllers and non-`q35` host controllers are untested. |
 | AHCI and NVMe | AHCI is verified on the `q35` QEMU profile; NVMe is a PCI probe stub and every I/O operation returns `-1`. |
 | Block-layer coverage | `make storage-test` reads and writes raw fixture sectors on the storage transport; `make btrfs-test` separately asserts the Btrfs/VFS read path and fixture rejection behavior. |
 | Writable Btrfs durability | Metadata transactions (create/rename/unlink, tree split/merge) and file data writes (create/append/truncate) are CoW-committed through the S1 journal and survive remount and cold boot on the disposable `NVTALLOC` fixture. Data blocks are hashed and stored as `EXTENT_CSUM` items, and checksums for replaced data are pruned in the same transaction. `make storage-crash-test` adds create/update/reboot persistence, interruption before and after the commit point, torn-header fallback, and safe rejection of corrupt superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file, the extent tree is not updated, and the journal is not a Btrfs log tree, so images mutated through it are not expected to mount in another Btrfs implementation. Physical-media power loss is untested. |
-| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, and `make usb-test` under TCG only. `/dev/kvm`, `swtpm`, and physical machines are not exercised in CI. |
+| CI gate coverage | CI runs G0-G4 (build, toolchain lock, user mode, UEFI smoke, UEFI map faults, loader faults) plus `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make tpm-test`, and `make usb-test` under TCG only. `/dev/kvm` and physical machines are not exercised in CI. |
 | Windows native build | No native Windows build script exists. Windows hosts build inside the pinned Docker image or WSL; `make` and `nasm` are not installed natively. |
 
 ## Build toolchain verification

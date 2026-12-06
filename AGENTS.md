@@ -66,6 +66,9 @@ make btrfs-data-test
 # S4 durability / G6 crash matrix (interruptions, torn header, corruption)
 make storage-crash-test
 
+# T1 TPM 2.0 TIS/CRB, PCR read/extend, RNG, and no-device boot
+make tpm-test
+
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
@@ -209,6 +212,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `BTRFS_MUTATE_TEST=1` | 0 | Add the S2 metadata-mutation self-test for `make btrfs-mutate-test` |
 | `BTRFS_DATA_TEST=1` | 0 | Add the S3 data-path self-test for `make btrfs-data-test` |
 | `STORAGE_CRASH_TEST=1` | 0 | Add the S4 durability/crash-matrix self-test for `make storage-crash-test` |
+| `TPM_TEST=1` | 0 | Add TIS/CRB PCR and GetRandom self-tests for `make tpm-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -258,7 +262,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.
 - No verified OOM recovery; some user page faults still panic.
-- Physical machines, KVM, and `swtpm` profiles are untested.
+- Physical machines and KVM profiles are untested; `swtpm` is exercised by `make tpm-test`.
 - CI runs G0–G4 and the platform/interrupt gates under TCG only; `/dev/kvm`,
   `swtpm`, and physical machines are not exercised in CI.
 - The UEFI loader reserves the kernel image plus BSS at 1 MiB and is linked at

@@ -79,7 +79,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 - **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; S4/G6 durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; not mounted as root; physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
-- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
+- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
   measured boot reserved fields unpopulated (T2)
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
@@ -183,16 +183,17 @@ Parallel work:
 | G6 Storage durability | `make storage-crash-test` | Active | Create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and superblock/data/tree corruption rejection |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
+| G8b TPM driver | `make tpm-test` | Active | Non-fatal no-TPM boot; TIS and CRB PCR read/extend and GetRandom against `swtpm` |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-`make usb-test`, and `make secureboot-test`. The remaining gates are added when
+`make tpm-test`, `make usb-test`, and `make secureboot-test`. The remaining gates are added when
 their targets exist.
 
 ## CI Test Coverage Mapping
@@ -210,6 +211,7 @@ their targets exist.
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
 | storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
+| tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
@@ -726,15 +728,16 @@ its runners can host. q35's firmware settings, device topology, and serial conso
 
 ### T1 — TPM 2.0
 
-**State:** ACPI table parsing reserved in boot-contract v3; driver implementation not yet on boot path.
+**State:** Implemented and initialized for TIS and CRB; `make tpm-test` verifies both interfaces and the non-fatal no-device path under QEMU/swtpm. Physical TPMs remain unverified.
 
-- [ ] Parse the TPM2 table (TIS/CRB) in init code
-- [ ] Implement command submission, PCR extend/read, and RNG interfaces
-- [ ] No-TPM path: continue booting with `[tpm] disabled` serial marker
+- [x] Wire parsed TPM2 ACPI information to TIS/CRB initialization
+- [x] Implement MMIO command submission, PCR extend/read, and GetRandom
+- [x] No-TPM path: continue booting with `[tpm] disabled` serial marker
 - [x] Boot-contract fields reserved for event log pointers
 
-**Acceptance:** PCR read/extend verified with `swtpm` and on hardware; a missing TPM
-is non-fatal. Status matrix shows "Initialized" once parser integrated.
+**Acceptance:** `make tpm-test` verifies PCR read/extend and GetRandom with TIS and
+CRB backed by `swtpm`; missing TPM is non-fatal. Physical TPM behavior is pending
+H0/H1 and is not claimed by the QEMU gate.
 
 ### T2 — Measured boot
 

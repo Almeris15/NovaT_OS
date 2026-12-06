@@ -111,6 +111,9 @@ jobs:
           - name: Btrfs durability matrix (make storage-crash-test)
             target: storage-crash-test
             timeout: 50
+          - name: TPM TIS/CRB (make tpm-test)
+            target: tpm-test
+            timeout: 20
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -151,6 +154,7 @@ jobs:
             build/btrfs-mutate-test/log/
             build/btrfs-data-test/log/
             build/storage-crash-test/log/
+            build/tpm-test/log/
           retention-days: 7
 
   release:

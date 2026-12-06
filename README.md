@@ -35,7 +35,7 @@ has not been verified.
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-  `make usb-test`, and `make secureboot-test`; each run records its tool versions
+  `make tpm-test`, `make usb-test`, and `make secureboot-test`; each run records its tool versions
   and git commit in `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
@@ -50,6 +50,7 @@ boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
 - NASM
 - QEMU x86-64 for run and test targets
 - OVMF for `make uefi-smoke-test`
+- `swtpm` for `make tpm-test` (included in the Docker image)
 
 The root Makefile uses host GNU tools by default. `CROSS_COMPILE` and individual
 tool variables can override them. The repository's Dockerfile provides a
@@ -62,7 +63,7 @@ On Ubuntu/Debian:
 
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential nasm qemu-system-x86
+sudo apt-get install build-essential nasm qemu-system-x86 swtpm
 make clean
 make
 ```
@@ -148,6 +149,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
 | `make usb-test` | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture. |
 | `make storage-crash-test` | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and corrupt superblock/data/tree rejection. |
+| `make tpm-test` | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make iso` | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path. |
@@ -345,7 +347,8 @@ POSIX or Linux-compatible behavior.
   controllers and non-`q35` host controllers are untested. NVMe is a PCI probe stub.
 - Secure Boot is implemented for UEFI: `make secureboot-test` verifies signed kernels,
   rejects invalid signatures, and exercises OVMF firmware-enforced loader enrollment.
-  TPM 2.0 and measured boot remain unimplemented.
+  TPM 2.0 TIS/CRB command support is exercised with `swtpm` by `make tpm-test`;
+  measured boot remains unimplemented and physical TPM firmware is unverified.
 - IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
   PS/2 input; `make usb-test` verifies injected USB HID report-protocol input. Both
   gates switch to AZERTY and back with the shell's `keymap` command. Physical

@@ -31,6 +31,7 @@
 #include <exec/user_archive.h>
 #include <boot/boot_contract.h>
 #include <drivers/acpi.h>
+#include <drivers/tpm.h>
 #include <drivers/pci.h>
 #include <arch/x86_64/cpuid.h>
 
@@ -384,6 +385,13 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] about to acpi_init\n");
     acpi_init();
     serial_puts("[init] acpi_init done\n");
+
+    serial_puts("[init] about to tpm_init\n");
+    tpm_init();
+#if TPM_TEST
+    (void)tpm_selftest();
+#endif
+    serial_puts("[init] tpm_init done\n");
 
     /* Enumerate and report PCI devices (Milestone 3) */
     serial_puts("[init] about to pci_enumerate_and_report\n");

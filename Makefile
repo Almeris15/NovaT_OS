@@ -42,6 +42,7 @@ BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
 BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
 STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
+TPM_TEST_BUILD_DIR ?= $(BUILD_DIR)/tpm-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -133,6 +134,10 @@ STORAGE_CRASH_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
 $(error STORAGE_CRASH_TEST must be 0 or 1)
 endif
+TPM_TEST ?= 0
+ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
+$(error TPM_TEST must be 0 or 1)
+endif
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -164,6 +169,7 @@ CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
 CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
+CFLAGS += -DTPM_TEST=$(TPM_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -194,7 +200,7 @@ DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
@@ -352,6 +358,8 @@ RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $
 RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_TPM_TEST = BUILD_DIR='$(TPM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -715,6 +723,14 @@ storage-crash-test:
 	@$(MAKE) BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' STORAGE_CRASH_TEST=1 all
 	@TEST_TARGET=storage-crash-test $(RECORD_VERSIONS_STORAGE_CRASH_TEST)
 	@BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_CRASH_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-crash-test.sh
+
+# T1 TPM 2.0 integration. Boots once without a device and then exercises the
+# TIS and CRB transports against fresh swtpm state.
+.PHONY: tpm-test
+tpm-test:
+	@$(MAKE) BUILD_DIR='$(TPM_TEST_BUILD_DIR)' TPM_TEST=1 all
+	@TEST_TARGET=tpm-test $(RECORD_VERSIONS_TPM_TEST)
+	@BUILD_DIR='$(TPM_TEST_BUILD_DIR)' OS_IMG='$(TPM_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/tpm-test.sh
 
 # T0 Secure Boot gate. The build signs the kernel with the project key and
 # compiles the matching public key into the loader; the loader verifies the
