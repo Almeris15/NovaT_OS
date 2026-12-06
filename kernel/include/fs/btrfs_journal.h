@@ -74,7 +74,8 @@ int btrfs_journal_state(void);
 /* Sequence number of the last durable header (test/diagnostic use). */
 uint64_t btrfs_journal_sequence(void);
 
-#if defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST
+#if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
 /* Test hook: `apply == 0` stops after the COMMITTED header is durable, which
  * lets the crash harness kill QEMU exactly at the commit point. */
 int btrfs_journal_commit_test(int apply);

@@ -156,3 +156,7 @@ int pci_host_bridge_is_q35(void) {
     uint16_t device = pci_read_word(0, 0, 0, PCI_DEVICE_ID);
     return vendor == 0x8086 && device == 0x29C0;
 }
+
+int pci_host_bridge_is_pc(void) {
+    return !pci_host_bridge_is_q35();
+}

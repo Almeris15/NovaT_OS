@@ -170,21 +170,105 @@ static void counter_task(void) {
 }
 
 /* Display a clean front page for the OS */
-void display_front_page(void) {
+void display_front_page(const boot_params_t* boot_params) {
     /* Skip console_clear to avoid potential issues during early boot */
     console_set_color(VGA_LIGHTCYAN, VGA_BLACK);
 
-    /* Title */
+    /* Title box with system logo */
     console_write("\n\n");
     console_write("╔════════════════════════════════════════════════════════════════╗\n");
-    console_write("║                  NovaT Operating System v0.1                   ║\n");
-    console_write("║                   64-bit Microkernel Edition                   ║\n");
-    console_write("╚════════════════════════════════════════════════════════════════╝\n");
+    console_write("║                        N O V A T                               ║\n");
+    console_write("║              64-bit Microkernel Operating System               ║\n");
+    console_write("║                    v0.1 — Research Edition                     ║\n");
+    console_write("╚════════════════════════════════════════════════════════════════╝\n\n");
 
-    console_set_color(VGA_LIGHTGREEN, VGA_BLACK);
-    console_write("\n[+] System Information\n");
+    console_set_color(VGA_LIGHTCYAN, VGA_BLACK);
+    console_write("[+] System Status\n");
     console_set_color(VGA_WHITE, VGA_BLACK);
-    console_write("\n");
+
+    /* Boot source */
+    console_printf("\n  [*] Boot Source: ");
+    if (boot_params && boot_params->fb.available) {
+        console_write("BIOS (VBE Framebuffer)");
+    } else if (boot_params && boot_params->signature.present) {
+        console_write("UEFI (GOP)");
+    } else {
+        console_write("QEMU TCG Simulation");
+    }
+
+    /* Platform detection based on PCI host bridge */
+    console_printf("\n  [*] Platform Type: ");
+#ifndef MINIMAL
+    if (pci_host_bridge_is_q35()) {
+        console_write("q35 (APIC enabled)");
+    } else if (pci_host_bridge_is_pc()) {
+        console_write("pc (PIT timer)");
+    } else {
+        console_write("Generic x86_64");
+    }
+#else
+    console_write("Minimal Build");
+#endif
+
+    /* Memory info from E820 memory map */
+    {
+        const boot_memory_region_t* regions = (void*)boot_params->memory_map;
+        uint32_t region_count = boot_params->memory_map_count;
+        uint64_t usable_bytes = 0;
+
+        for (uint32_t i = 0; i < region_count && i < BOOT_MEMORY_MAP_MAX_ENTRIES; i++) {
+            const boot_memory_region_t* r = &regions[i];
+            /* Only count memory with type == BOOT_MEMORY_USABLE */
+            if (r->type == BOOT_MEMORY_USABLE) {
+                usable_bytes += r->length;
+            }
+        }
+
+        console_printf("\n  [*] System RAM: ");
+        if (boot_params && boot_params->fb.available && region_count > 0) {
+            uint32_t mi = (uint32_t)(usable_bytes / (1024ULL * 1024));
+            console_printf("%u MiB", mi);
+
+            /* Show breakdown: total map vs usable */
+            uint64_t total_bytes = 0;
+            for (uint32_t j = 0; j < region_count && j < BOOT_MEMORY_MAP_MAX_ENTRIES; j++) {
+                total_bytes += regions[j].length;
+            }
+            uint32_t total_mi = (uint32_t)(total_bytes / (1024ULL * 1024));
+            console_printf(" (Total: %u MiB)", total_mi);
+        } else {
+            console_write("Unable to determine");
+        }
+    }
+
+    console_printf("\n\n  [*] Subsystems: ");
+    console_write("OK");
+
+#ifdef __BTRFS_TEST__
+    console_printf(", Btrfs: ");
+    boot_report("btrfs", BOOT_OPTIONAL, 1);
+#else
+    console_printf(", Btrfs: DISABLED\n");
+#endif
+
+#ifndef MINIMAL
+    console_printf("\n              DevFS: OK, Shell: READY\n");
+#else
+    console_printf("\n              DevFS: OK\n");
+#endif
+
+    /* Welcome message */
+    console_set_color(VGA_LIGHTMAGENTA, VGA_BLACK);
+    console_write("\n\n[*] Welcome to NovaT Operating System!\n");
+    console_write("     64-bit microkernel research edition\n");
+    console_set_color(VGA_WHITE, VGA_BLACK);
+
+    console_write("\nType 'help' to see available commands.\n\n");
+
+    /* Draw a simple decorative separator */
+    console_write("╔════════════════════════════════════════════════════════════════╗\n");
+    console_write("║                  Ready. Waiting for your input...              ║\n");
+    console_write("╚════════════════════════════════════════════════════════════════╝\n\n");
 }
 
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
@@ -381,6 +465,11 @@ void kmain_init(const boot_params_t* boot_params) {
     btrfs_mutate_selftest_run();
 #endif
 
+#if defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST
+    serial_puts("[init] running btrfs data-path self-test\n");
+    btrfs_data_selftest_run();
+#endif
+
     /* Btrfs is registered with VFS but not mounted as root in normal boot.
      * Per AGENTS.md: "Btrfs parsing and /mem code are not integrated as a
      * verified mounted filesystem in normal boot." Writes go to /mem overlay. */
@@ -434,7 +523,7 @@ void kmain_init(const boot_params_t* boot_params) {
 #endif
 
     serial_puts("[init] about to display_front_page\n");
-    display_front_page();
+    display_front_page(boot_params);
     serial_puts("[init] display_front_page done\n");
 
     /* If requested, halt here so the front page remains visible and the

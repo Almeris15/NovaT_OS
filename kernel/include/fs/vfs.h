@@ -90,6 +90,9 @@ int vfs_readdir(const char* path);
 /* Create an empty file */
 int vfs_create(const char* path, uint32_t mode);
 
+/* Truncate or extend a file to `size` bytes (btrfs data path) */
+int vfs_truncate(const char* path, uint64_t size);
+
 /* Create directory */
 int vfs_mkdir(const char* path, uint32_t mode);
 

@@ -268,7 +268,7 @@ typedef struct {
 
     /* Mounted-tree state. */
     int      mounted;
-    int      writable;        /* S2: allocator state present, metadata writes allowed */
+    int      writable;        /* writable mount: S2 metadata + S3 data writes allowed */
     uint8_t  chunk_uuid[16];  /* copied from the chunk tree root header */
     char     mount_path[64];  /* VFS prefix, e.g. "/disk" */
     char     label[64];
@@ -320,8 +320,12 @@ int btrfs_open(const char* path);
 /* Read from file */
 int btrfs_read(int fd, void* buffer, uint32_t size);
 
-/* Write to file (Phase 1: in-memory only; no on-disk persistence) */
+/* Write to file. S3 rewrites the file's data blocks, checksums and metadata
+ * through the redo journal before returning. */
 int btrfs_write(int fd, const void* buffer, uint32_t size);
+
+/* Truncate or extend a file to `size` bytes (S3 data path). */
+int btrfs_truncate(const char* path, uint64_t size);
 
 /* Seek to file offset */
 int btrfs_seek(int fd, uint64_t offset);
@@ -354,7 +358,8 @@ int btrfs_resolve_path(const char* path, uint64_t* inode_out);
 /* Close file descriptor */
 void btrfs_close_file(int fd);
 
-/* Flush pending writes (Phase 1: no-op, keeps changes in memory) */
+/* Flush pending writes. Every write commits synchronously, so this is a
+ * durability barrier with nothing left to do (S3). */
 int btrfs_sync(void);
 
 /* Map a logical filesystem address to a physical byte offset. */

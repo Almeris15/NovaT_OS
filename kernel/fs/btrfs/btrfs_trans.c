@@ -407,7 +407,8 @@ uint64_t btrfs_journal_sequence(void) {
     return last_sequence;
 }
 
-#if defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST
+#if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
 int btrfs_journal_commit_test(int apply) {
     return journal_commit_internal(apply ? 1 : 0);
 }

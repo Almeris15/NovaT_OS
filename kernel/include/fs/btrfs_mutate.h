@@ -1,0 +1,36 @@
+#ifndef _BTRFS_MUTATE_H
+#define _BTRFS_MUTATE_H
+
+#include <stdint.h>
+#include "btrfs.h"
+
+/* NovaT Btrfs mutation transactions (S2 metadata, S3 data).
+ *
+ * A transaction is a bounded set of item changes for the filesystem tree plus
+ * an optional set of item changes for the checksum tree. The mutation engine
+ * rebuilds each affected tree from its items, CoW-allocates every new block,
+ * journals the new tree blocks, the superblock and the allocator state, and
+ * commits through the S1 redo journal. Callers must open the transaction with
+ * btrfs_journal_begin() and btrfs_alloc_snapshot() and abort/rollback on
+ * failure.
+ *
+ * `free_inode` frees every data extent owned by that inode before the changes
+ * are applied and prunes the matching checksum items. The S3 write path uses
+ * it to replace a file's data; unlink uses it to release the file. */
+
+typedef struct {
+    btrfs_key_t key;
+    const void* data;   /* payload; ignored when remove != 0 */
+    uint32_t size;
+    int remove;
+} btrfs_change_t;
+
+/* Commit the transaction. `apply_commit` is 1 for a normal commit. The data
+ * self-test passes 0 to stop after the journal commit point without applying
+ * the entries, which models a crash before the write-back phase. */
+int btrfs_mutate_commit(uint64_t generation,
+                        const btrfs_change_t* fs_changes, int nfs_changes,
+                        const btrfs_change_t* csum_changes, int ncsum_changes,
+                        uint64_t free_inode, int apply_commit);
+
+#endif

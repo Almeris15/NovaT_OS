@@ -726,34 +726,38 @@ For each extent:
   - Regular: read disk sectors (block cache)
 ```
 
-### 7.3 Btrfs Phase 1 Write Support (In-Memory CoW)
+### 7.3 Btrfs Writable Data Path (S3)
 
 ```bash
 btrfs_write()
     │
     ▼
-Track extent in memory (extent_tracks[])
+Read current file through the checksum-verified path
     │
     ▼
-Allocate heap buffer for data
+Merge bytes into bounded 128 KiB static buffer
     │
     ▼
-Update open file position/size
+Allocate fresh 4 KiB blocks; journal data and BLAKE2b checksums
     │
     ▼
-Mark inode dirty (future: persist to disk)
+Rebuild FS/csum/root trees, superblock, and allocator state
+    │
+    ▼
+Commit journal; update mounted roots only after commit
 
 btrfs_mkdir() / btrfs_rmdir() / btrfs_unlink()
     │
     ▼
-Track in memory (dirty node tracking for CoW leaf modifications)
+CoW-rebuild metadata through the S1 journal (S2)
 
-btrfs_sync()  — placeholder for future disk persistence
+btrfs_sync()  — synchronous writes already crossed the journal commit point
 ```
 
-The Btrfs parser and VFS adapter are present, but a normal boot does not mount or
-read a Btrfs volume. The Phase 1 in-memory write tracking is not durable disk write
-support.
+The Btrfs parser and VFS adapter are present, but a normal boot does not mount a
+Btrfs volume as root. The S3 data path is verified on a disposable `NVTALLOC`
+fixture with `make btrfs-data-test`; whole-file rewrites are limited to 128 KiB,
+the extent tree is not updated, and physical-media durability is unverified.
 
 ### 7.4 Btrfs Features
 

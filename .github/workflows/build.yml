@@ -105,6 +105,9 @@ jobs:
           - name: Btrfs tree mutation (make btrfs-mutate-test)
             target: btrfs-mutate-test
             timeout: 35
+          - name: Btrfs data path (make btrfs-data-test)
+            target: btrfs-data-test
+            timeout: 40
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
@@ -143,6 +146,7 @@ jobs:
             build/btrfs-test/log/
             build/btrfs-trans-test/log/
             build/btrfs-mutate-test/log/
+            build/btrfs-data-test/log/
           retention-days: 7
 
   release:

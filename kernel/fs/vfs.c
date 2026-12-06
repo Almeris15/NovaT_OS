@@ -331,7 +331,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
             vfs_open_table[fd].pos += size;
             return (int)size;
         } else {
-            /* Route write to BTRFS (Phase 1: in-memory CoW) */
+            /* Route writes to the Btrfs data path (S3: journaled, checksummed). */
             return btrfs_write((int)vfs_open_table[fd].btrfs_fd, buffer, size);
         }
     }
@@ -449,6 +449,12 @@ int vfs_create(const char* path, uint32_t mode) {
         return memfs_create(path, 0, mode ? mode : (VFS_TYPE_FILE | 0644));
     }
     return btrfs_create(path, VFS_TYPE_FILE | (mode & 0777));
+}
+
+int vfs_truncate(const char* path, uint64_t size) {
+    if (!path) return -1;
+    if (memfs_is_path(path)) return -1;
+    return btrfs_truncate(path, size);
 }
 
 int vfs_rename(const char* oldpath, const char* newpath) {
@@ -618,7 +624,7 @@ int vfs_rmdir(const char* path) {
     if (memfs_is_path(path)) {
         return memfs_unlink(path); /* memfs uses same unlink for dirs */
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
+    /* Route to the Btrfs mutation path (S2). */
     return btrfs_rmdir(path);
 }
 
@@ -626,7 +632,7 @@ int vfs_mkdir(const char* path, uint32_t mode) {
     if (memfs_is_path(path)) {
         return memfs_create(path, 1, mode ? mode : (VFS_TYPE_DIR | 0755));
     }
-    /* Route to BTRFS (Phase 1: in-memory) */
+    /* Route to the Btrfs mutation path (S2). */
     return btrfs_mkdir(path, mode ? mode : (VFS_TYPE_DIR | 0755));
 }
 

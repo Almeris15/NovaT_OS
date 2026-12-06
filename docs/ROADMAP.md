@@ -75,7 +75,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; not mounted as root
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; not mounted as root
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
@@ -178,17 +178,19 @@ Parallel work:
 | G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent |
 | G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, and corrupt/unsupported rejection without panic |
 | G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
+| G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, and host-side data/checksum verification on a disposable writable fixture |
 | G6 Storage durability | `make storage-crash-test` | Planned | Write, reboot, interrupted commit, corrupt image |
 | G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
 | G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c, G8 Secure Boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d, G8 Secure Boot, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make usb-test`, and
+`make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+`make btrfs-mutate-test`, `make btrfs-data-test`, `make usb-test`, and
 `make secureboot-test`. The remaining gates are added when their targets exist.
 
 ## CI Test Coverage Mapping
@@ -204,6 +206,7 @@ input/enumeration baseline on every push: build and toolchain-lock check, then o
 | storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
 | btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
+| btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 
@@ -501,7 +504,8 @@ frees are deferred until the transaction commits so old blocks are never reused
 before the journal makes the new tree durable. `mount <dev> /disk rw` validates
 that state block; a standard `mkfs.btrfs` image without it stays read-only.
 Metadata only: `create`/`mkdir`/`rename`/`unlink` write `INODE_ITEM`,
-`DIR_ITEM`, `DIR_INDEX`, and `INODE_REF` items, while file data writes remain S3.
+`DIR_ITEM`, `DIR_INDEX`, and `INODE_REF` items; S3 (next section) adds file data
+writes and checksum-tree pruning.
 The extent tree and checksum tree are not updated; the allocator state is the
 persisted allocation record, and unlink frees the inode's data extents.
 
@@ -521,13 +525,33 @@ Covered by `make btrfs-mutate-test`.
 
 ### S3 — Data path
 
-**State:** The write path is Phase 1 in-memory CoW; no data reaches disk.
+**State:** Implemented for bounded file data and covered by
+`make btrfs-data-test`. A write is a bounded read-modify-write: the current
+contents are read back through the verified read path, merged with the new bytes,
+and rewritten as freshly allocated 4 KiB data blocks. Each block is journaled,
+hashed with BLAKE2b-256, and paired with an `EXTENT_CSUM` item; the inode's
+`EXTENT_DATA` items and `INODE_ITEM` are rebuilt in the same transaction.
+Replacing the data frees the old blocks and prunes their checksum items through
+the mutation engine, so the checksum tree now follows writes and truncation.
+The journal commit point orders the data blocks, checksum tree, filesystem tree,
+root tree, superblock, and allocator state: a crash before it leaves the previous
+file intact, and a crash after it is replayed before the next mount.
+`fsync`/`sync` is a durability barrier because every write commits synchronously.
 
-- [ ] Data-block allocation and checksums on write.
-- [ ] `fsync`/`sync` flush ordering; superblock commit and root swap.
-- [ ] create, append, and truncate.
+- [x] Data-block allocation, BLAKE2b checksums, and `EXTENT_CSUM` items on write.
+- [x] `fsync`/`sync` flush ordering; superblock commit and root swap.
+- [x] create, append, and truncate (bounded to 128 KiB per file, 32 data blocks).
+- [x] Shell `truncate` and `sync` on a writable `/disk`; `echo` writes to `/disk`.
+- [x] `make btrfs-data-test`: three boots over one disposable fixture
+  (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), an
+  independent host-side data and checksum walk, and an allocator/generation check.
 
 **Acceptance:** Written files survive reboot; the fsync ordering test passes.
+Covered by `make btrfs-data-test`.
+
+**Limits:** Writes rewrite the whole file from a 128 KiB static buffer, so larger
+files are rejected; the extent tree is not updated and the `NVTALLOC` allocator
+state remains the allocation record; the journal is not a Btrfs log tree.
 
 ### S4 — Durability
 
@@ -543,11 +567,12 @@ failure.
 
 ### Crash Recovery Plan
 
-#### Current State (S0–S2)
+#### Current State (S0–S3)
 
 - **Persistent redo journal:** `btrfs_trans.c` writes block images and checksums to the reserved first-megabyte area, then commits with a synced header; replay runs before tree validation
 - **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
 - **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
+- **Data path:** `btrfs_data.c` rewrites a file's 4 KiB data blocks with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
 - **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
 - **Metadata consistency:** Checksums verify data integrity but cannot repair corrupted trees
 
@@ -685,7 +710,7 @@ Features deferred beyond current release scope, each with entry criteria:
 | Track | Feature | Entry Criteria | Target | Blocker |
 | ------- | --------- | ---------------- | -------- | --------- |
 | D-BTRFS-ADV | Btrfs snapshots | S4 durability gate pass | Post-S4 | No crash recovery yet |
-| D-BTRFS-ADV | Compression algorithm | S3 write path complete | Post-S4 | Data path not writable |
+| D-BTRFS-ADV | Compression algorithm | S4 durability gate pass | Post-S4 | Extent tree and crash matrix pending |
 | D-BTRFS-ADV | RAID5/10 support | Single-device writes verified | Post-S4 | Block layer limits |
 | D-BTRFS-ADV | Encryption layer | Secure Boot (T0) pass | Anytime | Security model first |
 | D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
@@ -755,7 +780,6 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 **Pending work:**
 
-- Connect the S1 journal to tree mutation and the data path so file writes become durable (S2/S3)
 - Map P1 framebuffer record through VMM direct-map alias, not huge page overlay (P2 edge case)
 - Fix H0/H1 hardware matrix: document recovery path and firmware settings per machine (blocked on H0 acceptance)
 - Update decision log entries with timestamps and change IDs for audit trail
@@ -787,6 +811,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
 | 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
 | 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |
 | 2026-11-17 | C monolithic kernel is the shipping implementation; Rust remains a non-binding research track. |
@@ -808,7 +833,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
 | 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
 | 2026-12-02 | S0 reads the real Btrfs on-disk format and rejects anything it cannot verify: one device, single-copy chunks, 4096-byte sectors/nodes, BLAKE2b-256, no compression/encryption, and only `MIXED_BACKREF`/`MIXED_GROUPS`/`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES` incompatible bits. Unsupported or corrupt images fail at mount with diagnostics rather than being partially read, and data sectors are checked against `EXTENT_CSUM` before any byte is returned. |
-| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us|fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
+| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us / fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
 
 ## Revision history
 

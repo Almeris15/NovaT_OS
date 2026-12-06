@@ -172,7 +172,9 @@ static void cmd_help(void) {
     console_write("  touch <path>    - Create empty file (/mem or writable /disk)\n");
     console_write("  rm <path>       - Remove file\n");
     console_write("  mv <old> <new>  - Rename a file or directory\n");
-    console_write("  echo [text] [> | >>] <path> - Print or write text (memfs)\n");
+    console_write("  echo [text] [> | >>] <path> - Print or write text (memfs or writable /disk)\n");
+    console_write("  truncate <path> <size> - Truncate or extend a file (writable /disk)\n");
+    console_write("  sync            - Flush writes (every write is already durable)\n");
     console_write("  exec <path> [args...] - Execute ELF64 user program from /bin or /mem\n");
     console_write("  env             - List environment variables\n");
     console_write("  setenv NAME VAL - Set an environment variable\n");
@@ -314,12 +316,17 @@ static void cmd_rm(const char* path) {
     }
 }
 
+static int shell_path_exists(const char* path) {
+    vfs_stat_t st;
+    return vfs_stat(path, &st) == 0;
+}
+
 static void cmd_echo(int argc, char* argv[]) {
     /* Forms:
        - echo TEXT               -> print TEXT
-       - echo TEXT > /mem/file   -> overwrite file with TEXT
-       - echo TEXT >> /mem/file  -> append TEXT to file
-    */
+       - echo TEXT > <path>      -> overwrite file with TEXT
+       - echo TEXT >> <path>     -> append TEXT to file
+       Paths may be under /mem or a writable /disk mount. */
     if (argc <= 1) { console_write("\n"); return; }
     if (argc == 2) { console_write(argv[1]); console_write("\n"); return; }
     int append = 0;
@@ -333,24 +340,76 @@ static void cmd_echo(int argc, char* argv[]) {
         append = 0;
     }
     if (!path || !path[0]) { console_write("echo: missing path\n"); return; }
-    if (strncmp(path, "/mem/", 5) != 0) {
-        console_write("echo: only supports /mem paths\n");
+
+    int is_mem = (strncmp(path, "/mem/", 5) == 0);
+    if (!is_mem && !shell_writable_btrfs_path(path)) {
+        console_write("echo: path must be under /mem or a writable /disk mount\n");
         return;
     }
+
     const char* text = argv[1];
     if (!append) {
-        /* Overwrite: unlink if exists, then create */
-        vfs_unlink(path);
-        vfs_create_mem(path, 0, 0644);
+        if (is_mem) {
+            vfs_unlink(path);
+            vfs_create_mem(path, 0, 0644);
+        } else {
+            if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
+                console_write("echo: cannot create file\n");
+                return;
+            }
+            if (vfs_truncate(path, 0) != 0) {
+                console_write("echo: cannot truncate file\n");
+                return;
+            }
+        }
     } else {
-        /* Ensure exists for append */
-        vfs_create_mem(path, 0, 0644);
+        if (is_mem) {
+            vfs_create_mem(path, 0, 0644);
+        } else if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
+            console_write("echo: cannot create file\n");
+            return;
+        }
     }
+
     int fd = vfs_open(path);
     if (fd < 0) { console_write("echo: cannot open file\n"); return; }
+    if (append) {
+        vfs_stat_t st;
+        if (vfs_stat(path, &st) == 0) {
+            (void)vfs_lseek(fd, (int64_t)st.size, 0);
+        }
+    }
     int n = vfs_write(fd, text, (uint32_t)strlen(text));
     if (n < 0) { console_write("echo: write failed\n"); }
     vfs_close(fd);
+}
+
+static void cmd_truncate(const char* path, const char* size_text) {
+    if (!path || !path[0] || !size_text || !size_text[0]) {
+        console_write("truncate: usage: truncate <path> <size>\n");
+        return;
+    }
+    uint64_t size = 0;
+    for (const char* p = size_text; *p; p++) {
+        if (*p < '0' || *p > '9') {
+            console_write("truncate: size must be a decimal byte count\n");
+            return;
+        }
+        size = size * 10 + (uint64_t)(*p - '0');
+    }
+    if (vfs_truncate(path, size) == 0) {
+        console_printf("Truncated: %s to %u bytes\n", path, (uint32_t)size);
+    } else {
+        console_printf("truncate: failed: %s\n", path);
+    }
+}
+
+static void cmd_sync(void) {
+    if (btrfs_sync() == 0) {
+        console_write("sync: all writes are durable\n");
+    } else {
+        console_write("sync: failed\n");
+    }
 }
 
 /* Resolve a bare program name through PATH; paths containing '/' are used as
@@ -805,6 +864,11 @@ void shell_run(void) {
             continue;
         }
         if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
+        if (strcmp(argv[0], "truncate") == 0) {
+            cmd_truncate(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "sync") == 0) { cmd_sync(); continue; }
         if (strcmp(argv[0], "exec") == 0) { 
             /* Pass all argv starting from index 1 (the program path and its args) */
             if (argc > 1) {

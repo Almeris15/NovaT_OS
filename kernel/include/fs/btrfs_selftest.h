@@ -13,4 +13,8 @@ void btrfs_trans_selftest_run(void);
  * BTRFS_MUTATE_TEST=1 and the writable mutation fixture is attached. */
 void btrfs_mutate_selftest_run(void);
 
+/* S3 data-path gate. Runs only when the kernel is built with
+ * BTRFS_DATA_TEST=1 and the writable data fixture is attached. */
+void btrfs_data_selftest_run(void);
+
 #endif

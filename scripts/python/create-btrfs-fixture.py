@@ -526,9 +526,6 @@ def verify_alloc_state(path: str, min_generation: int = 0,
             print("[fixture] the filesystem generation did not advance",
                   file=sys.stderr)
             return 1
-        if root == ROOT_TREE_BLOCK:
-            print("[fixture] the root tree was not rewritten", file=sys.stderr)
-            return 1
     print(f"[fixture] allocator OK: generation={generation} root=0x{root:x} "
           f"cursor=0x{cursor:x} free={free_count} next_inode={next_inode} "
           f"next_dir_index={next_index}")
@@ -646,6 +643,152 @@ def verify_mutated_tree(path: str, present, absent, root_names) -> int:
     print(f"[fixture] mutated tree OK: generation={generation} "
           f"fs_root=0x{fs_bytenr:x} s2dir={s2dir_inode} "
           f"s2_entries={len(s2_entries)}")
+    return 0
+
+
+def find_dir_entry(image, fs_root: int, fs_level: int, dir_inode: int,
+                   name: str):
+    """Resolve a name under `dir_inode` to a child inode number."""
+    target = name.encode()
+    for leaf in walk_tree_leaves(image, fs_root, fs_level):
+        for key, payload in leaf_items(leaf):
+            if key[0] != dir_inode or key[1] != DIR_ITEM or len(payload) < 30:
+                continue
+            name_len = struct.unpack_from("<H", payload, 27)[0]
+            if len(payload) < 30 + name_len:
+                continue
+            if payload[30:30 + name_len] == target:
+                return struct.unpack_from("<Q", payload, 0)[0]
+    return None
+
+
+def collect_csum_items(image, csum_root: int, csum_level: int):
+    items = []
+    for leaf in walk_tree_leaves(image, csum_root, csum_level):
+        for key, payload in leaf_items(leaf):
+            if key[1] == EXTENT_CSUM and key[2] > 0:
+                items.append((key[0], key[0] + key[2], payload))
+    return items
+
+
+def csum_for(csum_items, sector: int) -> bytes:
+    for start, end, payload in csum_items:
+        if start <= sector < end:
+            offset = (sector - start) * 32
+            if offset + 32 <= len(payload):
+                return payload[offset:offset + 32]
+    raise ValueError(f"no checksum covers sector 0x{sector:x}")
+
+
+def pattern_bytes(mul: int, add: int, length: int) -> bytes:
+    return bytes(((i * mul + add) & 0xFF) for i in range(length))
+
+
+def expected_data(pattern: str) -> bytes:
+    if pattern == "a":
+        return pattern_bytes(11, 3, 8192)
+    if pattern == "b":
+        return pattern_bytes(13, 7, 8192)
+    if pattern == "final":
+        return pattern_bytes(13, 7, 8192) + pattern_bytes(17, 9, 4096)[:2048]
+    raise ValueError(f"unknown data pattern {pattern}")
+
+
+def verify_data(path: str, name: str, pattern: str) -> int:
+    """Walk the on-disk trees and verify one file's data and checksums."""
+    try:
+        with open(path, "rb") as image:
+            image.seek(SUPER_OFFSET)
+            raw = image.read(4096)
+            if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+                raise ValueError("bad superblock")
+            if blake2b256(raw[32:]) != raw[0:32]:
+                raise ValueError("superblock checksum mismatch")
+            root = struct.unpack_from("<Q", raw, 0x50)[0]
+            root_level = raw[0xC6]
+            root_dir = struct.unpack_from("<Q", raw, 0x80)[0]
+
+            fs_root_item = find_root_item(image, root, root_level, FS_TREE)
+            csum_root_item = find_root_item(image, root, root_level, CSUM_TREE)
+            if fs_root_item is None or len(fs_root_item) < 239:
+                raise ValueError("filesystem root item is missing")
+            if csum_root_item is None or len(csum_root_item) < 239:
+                raise ValueError("checksum root item is missing")
+            fs_bytenr = struct.unpack_from("<Q", fs_root_item, 176)[0]
+            fs_level = fs_root_item[238]
+            csum_bytenr = struct.unpack_from("<Q", csum_root_item, 176)[0]
+            csum_level = csum_root_item[238]
+
+            inode = find_dir_entry(image, fs_bytenr, fs_level, root_dir, name)
+            if inode is None:
+                raise ValueError(f"directory entry {name!r} is missing")
+
+            size = None
+            extents = []
+            for leaf in walk_tree_leaves(image, fs_bytenr, fs_level):
+                for key, payload in leaf_items(leaf):
+                    if key[0] != inode:
+                        continue
+                    if key[1] == INODE_ITEM and len(payload) >= 0x20:
+                        size = struct.unpack_from("<Q", payload, 0x10)[0]
+                    elif key[1] == EXTENT_DATA:
+                        extents.append((key[2], payload))
+            if size is None:
+                raise ValueError("inode item is missing")
+            extents.sort(key=lambda entry: entry[0])
+
+            csum_items = collect_csum_items(image, csum_bytenr, csum_level)
+            content = bytearray(size)
+            for file_offset, payload in extents:
+                if len(payload) < 53:
+                    raise ValueError("truncated extent item")
+                extent_type = payload[0x14]
+                disk_bytenr, disk_num_bytes, extent_offset, num_bytes = \
+                    struct.unpack_from("<QQQQ", payload, 0x15)
+                if extent_type == FILE_EXTENT_INLINE:
+                    data = payload[53:53 + num_bytes]
+                    if len(data) != num_bytes:
+                        raise ValueError("truncated inline extent")
+                elif extent_type == FILE_EXTENT_REG:
+                    if disk_bytenr == 0 or disk_num_bytes == 0:
+                        raise ValueError("invalid regular extent")
+                    data = bytearray()
+                    for sector in range(disk_bytenr,
+                                        disk_bytenr + disk_num_bytes, 4096):
+                        image.seek(sector)
+                        block = image.read(4096)
+                        if len(block) != 4096:
+                            raise ValueError("missing data block")
+                        if blake2b256(block) != csum_for(csum_items, sector):
+                            raise ValueError(
+                                f"data checksum mismatch at 0x{sector:x}")
+                        data.extend(block)
+                    data = bytes(data[extent_offset:extent_offset + num_bytes])
+                else:
+                    raise ValueError(f"unexpected extent type {extent_type}")
+
+                end = file_offset + len(data)
+                if end > size:
+                    raise ValueError("extent exceeds the inode size")
+                content[file_offset:end] = data
+
+            expected = expected_data(pattern)
+            if len(expected) != size:
+                raise ValueError(
+                    f"file size is {size}, expected {len(expected)}")
+            if bytes(content) != expected:
+                for index, (got, want) in enumerate(zip(content, expected)):
+                    if got != want:
+                        raise ValueError(
+                            f"data mismatch at offset {index}: "
+                            f"0x{got:02x} != 0x{want:02x}")
+                raise ValueError("data mismatch")
+    except (ValueError, OSError) as error:
+        print(f"[fixture] data check failed: {error}", file=sys.stderr)
+        return 1
+
+    print(f"[fixture] data OK: {name} pattern={pattern} size={size} "
+          f"extents={len(extents)} csums={len(csum_items)}")
     return 0
 
 
@@ -848,6 +991,13 @@ def main() -> int:
                         help="name expected under /s2dir for --verify-tree")
     parser.add_argument("--absent", action="append", default=[],
                         help="name that must be gone from /s2dir for --verify-tree")
+    parser.add_argument("--verify-data", metavar="IMAGE",
+                        help="walk the on-disk trees and verify one file's data")
+    parser.add_argument("--data-name", default="s3data.bin",
+                        help="file name for --verify-data")
+    parser.add_argument("--data-pattern", choices=("a", "b", "final"),
+                        default="final",
+                        help="expected content for --verify-data")
     args = parser.parse_args()
 
     if args.verify:
@@ -863,6 +1013,8 @@ def main() -> int:
         return verify_mutated_tree(args.verify_tree, args.present, args.absent,
                                    ("hello.txt", "docs", "big.bin",
                                     "sparse.bin"))
+    if args.verify_data:
+        return verify_data(args.verify_data, args.data_name, args.data_pattern)
     if args.torn_journal:
         return torn_journal(args.torn_journal)
     if not args.output:

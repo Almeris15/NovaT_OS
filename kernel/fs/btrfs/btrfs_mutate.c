@@ -15,13 +15,14 @@
  *   - the extent tree is not maintained; allocation state lives in the NovaT
  *     allocator block (see <fs/btrfs_alloc.h>);
  *   - only the primary superblock copy is rewritten;
- *   - the checksum tree is not pruned when a data extent is freed (S3 work).
+ *   - freeing a data extent also prunes the matching checksum items (S3).
  */
 
 #include <fs/btrfs.h>
 #include <fs/btrfs_tree.h>
 #include <fs/btrfs_journal.h>
 #include <fs/btrfs_alloc.h>
+#include <fs/btrfs_mutate.h>
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <drivers/serial.h>
@@ -36,6 +37,7 @@
 #define MUT_MAX_OLD_BLOCKS  512
 #define MUT_MAX_CHANGES     24
 #define MUT_MAX_NAME        255
+#define MUT_MAX_FREE_RANGES 64
 
 typedef struct {
     btrfs_key_t key;
@@ -49,12 +51,13 @@ typedef struct {
     uint64_t generation;
 } mut_child_t;
 
+typedef btrfs_change_t mut_change_t;
+
+/* Data ranges released by free_inode_extents(), used to prune checksum items. */
 typedef struct {
-    btrfs_key_t key;
-    const void* data;
-    uint32_t size;
-    int remove;
-} mut_change_t;
+    uint64_t start;
+    uint64_t end;
+} mut_range_t;
 
 static mut_item_t mut_items[MUT_MAX_ITEMS];
 static uint8_t mut_data[MUT_ITEM_DATA_MAX];
@@ -62,6 +65,8 @@ static mut_child_t mut_children[MUT_MAX_CHILDREN];
 static mut_child_t mut_next_children[MUT_MAX_CHILDREN];
 static uint64_t mut_old_blocks[MUT_MAX_OLD_BLOCKS];
 static uint32_t mut_old_count;
+static mut_range_t mut_free_ranges[MUT_MAX_FREE_RANGES];
+static uint32_t mut_free_range_count;
 static btrfs_node_t mut_leaf;
 static uint8_t mut_node_buf[BTRFS_NODE_SIZE];
 static uint8_t mut_sb_buf[BTRFS_SUPER_INFO_SIZE];
@@ -292,13 +297,30 @@ static int build_internal(const mut_child_t* children, uint32_t start,
     return add_node_to_journal(out, bytenr);
 }
 
-static int rebuild_tree(uint64_t owner, uint64_t generation,
-                        const mut_item_t* items, uint32_t count,
-                        const uint8_t* data, uint64_t* root_out,
-                        uint8_t* level_out, uint32_t* blocks_out) {
+static int rebuild_tree_ex(uint64_t owner, uint64_t generation,
+                           const mut_item_t* items, uint32_t count,
+                           const uint8_t* data, uint64_t* root_out,
+                           uint8_t* level_out, uint32_t* blocks_out,
+                           int allow_empty) {
     if (count == 0) {
-        serial_puts("[btrfs] mutate: refusing to write an empty tree\n");
-        return -1;
+        if (!allow_empty) {
+            serial_puts("[btrfs] mutate: refusing to write an empty tree\n");
+            return -1;
+        }
+        /* A real Btrfs checksum tree can legitimately be empty. Emit a single
+         * empty leaf so the root item still points at a valid tree block. */
+        uint64_t logical = 0;
+        if (btrfs_alloc_block(&logical) != 0) return -1;
+        init_node_header(mut_node_buf, logical, owner, generation, 0, 0);
+        if (add_node_to_journal(mut_node_buf, logical) != 0) return -1;
+        mut_children[0].max_key = (btrfs_key_t){ .objectid = 0, .type = 0,
+                                                 .offset = 0 };
+        mut_children[0].bytenr = logical;
+        mut_children[0].generation = generation;
+        *root_out = logical;
+        *level_out = 0;
+        if (blocks_out) *blocks_out = 1;
+        return 0;
     }
 
     uint32_t child_count = 0;
@@ -374,19 +396,29 @@ static int rebuild_tree(uint64_t owner, uint64_t generation,
     return 0;
 }
 
+static int rebuild_tree(uint64_t owner, uint64_t generation,
+                        const mut_item_t* items, uint32_t count,
+                        const uint8_t* data, uint64_t* root_out,
+                        uint8_t* level_out, uint32_t* blocks_out) {
+    return rebuild_tree_ex(owner, generation, items, count, data, root_out,
+                           level_out, blocks_out, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Root item, superblock and journal commit                            */
 /* ------------------------------------------------------------------ */
 
-static int update_root_item(mut_item_t* items, uint32_t count, uint8_t* data,
-                            uint32_t* data_used, uint64_t fs_root,
-                            uint8_t fs_level, uint32_t fs_blocks,
-                            uint64_t generation) {
-    btrfs_key_t key = { .objectid = BTRFS_FS_TREE_OBJECTID,
+static int update_root_item_for(mut_item_t* items, uint32_t count,
+                                uint8_t* data, uint32_t* data_used,
+                                uint64_t objectid, uint64_t tree_root,
+                                uint8_t tree_level, uint32_t tree_blocks,
+                                uint64_t generation) {
+    btrfs_key_t key = { .objectid = objectid,
                         .type = BTRFS_ROOT_ITEM, .offset = 0 };
     int idx = item_find(items, count, &key);
     if (idx < 0) {
-        serial_puts("[btrfs] mutate: filesystem root item is missing\n");
+        serial_printf("[btrfs] mutate: root item %llu is missing\n",
+                      (unsigned long long)objectid);
         return -1;
     }
     if (items[idx].size < 239 || items[idx].size > 512) {
@@ -400,11 +432,11 @@ static int update_root_item(mut_item_t* items, uint32_t count, uint8_t* data,
 
     uint64_t value = generation;
     memcpy(buf + 160, &value, 8);           /* generation */
-    value = fs_root;
+    value = tree_root;
     memcpy(buf + 176, &value, 8);           /* bytenr */
-    value = (uint64_t)fs_blocks * BTRFS_NODE_SIZE;
+    value = (uint64_t)tree_blocks * BTRFS_NODE_SIZE;
     memcpy(buf + 192, &value, 8);           /* bytes_used */
-    buf[238] = fs_level;                    /* level */
+    buf[238] = tree_level;                  /* level */
     value = generation;
     memcpy(buf + 239, &value, 8);           /* generation_v2 */
 
@@ -467,6 +499,14 @@ static int free_inode_extents(uint64_t inode, const mut_item_t* items,
             continue;
         }
         uint64_t bytes = extent.disk_num_bytes;
+        if (bytes == 0) continue;
+        if (mut_free_range_count >= MUT_MAX_FREE_RANGES) {
+            serial_puts("[btrfs] mutate: too many freed data ranges\n");
+            return -1;
+        }
+        mut_free_ranges[mut_free_range_count].start = extent.disk_bytenr;
+        mut_free_ranges[mut_free_range_count].end = extent.disk_bytenr + bytes;
+        mut_free_range_count++;
         for (uint64_t off = 0; off + BTRFS_NODE_SIZE <= bytes;
              off += BTRFS_NODE_SIZE) {
             if (btrfs_alloc_free(extent.disk_bytenr + off) != 0) return -1;
@@ -475,12 +515,125 @@ static int free_inode_extents(uint64_t inode, const mut_item_t* items,
     return 0;
 }
 
-static int mutate_commit(uint64_t generation, const mut_change_t* changes,
-                         int nchanges, uint64_t free_inode) {
+static void sort_free_ranges(void) {
+    for (uint32_t i = 1; i < mut_free_range_count; i++) {
+        mut_range_t range = mut_free_ranges[i];
+        uint32_t j = i;
+        while (j > 0 && mut_free_ranges[j - 1].start > range.start) {
+            mut_free_ranges[j] = mut_free_ranges[j - 1];
+            j--;
+        }
+        mut_free_ranges[j] = range;
+    }
+
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < mut_free_range_count; i++) {
+        if (out > 0 &&
+            mut_free_ranges[i].start <= mut_free_ranges[out - 1].end) {
+            if (mut_free_ranges[i].end > mut_free_ranges[out - 1].end) {
+                mut_free_ranges[out - 1].end = mut_free_ranges[i].end;
+            }
+        } else {
+            mut_free_ranges[out++] = mut_free_ranges[i];
+        }
+    }
+    mut_free_range_count = out;
+}
+
+static int append_csum_range(mut_item_t* items, uint32_t* count, uint8_t* data,
+                             uint32_t* data_used, uint64_t start, uint64_t end,
+                             const uint8_t* payload, uint64_t payload_base,
+                             uint64_t payload_len) {
+    if (end <= start) return 0;
+    /* A checksum item covers whole sectors: one 32-byte digest per 4 KiB. */
+    if (((start - payload_base) % BTRFS_SECTOR_SIZE) != 0 ||
+        ((end - start) % BTRFS_SECTOR_SIZE) != 0) {
+        return -1;
+    }
+    uint64_t digest_offset =
+        ((start - payload_base) / BTRFS_SECTOR_SIZE) * BTRFS_CSUM_SIZE;
+    uint64_t digest_len =
+        ((end - start) / BTRFS_SECTOR_SIZE) * BTRFS_CSUM_SIZE;
+    if (digest_offset + digest_len > payload_len) return -1;
+    if (digest_len > MUT_ITEM_DATA_MAX - *data_used) return -1;
+    if (*count >= MUT_MAX_ITEMS) return -1;
+
+    uint32_t offset = *data_used;
+    memcpy(data + offset, payload + digest_offset, (uint32_t)digest_len);
+    *data_used += (uint32_t)digest_len;
+
+    mut_item_t* item = &items[*count];
+    item->key.objectid = start;
+    item->key.type = BTRFS_EXTENT_CSUM;
+    item->key.offset = end - start;
+    item->size = (uint32_t)digest_len;
+    item->offset = offset;
+    (*count)++;
+    return 0;
+}
+
+/* Remove the released data ranges from every checksum item, splitting items
+ * that are only partially covered. `items`/`data` already hold the collected
+ * checksum tree, so this rewrites the tree image in place. */
+static int prune_csum_items(mut_item_t* items, uint32_t* count, uint8_t* data,
+                            uint32_t* data_used) {
+    if (mut_free_range_count == 0) return 0;
+
+    static mut_item_t kept[MUT_MAX_ITEMS];
+    uint32_t kept_count = 0;
+
+    for (uint32_t i = 0; i < *count; i++) {
+        if (items[i].key.type != BTRFS_EXTENT_CSUM ||
+            items[i].key.offset == 0) {
+            if (kept_count >= MUT_MAX_ITEMS) return -1;
+            kept[kept_count++] = items[i];
+            continue;
+        }
+
+        uint64_t base = items[i].key.objectid;
+        uint64_t end = base + items[i].key.offset;
+        const uint8_t* payload = data + items[i].offset;
+        uint64_t cur = base;
+
+        for (uint32_t r = 0; r < mut_free_range_count; r++) {
+            uint64_t range_start = mut_free_ranges[r].start;
+            uint64_t range_end = mut_free_ranges[r].end;
+            if (range_end <= cur || range_start >= end) continue;
+            if (range_start > cur) {
+                uint64_t stop = range_start < end ? range_start : end;
+                if (append_csum_range(kept, &kept_count, data, data_used,
+                                      cur, stop, payload, base,
+                                      items[i].size) != 0) {
+                    return -1;
+                }
+            }
+            if (range_end > cur) cur = range_end;
+            if (cur >= end) break;
+        }
+        if (cur < end) {
+            if (append_csum_range(kept, &kept_count, data, data_used,
+                                  cur, end, payload, base,
+                                  items[i].size) != 0) {
+                return -1;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < kept_count; i++) items[i] = kept[i];
+    *count = kept_count;
+    return 0;
+}
+
+int btrfs_mutate_commit(uint64_t generation,
+                        const btrfs_change_t* fs_changes, int nfs_changes,
+                        const btrfs_change_t* csum_changes, int ncsum_changes,
+                        uint64_t free_inode, int apply_commit) {
     uint32_t count = 0;
     uint32_t data_used = 0;
 
     mut_old_count = 0;
+    mut_free_range_count = 0;
+
     if (collect_tree(btrfs_fs.fs_root, mut_items, &count, mut_data,
                      &data_used) != 0) {
         return -1;
@@ -489,8 +642,9 @@ static int mutate_commit(uint64_t generation, const mut_change_t* changes,
         free_inode_extents(free_inode, mut_items, count, mut_data) != 0) {
         return -1;
     }
-    if (apply_changes(mut_items, &count, mut_data, &data_used, changes,
-                      nchanges) != 0) {
+    sort_free_ranges();
+    if (apply_changes(mut_items, &count, mut_data, &data_used, fs_changes,
+                      nfs_changes) != 0) {
         return -1;
     }
 
@@ -503,14 +657,53 @@ static int mutate_commit(uint64_t generation, const mut_change_t* changes,
     }
     free_old_blocks();
 
+    /* Checksum tree: prune the ranges released by free_inode_extents(), then
+     * apply the caller's additions. Metadata-only transactions leave it
+     * untouched. */
+    uint64_t new_csum_root = btrfs_fs.csum_root;
+    uint8_t new_csum_level = btrfs_fs.csum_root_level;
+    uint32_t csum_blocks = 0;
+    int touch_csum = (ncsum_changes > 0 || mut_free_range_count > 0);
+    if (touch_csum) {
+        mut_old_count = 0;
+        if (collect_tree(btrfs_fs.csum_root, mut_items, &count, mut_data,
+                         &data_used) != 0) {
+            return -1;
+        }
+        if (prune_csum_items(mut_items, &count, mut_data, &data_used) != 0) {
+            return -1;
+        }
+        if (apply_changes(mut_items, &count, mut_data, &data_used,
+                          csum_changes, ncsum_changes) != 0) {
+            return -1;
+        }
+        if (rebuild_tree_ex(BTRFS_CSUM_TREE_OBJECTID, generation, mut_items,
+                            count, mut_data, &new_csum_root, &new_csum_level,
+                            &csum_blocks, 1) != 0) {
+            return -1;
+        }
+        free_old_blocks();
+    }
+
+    /* Root tree: point the FS root item (and, when touched, the checksum root
+     * item) at the new trees, then rebuild the root tree itself. */
     mut_old_count = 0;
     if (collect_tree(btrfs_fs.sb.root, mut_items, &count, mut_data,
                      &data_used) != 0) {
         return -1;
     }
-    if (update_root_item(mut_items, count, mut_data, &data_used, new_fs_root,
-                         new_fs_level, fs_blocks, generation) != 0) {
+    if (update_root_item_for(mut_items, count, mut_data, &data_used,
+                             BTRFS_FS_TREE_OBJECTID, new_fs_root, new_fs_level,
+                             fs_blocks, generation) != 0) {
         return -1;
+    }
+    if (touch_csum) {
+        if (update_root_item_for(mut_items, count, mut_data, &data_used,
+                                 BTRFS_CSUM_TREE_OBJECTID, new_csum_root,
+                                 new_csum_level, csum_blocks,
+                                 generation) != 0) {
+            return -1;
+        }
     }
 
     uint64_t new_root = 0;
@@ -524,7 +717,20 @@ static int mutate_commit(uint64_t generation, const mut_change_t* changes,
     if (btrfs_alloc_prepare_commit() != 0) return -1;
     if (write_superblock(new_root, new_root_level, generation) != 0) return -1;
     if (journal_allocator_state() != 0) return -1;
-    if (btrfs_journal_commit() != 0) {
+
+    int commit_rc;
+    if (apply_commit) {
+        commit_rc = btrfs_journal_commit();
+    } else {
+#if (defined(BTRFS_TRANS_TEST) && BTRFS_TRANS_TEST) || \
+    (defined(BTRFS_DATA_TEST) && BTRFS_DATA_TEST)
+        commit_rc = btrfs_journal_commit_test(0);
+#else
+        serial_puts("[btrfs] mutate: commit-without-apply is test-only\n");
+        commit_rc = -1;
+#endif
+    }
+    if (commit_rc != 0) {
         /* If the COMMITTED header is durable the disk state is committed and
          * will replay on the next mount; keep the allocator in sync instead of
          * rolling it back to a state that no longer matches the journal. */
@@ -535,8 +741,21 @@ static int mutate_commit(uint64_t generation, const mut_change_t* changes,
     }
     btrfs_alloc_finish();
 
+    if (!apply_commit) {
+        /* Durable in the journal, but the on-disk tree still describes the
+         * previous state. Leave the mounted view unchanged. */
+        serial_printf("[btrfs] mutate: committed generation=%llu without "
+                      "applying (crash point)\n",
+                      (unsigned long long)generation);
+        return 0;
+    }
+
     btrfs_fs.fs_root = new_fs_root;
     btrfs_fs.fs_root_level = new_fs_level;
+    if (touch_csum) {
+        btrfs_fs.csum_root = new_csum_root;
+        btrfs_fs.csum_root_level = new_csum_level;
+    }
     btrfs_fs.sb.root = new_root;
     btrfs_fs.sb.root_level = new_root_level;
     btrfs_fs.generation = generation;
@@ -546,12 +765,14 @@ static int mutate_commit(uint64_t generation, const mut_change_t* changes,
     btrfs_tree_cache_reset();
 
     serial_printf("[btrfs] mutate: committed generation=%llu fs_root=%llx "
-                  "root=%llx\n",
+                  "csum_root=%llx root=%llx\n",
                   (unsigned long long)generation,
                   (unsigned long long)new_fs_root,
+                  (unsigned long long)new_csum_root,
                   (unsigned long long)new_root);
     return 0;
 }
+
 
 /* ------------------------------------------------------------------ */
 /* Path and payload helpers                                            */
@@ -781,7 +1002,7 @@ int btrfs_create(const char* path, uint32_t mode) {
     changes[nc++] = (mut_change_t){ { parent_ino, BTRFS_INODE_ITEM, 0 },
                                     parent_buf, parent_size, 0 };
 
-    if (mutate_commit(generation, changes, nc, 0) != 0) {
+    if (btrfs_mutate_commit(generation, changes, nc, NULL, 0, 0, 1) != 0) {
         btrfs_journal_abort();
         btrfs_alloc_rollback();
         return -1;
@@ -881,7 +1102,7 @@ int btrfs_unlink(const char* path) {
         }
     }
 
-    if (mutate_commit(generation, changes, nc, inode) != 0) {
+    if (btrfs_mutate_commit(generation, changes, nc, NULL, 0, inode, 1) != 0) {
         btrfs_journal_abort();
         btrfs_alloc_rollback();
         return -1;
@@ -965,7 +1186,7 @@ int btrfs_rmdir(const char* path) {
     changes[nc++] = (mut_change_t){ { parent_ino, BTRFS_INODE_ITEM, 0 },
                                     parent_buf, parent_size, 0 };
 
-    if (mutate_commit(generation, changes, nc, 0) != 0) {
+    if (btrfs_mutate_commit(generation, changes, nc, NULL, 0, 0, 1) != 0) {
         btrfs_journal_abort();
         btrfs_alloc_rollback();
         return -1;
@@ -1132,7 +1353,7 @@ int btrfs_rename(const char* old_path, const char* new_path) {
                                         old_parent_buf, old_parent_size, 0 };
     }
 
-    if (mutate_commit(generation, changes, nc, 0) != 0) {
+    if (btrfs_mutate_commit(generation, changes, nc, NULL, 0, 0, 1) != 0) {
         btrfs_journal_abort();
         btrfs_alloc_rollback();
         return -1;

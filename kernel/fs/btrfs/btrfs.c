@@ -764,18 +764,4 @@ void btrfs_close_file(int fd) {
     }
 }
 
-/* ============================================================
- * S2 persists metadata mutations (create/mkdir/rename/unlink) in
- * btrfs_mutate.c. File data still lives in the S3 data-path queue, so
- * btrfs_write remains a rejected operation.
- * ============================================================ */
-
-int btrfs_write(int fd, const void* buffer, uint32_t size) {
-    (void)fd; (void)buffer; (void)size;
-    serial_puts("[btrfs] write rejected: file data path is S3 work\n");
-    return -1;
-}
-
-int btrfs_sync(void) {
-    return 0;
-}
+/* File data writes and fsync live in btrfs_data.c (S3). */

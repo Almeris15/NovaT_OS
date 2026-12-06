@@ -4,9 +4,9 @@
 
 Experimental 64-bit x86 operating system with a C monolithic kernel. The BIOS and
 UEFI loaders reach the kernel shell in separate QEMU profiles. Physical hardware,
-physical USB controllers, Secure Boot/TPM on real firmware, writable Btrfs data
-paths (metadata mutation is verified on a disposable QEMU image), and standalone
-user programs are not verified.
+physical USB controllers, Secure Boot/TPM on real firmware, physical-media Btrfs
+durability (metadata mutation and file data writes are verified on disposable QEMU
+images), and standalone user programs are not verified.
 
 Read `docs/ROADMAP.md` before starting non-trivial work: it defines the committed
 scope, non-goals, track IDs (`P`, `K`, `S`, `U`, `H`, `T`, `R`), release gates, and
@@ -59,6 +59,9 @@ make btrfs-trans-test
 
 # Btrfs metadata mutation gate (create/rename/unlink, split/merge, remount)
 make btrfs-mutate-test
+
+# Btrfs data-path gate (write/fsync, crash replay, append, truncate, reboot)
+make btrfs-data-test
 
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
@@ -125,9 +128,10 @@ make debug        # Launch paused for GDB (port 1234)
 - `make btrfs-test` builds with `BTRFS_TEST=1`, boots `q35`/AHCI with one valid and four fault-injected real-format Btrfs fixtures, requires mount/chunk-map/root-tree/path/`readdir`/`cat`/nested/large-file/seek/sparse-hole/stat/data-checksum markers plus superblock, unsupported-feature, metadata, and data rejection diagnostics, drives `mount`/`ls`/`stat`/`cat` through the shell, and verifies the fixtures are unchanged
 - `make btrfs-trans-test` builds with `BTRFS_TRANS_TEST=1` and boots a disposable journal fixture three times: the first stops after the synced journal commit point and is killed, the second must replay the committed entries before mounting and then prove commit/abort, and the third tears the newest header and must fall back to the previous commit
 - `make btrfs-mutate-test` builds with `BTRFS_MUTATE_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSMUT`, carrying the `NVTALLOC` allocator state block) three times: create/rename/unlink and a forced leaf split, a cold boot plus unlink to force a merge/repack, and a final cold boot; the host independently walks the on-disk trees to re-check the `DIR_ITEM` entries, validates the allocator state, and requires the superblock generation to advance
+- `make btrfs-data-test` builds with `BTRFS_DATA_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSDATA`) three times: write and `fsync` pattern A then stop at the journal commit point (the host kills QEMU and verifies the on-disk tree still holds A with the journal committed), replay B plus append C and truncate to 10240 bytes then remount and verify, and a final cold boot; the host independently resolves the file, reconstructs its extents, verifies every data checksum, compares the bytes, and checks the allocator generation advanced
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, an AZERTY switch round trip through the HID path, a clean boot, and an untouched fixture
-- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make usb-test`, and `make secureboot-test`; each job uploads its logs and provenance
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make usb-test`, and `make secureboot-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -199,6 +203,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `BTRFS_TEST=1` | 0 | Add the S0 read-path self-test for `make btrfs-test` |
 | `BTRFS_TRANS_TEST=1` | 0 | Add the S1 journal crash/replay self-test for `make btrfs-trans-test` |
 | `BTRFS_MUTATE_TEST=1` | 0 | Add the S2 metadata-mutation self-test for `make btrfs-mutate-test` |
+| `BTRFS_DATA_TEST=1` | 0 | Add the S3 data-path self-test for `make btrfs-data-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -216,10 +221,13 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   (`make btrfs-mutate-test`): `create`/`mkdir`/`rename`/`unlink` rebuild the
   affected tree, CoW-allocate and journal new blocks, and commit through the S1
   journal, so the entries survive remount and cold boot on a disposable image
-  carrying the NovaT `NVTALLOC` allocator block. File data writes, extent-tree
-  updates, and freed-data checksum pruning stay in memory / deferred to S3. The
-  journal is not a Btrfs log tree, so images mutated through it are not expected
-  to mount in another Btrfs implementation.
+  carrying the NovaT `NVTALLOC` allocator block. S3 adds file data writes
+  (`make btrfs-data-test`): `btrfs_data.c` rewrites a file's 4 KiB data blocks,
+  hashes each block with BLAKE2b-256, adds `EXTENT_CSUM` items, and commits the
+  data, checksum, filesystem, and root trees through the journal; writes are
+  bounded to 128 KiB per file, the extent tree is not updated, and the journal is
+  not a Btrfs log tree, so images mutated through it are not expected to mount in
+  another Btrfs implementation.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
