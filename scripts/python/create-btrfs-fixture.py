@@ -287,10 +287,10 @@ def chunk_item(chunk_start: int, chunk_length: int, chunk_type: int) -> bytes:
 
 def alloc_state_block(cursor: int, chunk_logical: int, chunk_length: int,
                       next_inode: int, next_dir_index: int,
-                      bytes_used: int) -> bytes:
+                      bytes_used: int, version: int = ALLOC_VERSION) -> bytes:
     block = bytearray(NODE_SIZE)
     block[0x00:0x08] = ALLOC_MAGIC
-    struct.pack_into("<I", block, 0x08, ALLOC_VERSION)
+    struct.pack_into("<I", block, 0x08, version)
     struct.pack_into("<I", block, 0x0C, 0)              # free_count
     struct.pack_into("<Q", block, 0x10, cursor)
     struct.pack_into("<Q", block, 0x18, chunk_logical)
@@ -369,7 +369,8 @@ def build_superblock(total_bytes: int, bytes_used: int, label: str,
     return bytes(raw)
 
 
-def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
+def build_image(path: str, size_mb: int, label: str, variant: str,
+                alloc_version: int = ALLOC_VERSION) -> None:
     total_bytes = size_mb * 1024 * 1024
     if total_bytes <= MIXED_CHUNK + 0x100000:
         raise SystemExit("fixture is too small")
@@ -470,6 +471,7 @@ def build_image(path: str, size_mb: int, label: str, variant: str) -> None:
             ALLOC_NEXT_INODE,
             ALLOC_NEXT_DIR_INDEX,
             0x4000 + BIG_DATA_LEN + SPARSE_DATA_LEN,
+            alloc_version,
         )
 
     with open(path, "wb") as image:
@@ -786,7 +788,8 @@ def corrupt_data(path: str, name: str) -> int:
         return 1
 
 
-def verify_data(path: str, name: str, pattern: str) -> int:
+def verify_data(path: str, name: str, pattern: str,
+                expected_bytes: bytes | None = None) -> int:
     """Walk the on-disk trees and verify one file's data and checksums."""
     try:
         with open(path, "rb") as image:
@@ -864,7 +867,7 @@ def verify_data(path: str, name: str, pattern: str) -> int:
                     raise ValueError("extent exceeds the inode size")
                 content[file_offset:end] = data
 
-            expected = expected_data(pattern)
+            expected = expected_bytes if expected_bytes is not None else expected_data(pattern)
             if len(expected) != size:
                 raise ValueError(
                     f"file size is {size}, expected {len(expected)}")
@@ -879,7 +882,8 @@ def verify_data(path: str, name: str, pattern: str) -> int:
         print(f"[fixture] data check failed: {error}", file=sys.stderr)
         return 1
 
-    print(f"[fixture] data OK: {name} pattern={pattern} size={size} "
+    description = "exact-content" if expected_bytes is not None else f"pattern={pattern}"
+    print(f"[fixture] data OK: {name} {description} size={size} "
           f"extents={len(extents)} csums={len(csum_items)}")
     return 0
 
@@ -1057,6 +1061,8 @@ def main() -> int:
     parser.add_argument("--size-mb", type=int, default=32)
     parser.add_argument("--label", default="NOVATBTRFSGOOD")
     parser.add_argument("--variant", choices=VARIANTS, default="good")
+    parser.add_argument("--alloc-version", type=int, default=ALLOC_VERSION,
+                        help="on-disk NVTALLOC state version (mutable variant)")
     parser.add_argument("--verify", metavar="IMAGE",
                         help="verify an existing image instead of creating one")
     parser.add_argument("--verify-variant", choices=VARIANTS, default="good")
@@ -1090,6 +1096,12 @@ def main() -> int:
     parser.add_argument("--data-pattern", choices=("a", "b", "final", "s4a", "s4b"),
                         default="final",
                         help="expected content for --verify-data")
+    parser.add_argument("--verify-text", metavar="IMAGE",
+                        help="verify exact UTF-8 text content and checksums")
+    parser.add_argument("--text-name", default="s5-note.txt",
+                        help="file name for --verify-text")
+    parser.add_argument("--expected-text", default="s5-persistence-marker",
+                        help="exact UTF-8 text for --verify-text")
     parser.add_argument("--control", metavar="IMAGE",
                         help="write the S4 scenario/phase control block")
     parser.add_argument("--scenario", type=int, default=1,
@@ -1123,6 +1135,9 @@ def main() -> int:
                                     "sparse.bin"))
     if args.verify_data:
         return verify_data(args.verify_data, args.data_name, args.data_pattern)
+    if args.verify_text:
+        return verify_data(args.verify_text, args.text_name, "",
+                           args.expected_text.encode("utf-8"))
     if args.torn_journal:
         return torn_journal(args.torn_journal)
     if args.control:
@@ -1134,7 +1149,8 @@ def main() -> int:
         return corrupt_data(args.corrupt_data, args.data_name)
     if not args.output:
         parser.error("--output is required when not verifying")
-    build_image(args.output, args.size_mb, args.label, args.variant)
+    build_image(args.output, args.size_mb, args.label, args.variant,
+                args.alloc_version)
     print(f"[fixture] wrote {args.variant} image: {args.output}")
     return 0
 

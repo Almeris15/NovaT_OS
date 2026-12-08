@@ -15,7 +15,7 @@ AS = nasm
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
-PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test
+PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test persist_init
 
 .PHONY: mkdirs
 

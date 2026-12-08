@@ -26,7 +26,10 @@
 #include <drivers/block.h>
 #include <drivers/block_cache.h>
 #include <fs/btrfs.h>
+#include <fs/vfs.h>
+#include <fs/persist.h>
 #include <fs/btrfs_selftest.h>
+#include <string.h>
 #include <exec/elf.h>
 #include <exec/user_archive.h>
 #include <boot/boot_contract.h>
@@ -35,6 +38,58 @@
 #include <drivers/tpm.h>
 #include <drivers/pci.h>
 #include <arch/x86_64/cpuid.h>
+
+#ifndef VM_STORAGE
+#define VM_STORAGE 0
+#endif
+#ifndef VM_STORAGE_TEST
+#define VM_STORAGE_TEST 0
+#endif
+
+#if VM_STORAGE_TEST
+static void vm_storage_persistence_selftest(void) {
+    static const char path[] = "/persist/s5note";
+    static const char expected[] = "s5persistencemarker";
+    char actual[sizeof(expected)] = {0};
+    btrfs_inode_item_t inode;
+    int fd;
+
+    if (btrfs_stat(path, &inode) != 0) {
+        if (btrfs_create(path, VFS_TYPE_FILE | 0644) != 0) {
+            serial_puts("[vm-storage-test] create FAIL\n");
+            return;
+        }
+        fd = btrfs_open(path);
+        if (fd < 0 || btrfs_write(fd, expected, sizeof(expected) - 1) !=
+                          (int)(sizeof(expected) - 1)) {
+            if (fd >= 0) btrfs_close_file(fd);
+            serial_puts("[vm-storage-test] write FAIL\n");
+            return;
+        }
+        btrfs_close_file(fd);
+        if (btrfs_sync() != 0) {
+            serial_puts("[vm-storage-test] sync FAIL\n");
+            return;
+        }
+        serial_puts("[vm-storage-test] write PASS\n");
+        return;
+    }
+
+    fd = btrfs_open(path);
+    if (fd < 0 || btrfs_read(fd, actual, sizeof(expected) - 1) !=
+                      (int)(sizeof(expected) - 1)) {
+        if (fd >= 0) btrfs_close_file(fd);
+        serial_puts("[vm-storage-test] read FAIL\n");
+        return;
+    }
+    btrfs_close_file(fd);
+    if (memcmp(actual, expected, sizeof(expected) - 1) == 0) {
+        serial_puts("[vm-storage-test] persistence PASS\n");
+    } else {
+        serial_puts("[vm-storage-test] persistence FAIL\n");
+    }
+}
+#endif
 
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
@@ -53,11 +108,9 @@ extern char _hello_embed_end[];
 #include <shell/shell.h>
 #include <task/signal.h>
 #include <fs/devfs.h>
-#include <fs/vfs.h>
 #include <mm/cow.h>
 #include <debug/kgdb.h>
 #include <debug/kdump.h>
-#include <string.h>
 
 #define FB_PAGE_SIZE 4096ULL
 
@@ -510,6 +563,18 @@ void kmain_init(const boot_params_t* boot_params) {
     serial_puts("[init] about to user_archive_init\n");
     user_archive_init();
     serial_puts("[init] user_archive_init done\n");
+#if VM_STORAGE
+    /* S5 VM profile: the first IDE device boots the kernel; the second disk is
+     * an optional persistent NovaT-extended Btrfs data volume mounted at
+     * /persist. Failure is recoverable and deliberately leaves the shell
+     * available for diagnosis. */
+    if (persist_mount() == 0) {
+#if VM_STORAGE_TEST
+        vm_storage_persistence_selftest();
+#endif
+        persist_prepare_init();
+    }
+#endif
 #endif
 
     /* Install IRQ handlers BEFORE initializing hardware */
@@ -577,10 +642,8 @@ void kmain_init(const boot_params_t* boot_params) {
     /* scheduler_bootstrap() does not return once the first task runs. */
 }
 
-static task_t* load_embedded_user_task(const char* name,
-                                       const char* image_start,
-                                       const char* image_end,
-                                       int priority) {
+static task_t* load_user_task(const char* name, const void* image,
+                              size_t image_size, int priority) {
     task_t* task = task_create(name);
     if (!task || task_set_usermode(task) != 0) {
         serial_printf("[kernel] Unable to create %s user address space\n", name);
@@ -589,8 +652,7 @@ static task_t* load_embedded_user_task(const char* name,
     }
 
     uint64_t entry = 0;
-    size_t image_size = (size_t)(image_end - image_start);
-    if (elf_load_from_memory(image_start, image_size, task, &entry) != 0) {
+    if (elf_load_from_memory(image, image_size, task, &entry) != 0) {
         serial_printf("[kernel] %s: failed to load from memory\n", name);
         task_delete(task->pid);
         return NULL;
@@ -623,6 +685,14 @@ static task_t* load_embedded_user_task(const char* name,
     return task;
 }
 
+static task_t* load_embedded_user_task(const char* name,
+                                       const char* image_start,
+                                       const char* image_end,
+                                       int priority) {
+    return load_user_task(name, image_start,
+                          (size_t)(image_end - image_start), priority);
+}
+
 void scheduler_bootstrap(void) {
     signal_init();
     cow_init();
@@ -652,6 +722,20 @@ void scheduler_bootstrap(void) {
     task_set_entry(sh, shell_run);
     sh->priority = 30;
 
+    /* S5: when the persistent volume provided a valid init ELF, launch it from
+     * the mounted filesystem instead of the image embedded in the kernel. */
+#if VM_STORAGE
+    task_t* persist_task = NULL;
+    size_t persist_size = 0;
+    const void* persist_image = persist_init_image(&persist_size);
+    if (persist_image && persist_size > 0) {
+        persist_task = load_user_task("init", persist_image, persist_size, 40);
+        if (!persist_task) {
+            serial_puts("[vm-storage] init launch failed; recovery shell\n");
+        }
+    }
+#endif
+
     /* Embedded user program (ring 3). The memory-hardening image swaps the
      * hello integration program for the fault-injection suite. */
 #if MEMORY_TEST
@@ -664,8 +748,14 @@ void scheduler_bootstrap(void) {
     task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
                                                 _hello_embed_end, 40);
 #else
-    task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
-                                                _hello_embed_end, 5);
+    task_t* user_task = NULL;
+#if VM_STORAGE
+    if (!persist_task)
+#endif
+    {
+        user_task = load_embedded_user_task("hello", _hello_embed_start,
+                                            _hello_embed_end, 5);
+    }
 #endif
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");
@@ -687,6 +777,12 @@ void scheduler_bootstrap(void) {
     scheduler_start(user_task ? user_task : sh);
 #else
     (void)user_task;
+#if VM_STORAGE
+    if (persist_task) {
+        serial_puts("[vm-storage] starting init from /persist\n");
+        scheduler_start(persist_task);
+    }
+#endif
     scheduler_start(sh);
 #endif
 }

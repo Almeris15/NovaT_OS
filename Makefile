@@ -44,6 +44,10 @@ BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
 STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
 TPM_TEST_BUILD_DIR ?= $(BUILD_DIR)/tpm-test
 MEASURED_BOOT_TEST_BUILD_DIR ?= $(BUILD_DIR)/measured-boot-test
+KVM_TEST_BUILD_DIR ?= $(BUILD_DIR)/kvm-test
+VM_MATRIX_BUILD_DIR ?= $(BUILD_DIR)/vm-matrix
+VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
+VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -135,10 +139,39 @@ STORAGE_CRASH_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
 $(error STORAGE_CRASH_TEST must be 0 or 1)
 endif
+VM_STORAGE ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE)),$(VM_STORAGE))
+$(error VM_STORAGE must be 0 or 1)
+endif
+VM_STORAGE_TEST ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE_TEST)),$(VM_STORAGE_TEST))
+$(error VM_STORAGE_TEST must be 0 or 1)
+endif
 TPM_TEST ?= 0
 ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
 $(error TPM_TEST must be 0 or 1)
 endif
+# H2 VM matrix knobs. KVM skips cleanly when the host has no usable /dev/kvm;
+# set KVM_REQUIRE=1 to make that a failure instead.
+KVM_CPU ?= host
+KVM_REQUIRE ?= 0
+ifneq ($(filter 0 1,$(KVM_REQUIRE)),$(KVM_REQUIRE))
+$(error KVM_REQUIRE must be 0 or 1)
+endif
+KVM_REQUIRE_UEFI ?= 0
+ifneq ($(filter 0 1,$(KVM_REQUIRE_UEFI)),$(KVM_REQUIRE_UEFI))
+$(error KVM_REQUIRE_UEFI must be 0 or 1)
+endif
+KVM_TIMEOUT_SECONDS ?= 90
+SWTPM ?= swtpm
+VBOXMANAGE ?=
+VDI_PATH ?=
+VBOX_VM_NAME ?= NovaT_OS-VirtualBox-BIOS
+VM_MATRIX_PROFILES ?= all
+VM_MATRIX_VIRTUALBOX_STORAGE ?= 0
+VM_MATRIX_DOCKER_IMAGE ?= novatos-build:latest
+VM_MATRIX_VBOX_VM_NAME ?= NovaT_OS-VM-Matrix-Runner-VirtualBox-BIOS
+DOCKER ?= docker
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -170,6 +203,8 @@ CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
 CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
+CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
+CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
 CFLAGS += -DTPM_TEST=$(TPM_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
@@ -190,7 +225,7 @@ MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
 	$(MM_DIR)/oom_handler.c $(MM_DIR)/memtest.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
 	$(TASK_DIR)/schedtest.c
-FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
+FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
 	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
 	$(FS_DIR)/btrfs/btrfs_data.c \
@@ -247,7 +282,7 @@ USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
 USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
-PACKAGED_USER_PROGS := hello u0test test_mmap
+PACKAGED_USER_PROGS := hello u0test test_mmap persist_init
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
 # The normal image embeds hello; the test profiles embed their own program so
@@ -364,6 +399,14 @@ RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)'
 RECORD_VERSIONS_TPM_TEST = BUILD_DIR='$(TPM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_MEASURED_BOOT_TEST = BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_KVM_TEST = BUILD_DIR='$(KVM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_MATRIX = BUILD_DIR='$(VM_MATRIX_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_LIFECYCLE = BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -848,6 +891,61 @@ measured-boot-test:
 	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/measured-boot-test.sh
 
+# H2 KVM profile. Boots the BIOS and UEFI images with QEMU's KVM accelerator
+# when the host exposes a usable /dev/kvm, and records a documented skip when
+# it does not. KVM_REQUIRE=1 turns a missing device into a failure.
+.PHONY: kvm-test
+kvm-test: $(OS_IMG) $(UEFI_IMG)
+	@TEST_TARGET=kvm-test $(RECORD_VERSIONS_KVM_TEST)
+	@BUILD_DIR='$(KVM_TEST_BUILD_DIR)' OS_IMG='$(OS_IMG)' UEFI_IMG='$(UEFI_IMG)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  KVM_CPU='$(KVM_CPU)' KVM_REQUIRE='$(KVM_REQUIRE)' \
+	  KVM_REQUIRE_UEFI='$(KVM_REQUIRE_UEFI)' \
+	  KVM_TIMEOUT_SECONDS='$(KVM_TIMEOUT_SECONDS)' \
+	  bash $(SCRIPTS_SH_DIR)/kvm-test.sh
+
+# H2 VM matrix. Runs every named VM profile this host can host (TCG, swtpm,
+# KVM, VirtualBox), records PASS/FAIL/SKIP per profile, and writes the evidence
+# summary to $(VM_MATRIX_BUILD_DIR)/log/vm-matrix.txt. Profiles that need a
+# missing host facility are skipped, not failed.
+.PHONY: vm-matrix-test
+vm-matrix-test: $(OS_IMG) $(UEFI_IMG)
+	@TEST_TARGET=vm-matrix-test $(RECORD_VERSIONS_VM_MATRIX)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' UEFI_IMG='$(UEFI_IMG)' \
+	  VM_MATRIX_BUILD_DIR='$(VM_MATRIX_BUILD_DIR)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SWTPM='$(SWTPM)' \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  VM_MATRIX_VBOX_VM_NAME='$(VM_MATRIX_VBOX_VM_NAME)' \
+	  KVM_CPU='$(KVM_CPU)' KVM_REQUIRE='$(KVM_REQUIRE)' \
+	  KVM_REQUIRE_UEFI='$(KVM_REQUIRE_UEFI)' \
+	  KVM_TIMEOUT_SECONDS='$(KVM_TIMEOUT_SECONDS)' \
+	  VM_MATRIX_PROFILES='$(VM_MATRIX_PROFILES)' \
+	  VM_MATRIX_VIRTUALBOX_STORAGE='$(VM_MATRIX_VIRTUALBOX_STORAGE)' \
+	  VM_MATRIX_DOCKER_IMAGE='$(VM_MATRIX_DOCKER_IMAGE)' DOCKER='$(DOCKER)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-matrix-test.sh
+
+# G11 VM lifecycle: guest-initiated reboot/shutdown on pc and q35, plus
+# framebuffer/storage/TPM-absence fallback checks. No physical-hardware claims.
+.PHONY: vm-lifecycle-test
+vm-lifecycle-test: $(OS_IMG)
+	@TEST_TARGET=vm-lifecycle-test $(RECORD_VERSIONS_VM_LIFECYCLE)
+	@BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' OS_IMG='$(OS_IMG)' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  MAKE='$(MAKE)' bash $(SCRIPTS_SH_DIR)/vm-lifecycle-test.sh
+
+# S5/G12 VM persistent data volume. The OS remains on the boot image; a second
+# raw IDE disk carries NovaT-extended Btrfs and is auto-mounted at /persist.
+.PHONY: vm-storage-test
+vm-storage-test:
+	@$(MAKE) BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' VM_STORAGE=1 VM_STORAGE_TEST=1 \
+	  OS_IMG='$(VM_STORAGE_TEST_BUILD_DIR)/os.img' all
+	@TEST_TARGET=vm-storage-test $(RECORD_VERSIONS_VM_STORAGE)
+	@BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' \
+	  OS_IMG='$(VM_STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' \
+	  SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-storage-test.sh
+
 .PHONY: build-log
 build-log:
 	@mkdir -p $(BUILD_DIR)/log
@@ -888,13 +986,18 @@ debug-int: $(OS_IMG)
 # Create a repeatable VirtualBox 7.2.22+ BIOS/PIIX3 profile.
 .PHONY: virtualbox-vm virtualbox-image
 virtualbox-image: $(OS_IMG)
-	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
 
 virtualbox-vm: virtualbox-image
 
 .PHONY: virtualbox-test
 virtualbox-test: $(OS_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' VBOX_START=1 \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' \
 	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
 
 .PHONY: virtualbox-storage-test

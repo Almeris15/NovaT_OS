@@ -11,6 +11,7 @@
 #include <arch/x86_64/idt.h>
 #include <mm/paging.h>
 #include <task/task.h>
+#include <stdint.h>
 
 #define SHELL_BUF 256
 #define MAX_PATH 256
@@ -186,6 +187,8 @@ static void cmd_help(void) {
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
     console_write("  date            - Show system uptime\n");
     console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
+    console_write("  reboot          - Reboot this QEMU VM\n");
+    console_write("  shutdown        - Shut down this QEMU VM\n");
 }
 
 static void cmd_clear(void) {
@@ -353,11 +356,13 @@ static void cmd_echo(int argc, char* argv[]) {
             vfs_unlink(path);
             vfs_create_mem(path, 0, 0644);
         } else {
-            if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
-                console_write("echo: cannot create file\n");
-                return;
-            }
-            if (vfs_truncate(path, 0) != 0) {
+            int exists = shell_path_exists(path);
+            if (!exists) {
+                if (vfs_create(path, 0644) != 0) {
+                    console_write("echo: cannot create file\n");
+                    return;
+                }
+            } else if (vfs_truncate(path, 0) != 0) {
                 console_write("echo: cannot truncate file\n");
                 return;
             }
@@ -829,6 +834,26 @@ static void cmd_bg(int argc, char* argv[]) {
     cmd_jobs();
 }
 
+static void cmd_reboot(void) {
+    serial_puts("[lifecycle] guest reboot requested\n");
+    console_write("Rebooting...\n");
+    __asm__ __volatile__("cli");
+    /* Request a platform reset through the standard 8042 keyboard controller. */
+    __asm__ __volatile__("outb %0, %1" : : "a"((uint8_t)0xFE), "Nd"((uint16_t)0x0064));
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+static void cmd_shutdown(void) {
+    serial_puts("[lifecycle] guest shutdown requested\n");
+    console_write("Shutting down...\n");
+    __asm__ __volatile__("cli");
+    /* QEMU/Bochs system power-off port used by the VM-only lifecycle profile. */
+    __asm__ __volatile__("outw %0, %1" : : "a"((uint16_t)0x2000), "Nd"((uint16_t)0xB004));
+    /* Deterministic QEMU test-device fallback: terminate the VM process. */
+    __asm__ __volatile__("outl %0, %1" : : "a"((uint32_t)0x10), "Nd"((uint16_t)0x00F4));
+    for (;;) __asm__ __volatile__("hlt");
+}
+
 void shell_run(void) {
     char line[SHELL_BUF];
     char* argv[8];
@@ -842,6 +867,8 @@ void shell_run(void) {
         int argc = tokenize(line, argv, 8);
         if (argc == 0) continue;
         if (strcmp(argv[0], "help") == 0) { cmd_help(); continue; }
+        if (strcmp(argv[0], "reboot") == 0) { cmd_reboot(); continue; }
+        if (strcmp(argv[0], "shutdown") == 0) { cmd_shutdown(); continue; }
         if (strcmp(argv[0], "clear") == 0) { cmd_clear(); continue; }
         if (strcmp(argv[0], "mem") == 0) { cmd_mem(); continue; }
         if (strcmp(argv[0], "irqs") == 0) { cmd_irqs(); continue; }
@@ -863,12 +890,18 @@ void shell_run(void) {
             cmd_mv(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
             continue;
         }
-        if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
+        if (strcmp(argv[0], "echo") == 0) {
+            cmd_echo(argc, argv);
+            continue;
+        }
         if (strcmp(argv[0], "truncate") == 0) {
             cmd_truncate(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
             continue;
         }
-        if (strcmp(argv[0], "sync") == 0) { cmd_sync(); continue; }
+        if (strcmp(argv[0], "sync") == 0) {
+            cmd_sync();
+            continue;
+        }
         if (strcmp(argv[0], "exec") == 0) { 
             /* Pass all argv starting from index 1 (the program path and its args) */
             if (argc > 1) {

@@ -89,6 +89,13 @@ int btrfs_alloc_load(void) {
         serial_puts("[btrfs] allocator: no NovaT allocator state\n");
         return -1;
     }
+    if (alloc_state.version != BTRFS_ALLOC_VERSION) {
+        serial_printf("[btrfs] allocator: unsupported state version %u "
+                      "(expected %u)\n",
+                      (unsigned)alloc_state.version,
+                      (unsigned)BTRFS_ALLOC_VERSION);
+        return -1;
+    }
 
     uint8_t stored[BTRFS_CSUM_SIZE];
     memcpy(stored, alloc_state.checksum, sizeof(stored));

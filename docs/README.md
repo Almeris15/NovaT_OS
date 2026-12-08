@@ -18,6 +18,7 @@
 | [reference/USER_MODE_PROGRAMMING.md](reference/USER_MODE_PROGRAMMING.md) | User mode and syscall ABI |
 | [reference/DRIVER_DEVELOPMENT.md](reference/DRIVER_DEVELOPMENT.md) | Driver development guide |
 | [reference/BTRFS_ONDISK_FORMAT.md](reference/BTRFS_ONDISK_FORMAT.md) | Btrfs on-disk format |
+| [reference/VM_STORAGE.md](reference/VM_STORAGE.md) | S5/G12 VM persistent data volume, init launch, version gate, and backup/rollback model |
 | [reference/DEBUGGING.md](reference/DEBUGGING.md) | Debugging notes |
 | [reference/MUSL_PORTING.md](reference/MUSL_PORTING.md) | musl porting notes |
 | [reference/HARDWARE_MATRIX.md](reference/HARDWARE_MATRIX.md) | Physical-machine support matrix template |

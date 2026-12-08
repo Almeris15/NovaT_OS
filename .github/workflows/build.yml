@@ -120,6 +120,9 @@ jobs:
           - name: USB xHCI keyboard input (make usb-test)
             target: usb-test
             timeout: 20
+          - name: VM persistent data volume (make vm-storage-test)
+            target: vm-storage-test
+            timeout: 25
           - name: Secure Boot (make secureboot-test)
             target: secureboot-test
             timeout: 25
@@ -159,6 +162,7 @@ jobs:
             build/storage-crash-test/log/
             build/tpm-test/log/
             build/measured-boot-test/log/
+            build/vm-storage/log/
           retention-days: 7
 
   release:

@@ -162,6 +162,10 @@ run_profile() {
 
   if [[ -n "$device" ]]; then
     wait_for_marker "[tpm-test] PASS" "$serial_log" "$timeout_seconds" "$qemu_log"
+    # The TPM self-test runs early during initialization, before PCI/storage,
+    # the scheduler, and the shell. Do not treat its PASS marker as proof that
+    # boot completed; wait for the shell explicitly before tearing QEMU down.
+    wait_for_marker "[shell] ready" "$serial_log" "$timeout_seconds" "$qemu_log"
     require_marker "$serial_log" "[tpm] ready interface=${device^^}"
     require_marker "$serial_log" "[tpm-test] PCR_Read/PCR_Extend PASS"
     require_marker "$serial_log" "[tpm-test] GetRandom PASS"
