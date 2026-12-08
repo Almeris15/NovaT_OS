@@ -683,6 +683,11 @@ static task_t* load_user_task(const char* name, const void* image,
     task->user_stack_top = 0x7FFFFFF000ULL;
     task->user_stack_base = 0x7FFFFFE000ULL;
     for (uint64_t va = 0x7FFFFFE000ULL; va < 0x7FFFFFF000ULL; va += 4096) {
+        if (vmm_is_user_accessible((page_table_t*)task->page_table, va)) {
+            serial_printf("[kernel] %s image overlaps its user stack\n", name);
+            task_delete(task->pid);
+            return NULL;
+        }
         uint64_t paddr = paging_alloc_frame();
         if (!paddr) {
             serial_printf("[kernel] Failed to allocate %s user stack\n", name);

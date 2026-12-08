@@ -512,6 +512,68 @@ int vmm_is_user_accessible(page_table_t* pt, uint64_t vaddr) {
     return (pte & (PTE_PRESENT | PTE_USER)) == (PTE_PRESENT | PTE_USER);
 }
 
+static uint64_t* vmm_user_leaf_entry(page_table_t* pt, uint64_t vaddr,
+                                     int require_write) {
+    if (!pt || !pt->pml4 || vaddr >= 0x0000800000000000ULL) return NULL;
+    uint64_t pml4e = pt->pml4[(vaddr >> 39) & 0x1FF];
+    uint64_t required = PTE_PRESENT | PTE_USER | (require_write ? PTE_WRITE : 0);
+    if ((pml4e & required) != required) return NULL;
+    uint64_t* pdpt = (uint64_t*)((pml4e & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+    uint64_t pdpte = pdpt[(vaddr >> 30) & 0x1FF];
+    if ((pdpte & required) != required || (pdpte & PTE_PS)) return NULL;
+    uint64_t* pd = (uint64_t*)((pdpte & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+    uint64_t pde = pd[(vaddr >> 21) & 0x1FF];
+    if ((pde & required) != required || (pde & PTE_PS)) return NULL;
+    uint64_t* table = (uint64_t*)((pde & 0x000FFFFFFFFFF000ULL) + KERNEL_BASE);
+    uint64_t* leaf = &table[(vaddr >> 12) & 0x1FF];
+    if ((*leaf & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER)) return NULL;
+    return leaf;
+}
+
+int vmm_prepare_user_write(page_table_t* pt, uint64_t addr, uint64_t len) {
+    if (len == 0) return 0;
+    if (!pt || addr >= 0x0000800000000000ULL ||
+        len > 0x0000800000000000ULL - addr) return -1;
+
+    page_table_t* current = vmm_get_current_page_table();
+    if (!current || current->pml4 != pt->pml4) return -1;
+
+    uint64_t page = addr & ~0xFFFULL;
+    uint64_t last = (addr + len - 1) & ~0xFFFULL;
+    for (;;) {
+        uint64_t* leaf = vmm_user_leaf_entry(pt, page, 1);
+        if (!leaf) return -1;
+        if (!(*leaf & PTE_WRITE)) {
+            if (!(*leaf & PTE_COW) || cow_handle_fault(page) != 0) return -1;
+            leaf = vmm_user_leaf_entry(pt, page, 1);
+            if (!leaf || !(*leaf & PTE_WRITE)) return -1;
+        }
+        if (page == last) break;
+        page += 0x1000ULL;
+    }
+    return 0;
+}
+
+int vmm_protect_user_page(page_table_t* pt, uint64_t vaddr, uint64_t flags) {
+    if (!pt || (vaddr & 0xFFFULL)) return -1;
+    page_table_t* current = vmm_get_current_page_table();
+    if (!current || current->pml4 != pt->pml4) return -1;
+
+    uint64_t* leaf = vmm_user_leaf_entry(pt, vaddr, 0);
+    if (!leaf) return -1;
+    uint64_t updated = *leaf & ~(PTE_WRITE | PAGE_NX);
+    updated |= flags & (PTE_WRITE | PAGE_NX);
+    if (*leaf & PTE_COW) {
+        updated &= ~PTE_WRITE;
+    } else if ((*leaf & PTE_SHARED) && (flags & PTE_WRITE)) {
+        updated = (updated & ~PTE_SHARED) | PTE_COW;
+        updated &= ~PTE_WRITE;
+    }
+    *leaf = updated;
+    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    return 0;
+}
+
 /* Split a 2MB huge page at vaddr into 512 4KB pages in the given page table.
  * The bootloader may identity-map low addresses as huge pages without
  * PTE_USER, which blocks user-mode access after iretq to ring 3.

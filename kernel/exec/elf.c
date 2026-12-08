@@ -7,6 +7,39 @@
 #include <mm/vmm.h>
 #include <mm/paging.h>
 
+#define ELF_USER_ADDRESS_LIMIT 0x0000800000000000ULL
+
+extern uint8_t __kernel_start[];
+extern uint8_t __kernel_end[];
+
+/* User ELF mappings share the low identity address range needed while the
+ * kernel runs. Never let an image replace any page containing the kernel. */
+static int elf_user_segment_range_valid(uint64_t start, uint64_t size) {
+    if (start >= ELF_USER_ADDRESS_LIMIT || size > ELF_USER_ADDRESS_LIMIT - start) {
+        return 0;
+    }
+    if (size == 0) return 1;
+
+    uint64_t end = start + size;
+    uint64_t page_start = start & ~0xFFFULL;
+    uint64_t page_end = (end + 0xFFFULL) & ~0xFFFULL;
+    uint64_t kernel_start = (uint64_t)(uintptr_t)__kernel_start & ~0xFFFULL;
+    uint64_t kernel_end_raw = (uint64_t)(uintptr_t)__kernel_end;
+    uint64_t kernel_end = (kernel_end_raw + 0xFFFULL) & ~0xFFFULL;
+
+    return page_start >= kernel_end || page_end <= kernel_start;
+}
+
+/* Check the table as a whole before deriving any per-entry offset. */
+static int elf_program_header_table_valid(const elf64_hdr_t* hdr, size_t image_size) {
+    if (!hdr || hdr->e_phnum == 0 || hdr->e_phentsize < sizeof(elf64_phdr_t)) {
+        return 0;
+    }
+    if (hdr->e_phoff > image_size) return 0;
+    uint64_t remaining = (uint64_t)image_size - hdr->e_phoff;
+    return hdr->e_phnum <= remaining / hdr->e_phentsize;
+}
+
 /* Read a memfs-backed (/bin or /mem) program into a heap buffer. */
 static int elf_read_memfs_image(const char* path, uint8_t** out, size_t* out_size) {
     vfs_stat_t st;
@@ -83,6 +116,11 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     }
 
     /* Open ELF file and read header */
+    btrfs_inode_item_t file_stat;
+    if (btrfs_stat(path, &file_stat) != 0 || file_stat.size < sizeof(elf64_hdr_t)) {
+        serial_printf("[elf] Cannot stat valid ELF file %s\n", path);
+        return -1;
+    }
     int fd = btrfs_open(path);
     if (fd < 0) {
         serial_printf("[elf] Cannot open %s\n", path);
@@ -90,41 +128,55 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     }
     if (btrfs_seek(fd, 0) != 0) {
         serial_printf("[elf] Seek failed for %s\n", path);
-        return -1;
+        goto fail;
     }
     elf64_hdr_t hdr;
     int ret = btrfs_read(fd, &hdr, sizeof(elf64_hdr_t));
     if (ret < (int)sizeof(elf64_hdr_t)) {
         serial_printf("[elf] Failed to read ELF header from %s\n", path);
-        return -1;
+        goto fail;
     }
 
     /* Validate ELF magic */
     if (*(uint32_t*)hdr.e_ident != ELF_MAGIC) {
         serial_printf("[elf] Invalid ELF magic in %s\n", path);
-        return -1;
+        goto fail;
     }
 
     /* Check for 64-bit little-endian executable */
     if (hdr.e_ident[4] != ELF_CLASS_64 || hdr.e_ident[5] != ELF_DATA_LE) {
         serial_printf("[elf] ELF must be 64-bit little-endian\n");
-        return -1;
+        goto fail;
     }
 
     if (hdr.e_type != ET_EXEC && hdr.e_type != ET_DYN) {
         serial_printf("[elf] ELF must be executable (ET_EXEC) or PIE (ET_DYN), got %d\n",
                       hdr.e_type);
-        return -1;
+        goto fail;
     }
 
     if (hdr.e_machine != EM_X86_64) {
         serial_printf("[elf] ELF must be x86-64\n");
-        return -1;
+        goto fail;
     }
 
     /* PIE (ET_DYN, e.g. musl static-pie / -pie) loads with a fixed bias.
      * Phase 1: no ASLR, deterministic base for debuggability. */
     uint64_t load_bias = (hdr.e_type == ET_DYN) ? ELF_PIE_BASE : 0;
+    if (hdr.e_entry >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+        serial_puts("[elf] Entry point is outside user address space\n");
+        goto fail;
+    }
+
+    if (!hdr.e_phnum || hdr.e_phentsize < sizeof(elf64_phdr_t)) {
+        serial_puts("[elf] Invalid program header table bounds or entry size\n");
+        goto fail;
+    }
+    if (hdr.e_phoff > file_stat.size ||
+        hdr.e_phnum > (file_stat.size - hdr.e_phoff) / hdr.e_phentsize) {
+        serial_puts("[elf] Program header table exceeds file bounds\n");
+        goto fail;
+    }
     uint64_t entry = hdr.e_entry + load_bias;
 
     serial_printf("[elf] Loading %s: entry=0x%lx (%s, bias=0x%lx), %d program headers\n",
@@ -135,12 +187,13 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     /* Ensure task is in user mode with a page table */
     if (task->ring != 3 || !task->page_table) {
         serial_printf("[elf] Task must be in user mode with page table\n");
-        return -1;
+        goto fail;
     }
 
     /* Track highest mapped address for brk init + AT_PHDR auxv */
     uint64_t load_end = 0;
     uint64_t phdr_vaddr = 0;
+    int entry_is_executable = 0;
 
     /* Load PT_LOAD segments (plus musl-relevant notes) */
     for (uint32_t i = 0; i < hdr.e_phnum; i++) {
@@ -148,12 +201,12 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         uint64_t phdr_off = hdr.e_phoff + (i * hdr.e_phentsize);
         if (btrfs_seek(fd, phdr_off) != 0) {
             serial_printf("[elf] Seek to PHDR failed at off=%lu\n", phdr_off);
-            return -1;
+            goto fail;
         }
         elf64_phdr_t phdr;
         if (btrfs_read(fd, &phdr, sizeof(elf64_phdr_t)) < (int)sizeof(elf64_phdr_t)) {
             serial_puts("[elf] Failed to read program header\n");
-            return -1;
+            goto fail;
         }
 
         if (phdr.p_type == PT_INTERP) {
@@ -190,14 +243,31 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         /* Sanity: filesz should not exceed memsz */
         if (phdr.p_filesz > phdr.p_memsz) {
             serial_puts("[elf] Program header filesz > memsz\n");
-            return -1;
+            goto fail;
         }
         if ((phdr.p_flags & 3) == 3) {
             serial_puts("[elf] Rejecting writable+executable segment (W^X)\n");
-            return -1;
+            goto fail;
+        }
+        if (phdr.p_filesz > file_stat.size || phdr.p_offset > file_stat.size - phdr.p_filesz ||
+            phdr.p_filesz > 0x7FFFFFFFULL) {
+            serial_puts("[elf] PT_LOAD file range exceeds file bounds\n");
+            goto fail;
         }
 
+        if (phdr.p_vaddr >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+            serial_puts("[elf] PT_LOAD address overflows user address space\n");
+            goto fail;
+        }
         uint64_t seg_vaddr = phdr.p_vaddr + load_bias;
+        if (!elf_user_segment_range_valid(seg_vaddr, phdr.p_memsz)) {
+            serial_puts("[elf] PT_LOAD range overlaps kernel or leaves user space\n");
+            goto fail;
+        }
+        if ((phdr.p_flags & 1) && phdr.p_memsz != 0 &&
+            entry >= seg_vaddr && entry - seg_vaddr < phdr.p_memsz) {
+            entry_is_executable = 1;
+        }
         serial_printf("[elf] Loading segment %d: vaddr=0x%lx, filesz=%lu, memsz=%lu\n",
                       i, seg_vaddr, phdr.p_filesz, phdr.p_memsz);
 
@@ -210,13 +280,17 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         uint64_t vstart = seg_vaddr & ~0xFFFULL;
         uint64_t vend = (seg_vaddr + phdr.p_memsz + 0xFFFULL) & ~0xFFFULL;
         for (uint64_t va = vstart; va < vend; va += 4096ULL) {
+            if (vmm_is_user_accessible((page_table_t*)task->page_table, va)) {
+                serial_puts("[elf] PT_LOAD segments overlap an existing user page\n");
+                goto fail;
+            }
             uint64_t paddr = paging_alloc_frame();
-            if (!paddr) { serial_puts("[elf] OOM mapping segment\n"); return -1; }
+            if (!paddr) { serial_puts("[elf] OOM mapping segment\n"); goto fail; }
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
                 if (paging_free_frame(paddr) != 0) {
                     serial_puts("[elf] Failed to release unmapped segment frame\n");
                 }
-                serial_puts("[elf] vmm_map_page failed\n"); return -1;
+                serial_puts("[elf] vmm_map_page failed\n"); goto fail;
             }
             memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
@@ -224,17 +298,17 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         /* Load file data */
         if (phdr.p_filesz > 0) {
             if (btrfs_seek(fd, phdr.p_offset) != 0) {
-                serial_puts("[elf] Seek to segment offset failed\n"); return -1;
+                serial_puts("[elf] Seek to segment offset failed\n"); goto fail;
             }
             uint8_t* seg = (uint8_t*)malloc((size_t)phdr.p_filesz);
-            if (!seg) { serial_puts("[elf] OOM for segment buffer\n"); return -1; }
+            if (!seg) { serial_puts("[elf] OOM for segment buffer\n"); goto fail; }
             int n = btrfs_read(fd, seg, (uint32_t)phdr.p_filesz);
-            if (n < (int)phdr.p_filesz) { free(seg); serial_puts("[elf] Segment read short\n"); return -1; }
+            if (n < (int)phdr.p_filesz) { free(seg); serial_puts("[elf] Segment read short\n"); goto fail; }
             if (copy_to_address_space((page_table_t*)task->page_table,
                                       seg_vaddr, seg, (size_t)phdr.p_filesz) != 0) {
                 free(seg);
                 serial_puts("[elf] Failed to copy segment into address space\n");
-                return -1;
+                goto fail;
             }
             free(seg);
         }
@@ -245,6 +319,11 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
         if (phdr.p_offset <= hdr.e_phoff && hdr.e_phoff < phdr.p_offset + phdr.p_filesz) {
             phdr_vaddr = seg_vaddr + (hdr.e_phoff - phdr.p_offset);
         }
+    }
+
+    if (!entry_is_executable) {
+        serial_puts("[elf] Entry point is not in an executable PT_LOAD segment\n");
+        goto fail;
     }
 
     /* Init musl brk: first page-aligned address after loaded image. */
@@ -267,6 +346,10 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     serial_printf("[elf] ELF load complete; entry point set to 0x%lx\n", entry);
     btrfs_close_file(fd);
     return 0;
+
+fail:
+    btrfs_close_file(fd);
+    return -1;
 }
 
 /* ============================================================
@@ -277,7 +360,7 @@ int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
 
 int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* entry_out) {
     if (!data || !task || !entry_out) {
-        return -1;
+        goto fail;
     }
     if (size < sizeof(elf64_hdr_t)) {
         serial_puts("[elf] memory buffer too small for ELF header\n");
@@ -309,8 +392,17 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         return -1;
     }
 
+    if (!elf_program_header_table_valid(hdr, size)) {
+        serial_puts("[elf] Invalid program header table bounds or entry size\n");
+        return -1;
+    }
+
     /* PIE (ET_DYN) loads with a fixed bias */
     uint64_t load_bias = (hdr->e_type == ET_DYN) ? ELF_PIE_BASE : 0;
+    if (hdr->e_entry >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+        serial_puts("[elf] Entry point is outside user address space\n");
+        return -1;
+    }
     uint64_t entry = hdr->e_entry + load_bias;
 
     serial_puts("[elf] Loading from memory: entry=");
@@ -348,13 +440,14 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
     /* Track highest mapped address for brk init */
     uint64_t load_end = 0;
     uint64_t phdr_vaddr = 0;
+    int entry_is_executable = 0;
 
     /* Load PT_LOAD segments */
     for (uint32_t i = 0; i < hdr->e_phnum; i++) {
         uint64_t phdr_off = hdr->e_phoff + (i * hdr->e_phentsize);
         if (phdr_off + sizeof(elf64_phdr_t) > size) {
             serial_puts("[elf] Program header beyond buffer\n");
-            return -1;
+            goto fail;
         }
         const elf64_phdr_t* phdr = (const elf64_phdr_t*)(buf + phdr_off);
 
@@ -364,14 +457,30 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
 
         if (phdr->p_filesz > phdr->p_memsz) {
             serial_puts("[elf] Program header filesz > memsz\n");
-            return -1;
+            goto fail;
         }
         if ((phdr->p_flags & 3) == 3) {
             serial_puts("[elf] Rejecting writable+executable segment (W^X)\n");
-            return -1;
+            goto fail;
         }
 
+        if (phdr->p_vaddr >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+            serial_puts("[elf] PT_LOAD address overflows user address space\n");
+            goto fail;
+        }
         uint64_t seg_vaddr = phdr->p_vaddr + load_bias;
+        if (!elf_user_segment_range_valid(seg_vaddr, phdr->p_memsz)) {
+            serial_puts("[elf] PT_LOAD range overlaps kernel or leaves user space\n");
+            goto fail;
+        }
+        if ((phdr->p_flags & 1) && phdr->p_memsz != 0 &&
+            entry >= seg_vaddr && entry - seg_vaddr < phdr->p_memsz) {
+            entry_is_executable = 1;
+        }
+        if (phdr->p_offset > size || phdr->p_filesz > size - phdr->p_offset) {
+            serial_puts("[elf] PT_LOAD file range beyond memory image\n");
+            return -1;
+        }
 
         /* Map segment pages only in the task address space. Kernel writes use
          * the physical direct map so user pages are not exposed in the kernel
@@ -383,8 +492,15 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         uint64_t vstart = seg_vaddr & ~0xFFFULL;
         uint64_t vend = (seg_vaddr + phdr->p_memsz + 0xFFFULL) & ~0xFFFULL;
         for (uint64_t va = vstart; va < vend; va += 4096ULL) {
+            if (vmm_is_user_accessible((page_table_t*)task->page_table, va)) {
+                serial_puts("[elf] PT_LOAD segments overlap an existing user page\n");
+                return -1;
+            }
             uint64_t paddr = paging_alloc_frame();
             if (!paddr || paddr < 0x100000ULL || paddr >= 0x100000000ULL) {
+                if (paddr && paging_free_frame(paddr) != 0) {
+                    serial_puts("[elf] Failed to release invalid segment frame\n");
+                }
                 return -1;
             }
             if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
@@ -399,9 +515,6 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         /* Load file data from memory buffer via kernel mapping */
         if (phdr->p_filesz > 0) {
             uint64_t file_off = phdr->p_offset;
-            if (file_off + phdr->p_filesz > size) {
-                return -1;
-            }
             if (copy_to_address_space((page_table_t*)task->page_table,
                                       seg_vaddr, buf + file_off,
                                       (size_t)phdr->p_filesz) != 0) {
@@ -415,6 +528,11 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         if (phdr->p_offset <= hdr->e_phoff && hdr->e_phoff < phdr->p_offset + phdr->p_filesz) {
             phdr_vaddr = seg_vaddr + (hdr->e_phoff - phdr->p_offset);
         }
+    }
+
+    if (!entry_is_executable) {
+        serial_puts("[elf] Entry point is not in an executable PT_LOAD segment\n");
+        return -1;
     }
 
     /* Init musl brk */
@@ -441,6 +559,9 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
     }
     serial_puts("\n");
     return 0;
+
+fail:
+    return -1;
 }
 
 /* ============ Dynamic Linking Support ============ */
@@ -620,15 +741,11 @@ static int elf_map_stack_pages(task_t* task, uint64_t start, uint64_t end) {
     uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITE | PAGE_NX;
     page_table_t* pt = (page_table_t*)task->page_table;
     for (uint64_t va = start; va < end; va += 4096ULL) {
-        /* Only reuse a page that is already user-accessible. The kernel's low
-         * identity map covers this range with supervisor-only huge pages, so a
-         * plain vmm_get_physical() hit must still be replaced by a real user
-         * mapping (vmm_map_page splits the huge page). */
-        uint64_t existing = vmm_is_user_accessible(pt, va) ?
-                            vmm_get_physical(pt, va) : 0;
-        if (existing) {
-            memset((void*)(existing + KERNEL_BASE), 0, 4096);
-            continue;
+        /* This address space is fresh; an existing user page here means the
+         * ELF image overlaps its initial stack. Do not erase or reuse it. */
+        if (vmm_is_user_accessible(pt, va)) {
+            serial_puts("[elf] Argument stack overlaps an existing user page\n");
+            return -1;
         }
         uint64_t paddr = paging_alloc_frame();
         if (!paddr) {

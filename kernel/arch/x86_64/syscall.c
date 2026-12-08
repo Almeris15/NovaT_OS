@@ -19,6 +19,8 @@
 __attribute__((aligned(4096))) static uint8_t syscall_stack[4096];
 extern uint64_t kernel_rsp;
 extern uint64_t user_rsp;
+#define SYSCALL_PATH_MAX 256
+
 static int is_user_ptr(const void* ptr, uint64_t len) {
     uint64_t start = (uint64_t)ptr;
     if (len == 0) return 1;
@@ -38,6 +40,30 @@ static int is_user_ptr(const void* ptr, uint64_t len) {
         page += 0x1000;
     }
     return 1;
+}
+
+static int prepare_user_output(void* ptr, uint64_t len) {
+    if (!is_user_ptr(ptr, len)) return -1;
+    if (len == 0) return 0;
+    page_table_t* current = vmm_get_current_page_table();
+    return vmm_prepare_user_write(current, (uint64_t)ptr, len);
+}
+
+/* Copy a bounded, NUL-terminated user string before passing it to kernel code.
+ * Validate each page before the first byte read from that page. */
+static int copy_user_string(const char* user, char* kernel, size_t capacity) {
+    if (!user || !kernel || capacity == 0) return -1;
+    uint64_t start = (uint64_t)user;
+    for (size_t i = 0; i < capacity; i++) {
+        uint64_t address = start + i;
+        if (address < start || address >= 0x0000800000000000ULL) return -1;
+        if ((i == 0 || (address & 0xFFFULL) == 0) &&
+            !is_user_ptr((const void*)address, 1)) return -1;
+        kernel[i] = *(const char*)address;
+        if (kernel[i] == '\0') return 0;
+    }
+    kernel[capacity - 1] = '\0';
+    return -1;
 }
 
 /* Validate an argv/envp-style user array and every string it references. */
@@ -129,41 +155,59 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return 0;
 
         case SYS_OPEN:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
-            return sys_open((const char*)arg1);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
+            return sys_open(path);
+        }
 
         case SYS_CLOSE:
             return sys_close((int)arg1);
 
         case SYS_STAT:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
-            return sys_stat((const char*)arg1, (void*)arg2);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
+            return sys_stat(path, (void*)arg2);
+        }
 
         case SYS_UNLINK:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
-            return sys_unlink((const char*)arg1);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
+            return sys_unlink(path);
+        }
 
         case SYS_EXEC:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
-            return sys_exec((const char*)arg1);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
+            return sys_exec(path);
+        }
 
         case SYS_EXEC_WITH_ARGS:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
             if (!validate_user_string_array((const char**)arg3, (int)arg2)) return -1;
-            return sys_exec_with_args((const char*)arg1, (int)arg2, (const char**)arg3);
+            return sys_exec_with_args(path, (int)arg2, (const char**)arg3);
+        }
 
         case SYS_EXEC_WITH_ARGS_ENV:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
             if (!validate_user_string_array((const char**)arg3, (int)arg2)) return -1;
             if (!validate_user_string_array((const char**)arg5, (int)arg4)) return -1;
-            return sys_exec_with_args_env((const char*)arg1, (int)arg2,
+            return sys_exec_with_args_env(path, (int)arg2,
                                           (const char**)arg3, (int)arg4,
                                           (const char**)arg5);
+        }
 
         case SYS_FORK:
             return sys_fork(saved_context, user_rsp);
         case SYS_WAIT:
-            if (!is_user_ptr((const void*)arg1, sizeof(int))) return -1;
+            if (prepare_user_output((void*)arg1, sizeof(int)) != 0) return -1;
             return sys_wait((int*)arg1);
         
         case SYS_KILL:
@@ -173,7 +217,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_signal((int)arg1, (void*)arg2, (void*)arg3);
         
         case SYS_PIPE:
-            if (!is_user_ptr((const void*)arg1, sizeof(int)*2)) return -1;
+            if (prepare_user_output((void*)arg1, sizeof(int)*2) != 0) return -1;
             return sys_pipe((int*)arg1);
         
         case SYS_MMAP:
@@ -201,10 +245,18 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_mprotect((void*)arg1, arg2, (int)arg3);
 
         case SYS_DLOPEN:
-            return (uint64_t)sys_dlopen((const char*)arg1, (int)arg2);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return 0;
+            return (uint64_t)sys_dlopen(path, (int)arg2);
+        }
 
         case SYS_DLSYM:
-            return (uint64_t)sys_dlsym((void*)arg1, (const char*)arg2);
+        {
+            char symbol[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg2, symbol, sizeof(symbol)) != 0) return 0;
+            return (uint64_t)sys_dlsym((void*)arg1, symbol);
+        }
 
         case SYS_DLCLOSE:
             return sys_dlclose((void*)arg1);
@@ -236,8 +288,11 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_ARCH_PRCTL:
             return sys_arch_prctl((int)arg1, arg2);
         case SYS_OPENAT:
-            if (!is_user_ptr((const void*)arg2, 1)) return -1;
-            return sys_openat((int)arg1, (const char*)arg2, (int)arg3, (int)arg4);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg2, path, sizeof(path)) != 0) return -1;
+            return sys_openat((int)arg1, path, (int)arg3, (int)arg4);
+        }
         case SYS_LSEEK:
             return (uint64_t)sys_lseek((int)arg1, (int64_t)arg2, (int)arg3);
         case SYS_FSTAT:
@@ -253,16 +308,22 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             if (!is_user_ptr((void*)arg2, 16)) return -1;
             return sys_clock_gettime((int)arg1, (void*)arg2);
         case SYS_NANOSLEEP:
+            if (arg2 && prepare_user_output((void*)arg2, 16) != 0) return -1;
             return sys_nanosleep((const void*)arg1, (void*)arg2);
         case SYS_RT_SIGACTION:
+            if (arg3 && prepare_user_output((void*)arg3, 8) != 0) return -1;
             return sys_rt_sigaction((int)arg1, (const void*)arg2, (void*)arg3, arg4);
         case SYS_RT_SIGPROCMASK:
+            if (arg3 && prepare_user_output((void*)arg3, 8) != 0) return -1;
             return sys_rt_sigprocmask((int)arg1, (const void*)arg2, (void*)arg3, arg4);
         case SYS_IOCTL:
             return sys_ioctl((int)arg1, arg2, (void*)arg3);
         case SYS_ACCESS:
-            if (!is_user_ptr((const void*)arg1, 1)) return -1;
-            return sys_access((const char*)arg1, (int)arg2);
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0) return -1;
+            return sys_access(path, (int)arg2);
+        }
         case SYS_DUP:
             return sys_dup((int)arg1);
         case SYS_DUP2:
@@ -287,6 +348,7 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_MADVISE:
             return sys_madvise((void*)arg1, arg2, (int)arg3);
         case SYS_SIGALTSTACK:
+            if (arg2 && prepare_user_output((void*)arg2, 24) != 0) return -1;
             return sys_sigaltstack((const void*)arg1, (void*)arg2);
         case SYS_CLONE:
             /* Phase 1: no thread support; return ENOSYS so musl falls
@@ -384,7 +446,7 @@ int sys_write(int fd, const char* buf, int count) {
 
 int sys_read(int fd, char* buf, int count) {
     if (count < 0) return -1;
-    if (!is_user_ptr(buf, (uint64_t)count)) return -1;
+    if (prepare_user_output(buf, (uint64_t)count) != 0) return -1;
     /* For now, read via VFS */
     return vfs_read(fd, buf, (uint32_t)count);
 }
@@ -411,7 +473,7 @@ int sys_stat(const char* path, void* user_stat) {
     vfs_stat_t st;
     if (vfs_stat(path, &st) != 0) return -1;
     /* Copy to user-provided buffer (validate and use bounded copy) */
-    if (!is_user_ptr(user_stat, sizeof(vfs_stat_t))) return -1;
+    if (prepare_user_output(user_stat, sizeof(vfs_stat_t)) != 0) return -1;
     if (safe_memcpy(user_stat, sizeof(vfs_stat_t), &st, sizeof(vfs_stat_t)) != 0) return -1;
     return 0;
 }
@@ -698,8 +760,7 @@ int sys_munmap(void* addr, uint64_t len) {
     page_table_t* pt = (page_table_t*)current->page_table;
     
     for (uint64_t v = start; v < end; v += 4096) {
-        uint64_t paddr = vmm_get_physical(pt, v);
-        if (paddr) {
+        if (vmm_is_user_accessible(pt, v)) {
             vmm_unmap_page(pt, v);
         }
     }
@@ -831,10 +892,9 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
     if ((prot & PROT_EXEC) == 0) pte_flags |= PAGE_NX;
     
     for (uint64_t v = start; v < end; v += 4096) {
-        if (vmm_get_physical(pt, v)) {
-            if (vmm_map_page(pt, v, vmm_get_physical(pt, v), pte_flags) != 0) {
-                return -1;
-            }
+        if (!vmm_is_user_accessible(pt, v) ||
+            vmm_protect_user_page(pt, v, pte_flags) != 0) {
+            return -1;
         }
     }
     
@@ -847,9 +907,6 @@ void* sys_dlopen(const char* filename, int flags) {
     
     serial_printf("[syscall] dlopen: %s\n", filename);
     
-    /* Validate user pointer */
-    if (!is_user_ptr(filename, 1)) return NULL;
-    
     /* For now, return NULL (not fully implemented) */
     return NULL;
 }
@@ -858,8 +915,6 @@ void* sys_dlsym(void* handle, const char* symbol) {
     if (!handle || !symbol) return NULL;
     
     serial_printf("[syscall] dlsym: handle=%p, symbol=%s\n", handle, symbol);
-    
-    if (!is_user_ptr(symbol, 1)) return NULL;
     
     return dlsym(handle, symbol);
 }
@@ -951,8 +1006,9 @@ int sys_ipc_send(int cap_handle, void* msg) {
     
     /* Validate user pointer */
     if (!is_user_ptr(msg, sizeof(ipc_message_t))) return -1;
-    
-    return ipc_send_msg(cap, (ipc_message_t*)msg);
+    ipc_message_t message;
+    memcpy(&message, msg, sizeof(message));
+    return ipc_send_msg(cap, &message);
 }
 
 int sys_ipc_recv(int cap_handle, void* msg) {
@@ -966,9 +1022,12 @@ int sys_ipc_recv(int cap_handle, void* msg) {
     if (cap.obj_id == 0) return -1;
     
     /* Validate user pointer */
-    if (!is_user_ptr(msg, sizeof(ipc_message_t))) return -1;
-    
-    return ipc_recv_msg(cap, (ipc_message_t*)msg);
+    if (prepare_user_output(msg, sizeof(ipc_message_t)) != 0) return -1;
+
+    ipc_message_t message = {0};
+    int rc = ipc_recv_msg(cap, &message);
+    if (rc != 0) return rc;
+    return safe_memcpy(msg, sizeof(ipc_message_t), &message, sizeof(uint64_t));
 }
 
 int sys_ipc_call(int cap_handle, void* request, void* reply) {
@@ -983,9 +1042,14 @@ int sys_ipc_call(int cap_handle, void* request, void* reply) {
     
     /* Validate user pointers */
     if (!is_user_ptr(request, sizeof(ipc_message_t))) return -1;
-    if (!is_user_ptr(reply, sizeof(ipc_message_t))) return -1;
-    
-    return ipc_call(cap, (ipc_message_t*)request, (ipc_message_t*)reply);
+    if (prepare_user_output(reply, sizeof(ipc_message_t)) != 0) return -1;
+
+    ipc_message_t request_copy;
+    ipc_message_t reply_copy = {0};
+    memcpy(&request_copy, request, sizeof(request_copy));
+    int rc = ipc_call(cap, &request_copy, &reply_copy);
+    if (rc != 0) return rc;
+    return safe_memcpy(reply, sizeof(ipc_message_t), &reply_copy, sizeof(uint64_t));
 }
 
 int sys_ipc_notify(int cap_handle, uint32_t badge) {
@@ -1026,7 +1090,12 @@ void* sys_brk(void* addr) {
         uint64_t start = (current->brk_current + 4095) & ~4095ULL;
         uint64_t end = (req + 4095) & ~4095ULL;
         for (uint64_t v = start; v < end; v += 4096) {
-            if (vmm_get_physical(pt, v) != 0) continue;
+            if (vmm_is_user_accessible(pt, v)) {
+                for (uint64_t rollback = start; rollback < v; rollback += 4096) {
+                    vmm_unmap_page(pt, rollback);
+                }
+                return (void*)current->brk_current;
+            }
             uint64_t paddr = paging_alloc_frame();
             if (!paddr) {
                 for (uint64_t rollback = start; rollback < v; rollback += 4096) {
@@ -1051,8 +1120,7 @@ void* sys_brk(void* addr) {
         uint64_t start = (req + 4095) & ~4095ULL;
         uint64_t end = (current->brk_current + 4095) & ~4095ULL;
         for (uint64_t v = start; v < end; v += 4096) {
-            uint64_t paddr = vmm_get_physical(pt, v);
-            if (paddr) {
+            if (vmm_is_user_accessible(pt, v)) {
                 vmm_unmap_page(pt, v);
             }
         }
@@ -1081,7 +1149,7 @@ int sys_arch_prctl(int code, uint64_t addr) {
                           addr, current->pid);
             return 0;
         case ARCH_GET_FS:
-            if (!is_user_ptr((void*)addr, sizeof(uint64_t))) return -1;
+            if (prepare_user_output((void*)addr, sizeof(uint64_t)) != 0) return -1;
             *(uint64_t*)addr = current->fs_base;
             return 0;
         case ARCH_SET_GS:
@@ -1100,7 +1168,7 @@ int sys_openat(int dirfd, const char* path, int flags, int mode) {
         serial_puts("[syscall] openat: non-FDCWD dirfd not supported\n");
         return -1;
     }
-    if (!path || !is_user_ptr(path, 1)) return -1;
+    if (!path) return -1;
     return vfs_open(path);
 }
 
@@ -1110,7 +1178,7 @@ int64_t sys_lseek(int fd, int64_t offset, int whence) {
 }
 
 int sys_fstat(int fd, void* user_stat) {
-    if (!user_stat || !is_user_ptr(user_stat, sizeof(vfs_stat_t))) return -1;
+    if (!user_stat || prepare_user_output(user_stat, sizeof(vfs_stat_t)) != 0) return -1;
     vfs_stat_t st;
     if (vfs_fstat(fd, &st) != 0) return -1;
     if (safe_memcpy(user_stat, sizeof(vfs_stat_t), &st, sizeof(vfs_stat_t)) != 0) return -1;
@@ -1140,7 +1208,7 @@ struct novatos_timespec { int64_t tv_sec; int64_t tv_nsec; };
 #define NOVAT_CLOCK_BOOTTIME       7
 
 int sys_clock_gettime(int clk_id, void* user_ts) {
-    if (!user_ts || !is_user_ptr(user_ts, sizeof(struct novatos_timespec))) return -1;
+    if (!user_ts || prepare_user_output(user_ts, sizeof(struct novatos_timespec)) != 0) return -1;
 
     uint64_t ns;
     if (clk_id == NOVAT_CLOCK_REALTIME) {
@@ -1172,7 +1240,7 @@ int sys_nanosleep(const void* req, void* rem) {
     if (ms > UINT32_MAX - fractional_ms) return -1;
     ms += fractional_ms;
 
-    if (rem && !is_user_ptr(rem, sizeof(struct novatos_timespec))) return -1;
+    if (rem && prepare_user_output(rem, sizeof(struct novatos_timespec)) != 0) return -1;
     if (ms > 0) timer_sleep_ms((uint32_t)ms);
     else sys_yield();
     if (rem) {
@@ -1187,7 +1255,7 @@ int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsets
     if (signum < 1 || signum >= 32) return -1;
     /* musl passes struct sigaction; phase 1 only extracts handler.
      * Layout: handler at offset 0 (8 bytes on x86_64). */
-    if (oldact && is_user_ptr(oldact, 8)) {
+    if (oldact && prepare_user_output(oldact, 8) == 0) {
         void* cur = NULL;
         task_t* t = task_current();
         if (t) cur = t->signal_handlers[signum];
@@ -1206,7 +1274,7 @@ int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsets
 int sys_rt_sigprocmask(int how, const void* set, void* oldset, uint64_t sigsetsize) {
     (void)how; (void)set; (void)sigsetsize;
     /* Phase 1: no signal masking; report empty old mask. */
-    if (oldset && is_user_ptr(oldset, 8)) {
+    if (oldset && prepare_user_output(oldset, 8) == 0) {
         uint64_t zero = 0;
         safe_memcpy(oldset, 8, &zero, 8);
     }
@@ -1222,7 +1290,7 @@ int sys_ioctl(int fd, uint64_t request, void* argp) {
 
 int sys_access(const char* path, int mode) {
     (void)mode;
-    if (!path || !is_user_ptr(path, 1)) return -1;
+    if (!path) return -1;
     vfs_stat_t st;
     return vfs_stat(path, &st);
 }
@@ -1245,7 +1313,7 @@ int sys_futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout, uint32
 
 int sys_uname(void* user_buf) {
     /* struct utsname: 6 x 65-byte fields = 390 bytes */
-    if (!user_buf || !is_user_ptr(user_buf, 390)) return -1;
+    if (!user_buf || prepare_user_output(user_buf, 390) != 0) return -1;
     char buf[390];
     memset(buf, 0, sizeof(buf));
     strncpy(buf + 0*65, "NovaT_OS", 65);
@@ -1268,6 +1336,7 @@ int64_t sys_readv(int fd, const void* iov, int iovcnt) {
         novatos_iovec_t vec;
         memcpy(&vec, (const uint8_t*)iov + i * sizeof(vec), sizeof(vec));
         if (vec.iov_len == 0) continue;
+        if (vec.iov_len > 0x7FFFFFFFULL) return (total > 0) ? total : -1;
         if (!is_user_ptr(vec.iov_base, vec.iov_len)) return -1;
         int n = sys_read(fd, (char*)vec.iov_base, (int)vec.iov_len);
         if (n < 0) return (total > 0) ? total : -1;
@@ -1285,6 +1354,7 @@ int64_t sys_writev(int fd, const void* iov, int iovcnt) {
         novatos_iovec_t vec;
         memcpy(&vec, (const uint8_t*)iov + i * sizeof(vec), sizeof(vec));
         if (vec.iov_len == 0) continue;
+        if (vec.iov_len > 0x7FFFFFFFULL) return (total > 0) ? total : -1;
         if (!is_user_ptr(vec.iov_base, vec.iov_len)) return -1;
         int n = sys_write(fd, (const char*)vec.iov_base, (int)vec.iov_len);
         if (n < 0) return (total > 0) ? total : -1;
@@ -1304,7 +1374,7 @@ int sys_madvise(void* addr, uint64_t len, int advice) {
 }
 
 int sys_sigaltstack(const void* ss, void* oss) {
-    if (oss && is_user_ptr(oss, 24)) memset(oss, 0, 24); /* report disabled */
+    if (oss && prepare_user_output(oss, 24) == 0) memset(oss, 0, 24); /* report disabled */
     (void)ss;
     return 0;
 }

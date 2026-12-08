@@ -322,16 +322,20 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
             memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
             if (f->is_dir) return -1;
             if (!(f->mode & 0222U)) return -1;
-            uint32_t newsize = vfs_open_table[fd].pos + size;
-            if (newsize < vfs_open_table[fd].pos || newsize < size) return -1;
+            if (size == 0) return 0;
+            uint32_t pos = vfs_open_table[fd].pos;
+            uint32_t write_end = pos + size;
+            if (write_end < pos) return -1;
+            uint32_t newsize = write_end > f->size ? write_end : f->size;
             uint8_t* nd = (uint8_t*)malloc(newsize);
             if (!nd) return -1;
             if (f->data && f->size) memcpy(nd, f->data, f->size);
-            memcpy(nd + vfs_open_table[fd].pos, buffer, size);
+            if (pos > f->size) memset(nd + f->size, 0, pos - f->size);
+            memcpy(nd + pos, buffer, size);
             if (f->data) free(f->data);
             f->data = nd;
             f->size = newsize;
-            vfs_open_table[fd].pos += size;
+            vfs_open_table[fd].pos = write_end;
             return (int)size;
         } else {
             /* Route writes to the Btrfs data path (S3: journaled, checksummed). */

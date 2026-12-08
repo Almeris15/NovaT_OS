@@ -172,7 +172,7 @@ void signal_deliver(syscall_saved_context_t* context, uint64_t* user_rsp,
 
             uint64_t handler_rsp = ((old_rsp - 16) & ~0xFULL) + 8;
             if (handler_rsp >= old_rsp ||
-                !vmm_is_user_accessible(pt, handler_rsp) ||
+                vmm_prepare_user_write(pt, handler_rsp, sizeof(uint64_t)) != 0 ||
                 !vmm_is_user_accessible(pt, (uint64_t)(uintptr_t)handler) ||
                 !vmm_is_user_accessible(pt, (uint64_t)(uintptr_t)cur->signal_trampoline)) {
                 cur->state = TASK_EXITING;

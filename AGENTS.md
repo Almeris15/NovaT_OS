@@ -157,8 +157,8 @@ make debug        # Launch paused for GDB (port 1234)
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
-Planned gates that do not exist yet (do not cite them as passing):
-`make measured-boot-test`.
+`make measured-boot-test` exists and is listed in CI. Do not cite it as passing
+without run evidence for the relevant commit.
 
 `make usb-test` verifies controller bring-up, hub topology, root-port
 enumeration/configuration, boot- and report-protocol HID input, BOT/SCSI mass
