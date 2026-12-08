@@ -17,3 +17,16 @@ int main(void) {
     WRITE_LITERAL("[persist-init] user-mode launch PASS\n");
     return 0;
 }
+
+/* Terminate through the exit syscall instead of returning into the loader. */
+__attribute__((naked, used)) void _start(void) {
+    __asm__ __volatile__(
+        "andq $-16, %rsp\n\t"
+        "xorl %edi, %edi\n\t"
+        "xorl %esi, %esi\n\t"
+        "call main\n\t"
+        "movl %eax, %edi\n\t"
+        "xorl %eax, %eax\n\t"
+        "syscall\n\t"
+        "1: jmp 1b\n\t");
+}

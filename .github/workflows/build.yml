@@ -123,6 +123,9 @@ jobs:
           - name: VM persistent data volume (make vm-storage-test)
             target: vm-storage-test
             timeout: 25
+          - name: Guest clock and time (make vm-time-test)
+            target: vm-time-test
+            timeout: 25
           - name: Secure Boot (make secureboot-test)
             target: secureboot-test
             timeout: 25
@@ -163,6 +166,7 @@ jobs:
             build/tpm-test/log/
             build/measured-boot-test/log/
             build/vm-storage/log/
+            build/vm-time-test/log/
           retention-days: 7
 
   release:

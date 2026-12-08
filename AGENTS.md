@@ -75,6 +75,9 @@ make vm-lifecycle-test
 # VM-only persistent data volume, reboot/cold-boot persistence, and recovery
 make vm-storage-test
 
+# G13 guest clock: RTC wall clock, monotonic time, invalid-RTC fallback
+make vm-time-test
+
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
@@ -144,8 +147,9 @@ make debug        # Launch paused for GDB (port 1234)
 - `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven scenarios over disposable writable fixtures: create/read/update/reboot persistence; a transaction interrupted before the journal COMMITTED header (previous data survives, no replay); one interrupted after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The kernel selects the scenario and boot phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, and allocator generation between boots
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, an AZERTY switch round trip through the HID path, a clean boot, and an untouched fixture
 - `make vm-storage-test` builds with `VM_STORAGE=1 VM_STORAGE_TEST=1` and boots `q35` with a second raw IDE disk mounted at `/persist`; it installs `/persist/init` from `/bin/persist_init` on first boot, requires the ring-3 init marker after guest reboot, cold boot, and a copied backup image, verifies a guest marker write and the host-side Btrfs content, and requires missing, corrupt-superblock, and unsupported-allocator-version volumes to fall back to the shell without modification
-- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, and `make vm-storage-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, and `make secureboot-test`; each job uploads its logs and provenance
+- `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, and `make vm-time-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, and `make secureboot-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -221,6 +225,8 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `STORAGE_CRASH_TEST=1` | 0 | Add the S4 durability/crash-matrix self-test for `make storage-crash-test` |
 | `VM_STORAGE=1` | 0 | Mount the optional second raw disk at `/persist` and launch `/persist/init` |
 | `VM_STORAGE_TEST=1` | 0 | Add the S5/G12 persistence self-test markers for `make vm-storage-test` |
+| `VM_TIME_TEST=1` | 0 | Add the P5/G13 clock self-test task for `make vm-time-test` |
+| `VM_TIME_TEST_RTC_FAULT=1` | 0 | Simulate an unavailable RTC in the G13 invalid-clock image |
 | `TPM_TEST=1` | 0 | Add TIS/CRB PCR and GetRandom self-tests for `make tpm-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
@@ -256,7 +262,11 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   It rejects missing, corrupt, and allocator-version-mismatched volumes without
   modifying them. It is not a persistent system root, has no GPT/partition
   discovery, and its `NVTALLOC`/journal extensions are not generally interoperable
-  Btrfs. See `docs/reference/VM_STORAGE.md`.
+  Btrfs. See `docs/reference/VM_STORAGE.md`. P5/G13 (`make vm-time-test`) anchors
+  the UTC wall clock once from the CMOS RTC and advances it with the 100 Hz tick;
+  monotonic time always works, and `CLOCK_REALTIME` fails when no valid RTC is
+  available. There is no NTP, timezone, paravirtual clock, RTC write, or
+  physical-machine validation. See `docs/reference/TIME.md`.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
@@ -296,6 +306,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - `docs/reference/DRIVER_DEVELOPMENT.md` – Driver guide
 - `docs/reference/BTRFS_ONDISK_FORMAT.md` – Btrfs on-disk format
 - `docs/reference/VM_STORAGE.md` – S5/G12 persistent data volume, init path, version gate, and backup/rollback model
+- `docs/reference/TIME.md` – P5/G13 guest clock, RTC anchoring, syscall/shell interface, and time gate
 - `docs/reference/DEBUGGING.md` – Debugging notes
 - `docs/reference/MUSL_PORTING.md` – musl porting notes
 - `docs/reference/HARDWARE_MATRIX.md` – Physical-machine support matrix template

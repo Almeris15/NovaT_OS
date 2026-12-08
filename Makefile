@@ -48,6 +48,7 @@ KVM_TEST_BUILD_DIR ?= $(BUILD_DIR)/kvm-test
 VM_MATRIX_BUILD_DIR ?= $(BUILD_DIR)/vm-matrix
 VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
 VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
+VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -147,6 +148,14 @@ VM_STORAGE_TEST ?= 0
 ifneq ($(filter 0 1,$(VM_STORAGE_TEST)),$(VM_STORAGE_TEST))
 $(error VM_STORAGE_TEST must be 0 or 1)
 endif
+VM_TIME_TEST ?= 0
+ifneq ($(filter 0 1,$(VM_TIME_TEST)),$(VM_TIME_TEST))
+$(error VM_TIME_TEST must be 0 or 1)
+endif
+VM_TIME_TEST_RTC_FAULT ?= 0
+ifneq ($(filter 0 1,$(VM_TIME_TEST_RTC_FAULT)),$(VM_TIME_TEST_RTC_FAULT))
+$(error VM_TIME_TEST_RTC_FAULT must be 0 or 1)
+endif
 TPM_TEST ?= 0
 ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
 $(error TPM_TEST must be 0 or 1)
@@ -205,6 +214,8 @@ CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
 CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
 CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
+CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
+CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
 CFLAGS += -DTPM_TEST=$(TPM_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
@@ -237,6 +248,7 @@ DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
+	$(DRIVERS_DIR)/rtc.c $(DRIVERS_DIR)/time.c $(DRIVERS_DIR)/timetest.c \
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
@@ -282,7 +294,7 @@ USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
 USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
-PACKAGED_USER_PROGS := hello u0test test_mmap persist_init
+PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
 # The normal image embeds hello; the test profiles embed their own program so
@@ -407,6 +419,8 @@ RECORD_VERSIONS_VM_MATRIX = BUILD_DIR='$(VM_MATRIX_BUILD_DIR)' $(RECORD_VERSIONS
 RECORD_VERSIONS_VM_LIFECYCLE = BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_TIME = BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -945,6 +959,22 @@ vm-storage-test:
 	  OS_IMG='$(VM_STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' \
 	  SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/vm-storage-test.sh
+
+# P5/G13 guest clock: normal image plus an invalid-RTC fault-injection image.
+# Both profiles boot QEMU; the normal image runs on pc and q35.
+.PHONY: vm-time-test
+vm-time-test:
+	@$(MAKE) BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)/guest' VM_TIME_TEST=1 \
+	  OS_IMG='$(VM_TIME_TEST_BUILD_DIR)/guest/os.img' all
+	@$(MAKE) BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)/no-rtc' VM_TIME_TEST=1 \
+	  VM_TIME_TEST_RTC_FAULT=1 \
+	  OS_IMG='$(VM_TIME_TEST_BUILD_DIR)/no-rtc/os.img' all
+	@TEST_TARGET=vm-time-test $(RECORD_VERSIONS_VM_TIME)
+	@BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' \
+	  GUEST_IMG='$(VM_TIME_TEST_BUILD_DIR)/guest/os.img' \
+	  NO_RTC_IMG='$(VM_TIME_TEST_BUILD_DIR)/no-rtc/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-time-test.sh
 
 .PHONY: build-log
 build-log:

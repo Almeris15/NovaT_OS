@@ -36,6 +36,8 @@
 #include <boot/measured_boot.h>
 #include <drivers/acpi.h>
 #include <drivers/tpm.h>
+#include <drivers/time.h>
+#include <drivers/timetest.h>
 #include <drivers/pci.h>
 #include <arch/x86_64/cpuid.h>
 
@@ -44,6 +46,9 @@
 #endif
 #ifndef VM_STORAGE_TEST
 #define VM_STORAGE_TEST 0
+#endif
+#ifndef VM_TIME_TEST
+#define VM_TIME_TEST 0
 #endif
 
 #if VM_STORAGE_TEST
@@ -600,6 +605,11 @@ void kmain_init(const boot_params_t* boot_params) {
     }
     boot_report("timer", BOOT_REQUIRED, 1);
 
+    /* P5: anchor the wall clock after the tick source exists. A missing or
+     * invalid RTC is optional: it is reported and the monotonic clock proceeds. */
+    time_init();
+    boot_report("rtc", BOOT_OPTIONAL, time_realtime_valid());
+
     /* Summarize the required services that were initialized above. */
     boot_report("vfs", BOOT_REQUIRED, 1);
 #ifndef MINIMAL
@@ -721,6 +731,16 @@ void scheduler_bootstrap(void) {
     task_t* sh = task_create("shell");
     task_set_entry(sh, shell_run);
     sh->priority = 30;
+
+    /* P5/G13: clock self-test as a kernel task so its sleeps depend on real
+     * timer interrupts. It reports over serial and then idles. */
+#if VM_TIME_TEST
+    task_t* vmtime = task_create("vmtime");
+    if (vmtime) {
+        task_set_entry(vmtime, vm_time_selftest_task);
+        vmtime->priority = 35;
+    }
+#endif
 
     /* S5: when the persistent volume provided a valid init ELF, launch it from
      * the mounted filesystem instead of the image embedded in the kernel. */

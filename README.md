@@ -158,6 +158,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make vm-matrix-test` | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent. |
 | `make vm-lifecycle-test` | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test. |
 | `make vm-storage-test` | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability. |
+| `make vm-time-test` | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make iso` | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path. |
@@ -368,6 +369,12 @@ POSIX or Linux-compatible behavior.
   host-managed backup/replacement model. It is not a persistent system root, has
   no GPT/partition discovery, and does not claim general Btrfs write
   interoperability. See [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
+- The guest clock (`make vm-time-test`) anchors the wall clock once from the CMOS
+  RTC in UTC and advances it with the 100 Hz tick; monotonic time always works,
+  and `CLOCK_REALTIME` fails when no valid RTC is available. There is no NTP,
+  timezone database, paravirtual clock, or RTC write path, the clock can drift
+  from the host over long runs, and physical-machine RTC behavior is untested.
+  See [docs/reference/TIME.md](docs/reference/TIME.md).
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
   image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
   4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and
@@ -406,6 +413,7 @@ POSIX or Linux-compatible behavior.
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
 - [VM persistent data volume](docs/reference/VM_STORAGE.md)
+- [Guest clock and time](docs/reference/TIME.md)
 - [Debugging](docs/reference/DEBUGGING.md)
 - [Musl porting](docs/reference/MUSL_PORTING.md)
 - [Hardware support matrix](docs/reference/HARDWARE_MATRIX.md)

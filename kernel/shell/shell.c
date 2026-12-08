@@ -3,6 +3,8 @@
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
 #include <drivers/keymap.h>
+#include <drivers/time.h>
+#include <drivers/timer.h>
 #include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
@@ -185,7 +187,7 @@ static void cmd_help(void) {
     console_write("  testdev         - Test /dev/ device files\n");
     console_write("  top             - Show running tasks and memory\n");
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
-    console_write("  date            - Show system uptime\n");
+    console_write("  date            - Show wall clock (UTC) and uptime\n");
     console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
     console_write("  reboot          - Reboot this QEMU VM\n");
     console_write("  shutdown        - Shut down this QEMU VM\n");
@@ -767,7 +769,19 @@ static void cmd_top(void) {
 }
 
 static void cmd_date(void) {
-    extern uint32_t timer_get_seconds(void);
+    if (time_realtime_valid()) {
+        uint64_t ns = 0;
+        char stamp[32];
+        if (time_realtime_ns(&ns) == 0) {
+            time_format_utc(ns / 1000000000ULL, stamp, sizeof(stamp));
+            console_printf("Date: %s\n", stamp);
+        } else {
+            console_write("Date: unavailable\n");
+        }
+    } else {
+        console_write("Date: unavailable (no valid RTC)\n");
+    }
+
     uint32_t total = timer_get_seconds();
     uint32_t days = total / 86400u;
     uint32_t hours = (total % 86400u) / 3600u;

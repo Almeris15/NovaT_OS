@@ -213,7 +213,7 @@ Parallel work:
 | G10 USB | `make usb-test` | Active | QEMU `q35` xHCI keyboard and mass storage: controller bring-up, root-port and hub enumeration/configuration, report-protocol HID input reaching the shell, BOT/SCSI read/write/verify, hotplug, and untouched fixture. Physical USB controllers are outside the VM-only support claim. |
 | G11 VM lifecycle | `make vm-lifecycle-test` | Active | On QEMU `pc` and `q35`, reach shell, issue guest reboot and shutdown, observe reset/termination, and verify graceful handling of absent storage/TPM/framebuffer devices |
 | G12 VM boot and persistent data disk | `make vm-storage-test` | Active | Mount a separate raw IDE volume at `/persist`, launch `/persist/init` in ring 3, persist data across reboot/cold boot/backup copy, and reject missing, corrupt, or version-mismatched media without modification |
-| G13 VM clock and time | Planned: `make vm-time-test` | Planned | Monotonic time and wall-clock initialization/read behavior on supported VM profiles, including deterministic test assertions |
+| G13 VM clock and time | `make vm-time-test` | Active | CMOS RTC wall clock anchored at boot and advanced by the tick, monotonic time, shell/ring-3 time reads on `pc` and `q35`, and an invalid-RTC image that boots with the wall clock disabled |
 | G14 VM networking | Planned: `make vm-network-test` | Deferred | Selected virtual NIC, link/device detection, basic network configuration and loopback/host-reachable test; scope and protocol set to be decided before implementation |
 | G15 VM release/install workflow | Planned: `make vm-release-test` | Planned | Documented image formats and disk creation, install/first boot, upgrade, rollback, and backup/restore on disposable VM images |
 | G16 Usable console userland | Planned: `make vm-userland-test` | Planned | Shell-centered user experience with basic file editing/copying and documented build/package/run workflow for user programs |
@@ -224,7 +224,8 @@ input/enumeration baseline on every push: build and toolchain-lock check, then o
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-`make tpm-test`, `make measured-boot-test`, `make usb-test`, and `make secureboot-test`.
+`make tpm-test`, `make measured-boot-test`, `make usb-test`, `make vm-time-test`,
+and `make secureboot-test`.
 The remaining gates are added when their targets exist.
 
 ## CI Test Coverage Mapping
@@ -248,7 +249,7 @@ The remaining gates are added when their targets exist.
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 | vm-lifecycle | G11 (planned) | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
 | vm-storage | G12 (planned) | Partitioned virtual disk, root filesystem, reboot persistence, corruption handling | Root fails to mount, user data is lost, or malformed storage causes unsafe behavior |
-| vm-time | G13 (planned) | Monotonic and wall-clock behavior on supported VM profiles | Time fails to advance, is unusable, or breaks timer scheduling |
+| vm-time | G13 | CMOS RTC wall clock, monotonic advance, shell/ring-3 reads, invalid-RTC boot | Time fails to advance, wall clock is wrong or blocks boot, or timer scheduling regresses |
 | vm-network | G14 (deferred) | Virtual NIC and minimal network path after scope decision | Selected device cannot configure or pass the defined connectivity test |
 | vm-release | G15 (planned) | Image creation, installation, upgrade, rollback, backup/restore | Install/update loses data, rollback fails, or documented artifact cannot boot |
 | vm-userland | G16 (planned) | Shell, basic file tools, and documented program build/package/launch workflow | User cannot perform basic file/program tasks or packaged program fails to launch |
@@ -374,20 +375,24 @@ spurious IRQs are logged, not fatal; exception diagnostics are visible on serial
 
 ### P5 — Guest clock and time
 
-**State:** Planned. Timer interrupts already support scheduler deadlines, but
-there is no documented guest wall-clock/RTC service or user-facing time interface.
+**State:** Complete. The CMOS RTC provides the boot-time wall clock and the
+existing 100 Hz tick provides monotonic time; both are exposed to the kernel,
+the shell, and user programs.
 
-- [ ] Choose the VM clock source and define boot-time wall-clock initialization
-  (for example, CMOS RTC for legacy profiles and/or a paravirtual clock for
-  selected QEMU profiles).
-- [ ] Provide monotonic uptime and a wall-clock read interface suitable for
-  kernel logs and user programs; define behavior when no valid clock is available.
-- [ ] Add `make vm-time-test` (G13) to verify time advances, wall-clock values are
-  valid within a controlled VM test, and clock support does not regress scheduler
-  timer tests.
+- [x] Use the MC146818-compatible CMOS RTC (ports `0x70`/`0x71`) as the VM clock
+  source. Reads handle BCD/binary and 12/24-hour modes and the update-in-progress
+  flag, and use the ACPI FADT century register.
+- [x] Anchor the wall clock to the RTC once at boot and advance it with the
+  monotonic tick. Expose `time_monotonic_ns()`, `time_realtime_ns()`, and UTC
+  formatting; `CLOCK_REALTIME` fails when no valid anchor exists while the
+  monotonic clock always works.
+- [x] Add `make vm-time-test` (G13): a post-scheduler kernel self-test on `pc`
+  and `q35`, shell `date`, ring-3 `/bin/timecheck`, and a fault-injected
+  invalid-RTC image that must boot and keep monotonic time.
 
 **Acceptance:** G13 passes on each supported VM profile; missing/invalid
 wall-clock input is reported without blocking boot or corrupting monotonic time.
+See `docs/reference/TIME.md`.
 
 ### P6 — VM image release and installation
 
@@ -1078,6 +1083,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-08 | Completed P5/G13 with `make vm-time-test`: the CMOS RTC is read once at boot (torn-read retry, BCD/binary and 12/24-hour decode, FADT century register) and anchored as UTC, then advanced by the existing 100 Hz tick. `CLOCK_REALTIME` returns -1 without a valid anchor while `CLOCK_MONOTONIC`/`RAW`/`BOOTTIME` always advance; the shell `date` prints both, and the packaged `/bin/timecheck` re-checks the ABI in ring 3. The gate boots `pc` and `q35` plus a `VM_TIME_TEST_RTC_FAULT=1` image that must log an unavailable RTC, keep monotonic time, reach the shell, and skip the wall-clock checks. There is no NTP, timezone, paravirtual clock, or RTC write path, and the wall clock can drift over long runs. |
 | 2026-12-08 | Completed S5/G12 with `make vm-storage-test`: a second raw IDE disk is mounted read-write at `/persist`, the packaged `/bin/persist_init` is installed as `/persist/init` on first boot and launched in ring 3 from the volume on that and later boots, and data survives guest reboot, cold boot, and a stopped-image copy. The raw layout keeps the boot image and data image independent, so backup/upgrade/rollback is a host-side file replacement while the VM is stopped. The `NVTALLOC` magic/version/checksum and chunk/free-list validation gate writable mounts; a corrupt or version-mismatched volume is rejected without modification and boot returns to the recovery shell. No GPT discovery, persistent system root, in-guest upgrade transaction, or general Btrfs write interoperability is claimed, and a committed journal is replayed before the version gate, so back up before pointing an older kernel at newer-format media. |
 | 2026-12-06 | G11 lifecycle is a QEMU `pc`/`q35` gate. Guest reboot uses the 8042 reset request; the test-only shutdown path uses QEMU `isa-debug-exit` for deterministic host termination. This validates VM harness lifecycle behavior, not physical ACPI power-off. |
 | 2026-12-06 | H2 uses host-conditional VM profiles: TCG/swtpm remain runnable in CI; KVM must pass an actual QEMU accelerator probe before a boot is claimed; VirtualBox runs on the host. A present `/dev/kvm` alone is not KVM evidence. |

@@ -14,6 +14,7 @@
 #include <mm/paging.h>
 #include <capability/capability.h>
 #include <drivers/timer.h>
+#include <drivers/time.h>
 
 __attribute__((aligned(4096))) static uint8_t syscall_stack[4096];
 extern uint64_t kernel_rsp;
@@ -1131,13 +1132,30 @@ int sys_set_tid_address(int* tidptr) {
 
 struct novatos_timespec { int64_t tv_sec; int64_t tv_nsec; };
 
+/* Clock IDs shared with the user ABI. CLOCK_REALTIME reads the boot-anchored
+ * RTC wall clock; the monotonic IDs read the 100 Hz tick counter. */
+#define NOVAT_CLOCK_REALTIME       0
+#define NOVAT_CLOCK_MONOTONIC      1
+#define NOVAT_CLOCK_MONOTONIC_RAW  4
+#define NOVAT_CLOCK_BOOTTIME       7
+
 int sys_clock_gettime(int clk_id, void* user_ts) {
-    (void)clk_id; /* CLOCK_REALTIME/MONOTONIC both map to ticks */
     if (!user_ts || !is_user_ptr(user_ts, sizeof(struct novatos_timespec))) return -1;
-    uint64_t ticks = timer_get_ticks(); /* 100 Hz */
+
+    uint64_t ns;
+    if (clk_id == NOVAT_CLOCK_REALTIME) {
+        if (!time_realtime_valid() || time_realtime_ns(&ns) != 0) return -1;
+    } else if (clk_id == NOVAT_CLOCK_MONOTONIC ||
+               clk_id == NOVAT_CLOCK_MONOTONIC_RAW ||
+               clk_id == NOVAT_CLOCK_BOOTTIME) {
+        ns = time_monotonic_ns();
+    } else {
+        return -1;
+    }
+
     struct novatos_timespec ts;
-    ts.tv_sec = (int64_t)(ticks / 100);
-    ts.tv_nsec = (int64_t)((ticks % 100) * 10000000);
+    ts.tv_sec = (int64_t)(ns / 1000000000ULL);
+    ts.tv_nsec = (int64_t)(ns % 1000000000ULL);
     if (safe_memcpy(user_ts, sizeof(ts), &ts, sizeof(ts)) != 0) return -1;
     return 0;
 }

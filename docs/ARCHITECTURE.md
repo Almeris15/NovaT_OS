@@ -60,7 +60,7 @@ NovaT_OS/
 │   ├── debug/                # Kernel debugging (included in the default build)
 │   │   ├── kgdb.c            # GDB remote serial protocol stub
 │   │   └── kdump.c           # Kernel crash dump infrastructure
-│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, TPM, NVMe, xHCI, USB HID
+│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, TPM, NVMe, xHCI, USB HID, RTC, time
 │   ├── exec/                 # ELF loader and user mode
 │   │   ├── elf.c             # ELF64 loader
 │   │   └── usermode.c/.h     # User-mode transitions (iretq frame setup)
@@ -278,9 +278,10 @@ contract v3. BIOS leaves the TCG2 log fields empty.
 │ 16.  measured_boot_init()                │  - UEFI log validation, PCR 8 extension, read-only /sys report
 │ 17.  IRQ0/IRQ1 handlers, keyboard_init() │  - IRQs still masked at the PIC
 │ 18.  timer_init(); LAPIC timer if ready  │  - PIT ~100 Hz, or LAPIC at 100 Hz
-│ 19.  display_front_page()                │  - Framebuffer splash (VGA fallback)
-│ 20.  scheduler_bootstrap()                │  - Signal, CoW, KGDB and the task set
-│ 21.  Unmask IRQ0 (PIT only) and IRQ1     │  - Default profile starts the shell
+│ 19.  time_init()                         │  - Anchor UTC wall clock from the CMOS RTC
+│ 20.  display_front_page()                │  - Framebuffer splash (VGA fallback)
+│ 21.  scheduler_bootstrap()               │  - Signal, CoW, KGDB and the task set
+│ 22.  Unmask IRQ0 (PIT only) and IRQ1     │  - Default profile starts the shell
 └──────────────────────────────────────────┘
 ```
 
@@ -293,6 +294,7 @@ contract v3. BIOS leaves the TCG2 log fields empty.
 | `writer` | 15 | Kernel | Pong writer task |
 | `counter` | 10 | Kernel | Counter display task |
 | `shell` | 30 | Kernel | Interactive shell; the first started task in the normal profile |
+| `vmtime` | 35 | Kernel | `VM_TIME_TEST=1` clock self-test; reports and then idles |
 | embedded image | 5 normally / 40 in test | User (ring 3) | `hello` normally, `hello` at 40 for `make test`, or `mtest`/`stest` at 40 in the memory/scheduler profiles. Created in every profile, but started first only in the test profiles. |
 
 `task_sleep_ms()` converts milliseconds to a rounded-up 100 Hz tick deadline.
@@ -1198,6 +1200,7 @@ make uefi-smoke-test   # Boot UEFI image under OVMF
 make uefi-map-test     # Fault-injected UEFI loader rejection/recovery
 make tpm-test          # TPM 2.0 TIS/CRB PCR and GetRandom checks with swtpm
 make measured-boot-test # UEFI firmware/loader/kernel event log and PCR 8 gate
+make vm-time-test      # RTC wall clock, monotonic time, and invalid-RTC fallback
 make toolchain-lock-check # Verify toolchain.lock against the environment
 make versions          # Record commit/toolchain provenance in build/log/versions.txt
 make headers-check     # Verify local C/C-header includes resolve in the current layout
@@ -1284,6 +1287,9 @@ kernel/
 ├── drivers/keyboard.c            PS/2 keyboard handler
 ├── drivers/serial.c              COM1 serial port
 ├── drivers/timer.c               PIT/LAPIC timer driver
+├── drivers/rtc.c                 CMOS/MC146818 RTC reader and Unix conversion
+├── drivers/time.c                Monotonic clock, RTC wall-clock anchor, UTC formatting
+├── drivers/timetest.c            VM_TIME_TEST=1 clock self-test
 ├── include/boot/measured_boot.h  Measured-boot initialization interface
 ├── exec/elf.c                    ELF loader (header in include/exec/)
 ├── exec/usermode.c/.h            User mode transitions
@@ -1417,6 +1423,7 @@ See [ROADMAP.md](./ROADMAP.md#change-advisory-and-rollback-process) for change m
 
 | Date | Changes |
 | ---------- | ------- |
+| 2026-12-08 | Documented the P5/G13 guest clock: CMOS RTC wall-clock anchoring, tick-based monotonic time, `CLOCK_REALTIME` failure without an RTC, the `date`/`timecheck` interface, and the `make vm-time-test` gate; added the boot step, `vmtime` task, and source-map entries. |
 | 2026-12-06 | Documented the T1 TPM TIS/CRB driver, UEFI T2 measured-boot flow and G8b/G9 gates; corrected the boot sequence, source map, and UEFI/physical verification boundaries. |
 | 2026-11-28 | Synced with ROADMAP.md and STATUS_MATRIX.md: added Security Testing Matrix section, Crash Recovery Plan, CI Test Coverage Mapping table, Deferred Features Tracking table, Change Advisory and Rollback Process sections, expanded Known Limitations to reference S4 durability status and security deferred items (T0-T2), documenting sync with ROADMAP.md changes |
 | 2026-11-26 | Documented K2b phase 2: boot-protocol HID keyboard setup (boot-mode request, interrupt-IN endpoint, polled transfer), report translation into the shared keyboard ring, the keyboard poll hook, `make usb-test` key injection, and the remaining report-protocol/hub/mass-storage limitation. Also documented the kernel-task stack-alignment fix. |

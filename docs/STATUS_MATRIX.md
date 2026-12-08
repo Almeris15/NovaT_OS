@@ -43,6 +43,13 @@ Active gates:
 - `make interrupt-test` builds with `INTERRUPT_TEST=1` and boots `pc` (PIT) and
   `q35` (LAPIC timer) through breakpoint/exception and spurious-IRQ self-tests,
   injected PS/2 keyboard input, and a timer-stress window with no fatal exception.
+- `make vm-time-test` builds `VM_TIME_TEST=1` images and boots `pc` and `q35`. A
+  post-scheduler kernel task requires monotonic advance and a valid, advancing UTC
+  wall clock anchored from the CMOS RTC; the harness injects `date` and
+  `exec /bin/timecheck`, which repeats the checks in ring 3. A second image built
+  with `VM_TIME_TEST_RTC_FAULT=1` must log an unavailable RTC, still pass the
+  monotonic checks, skip the wall-clock checks, report `Date: unavailable`, and
+  reach the shell.
 - `make memory-test` builds with `MEMORY_TEST=1` and boots a 64 MiB `pc` profile
   with SMEP exposed. The kernel allocator self-test must reject a duplicate frame
   free, a reserved-frame free, an invalid-frame free, and a kernel-heap OOM; the
@@ -123,7 +130,7 @@ CI runs the build and toolchain-lock check, then `make test`, `make uefi-smoke-t
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
 `make tpm-test`, `make measured-boot-test`, `make usb-test`,
-`make vm-storage-test`, and `make secureboot-test`
+`make vm-storage-test`, `make vm-time-test`, and `make secureboot-test`
 in parallel jobs. Each job uploads its logs and `build/log/versions.txt`.
 
 Status meanings: **Implemented** means code exists; **Initialized in boot** means the
@@ -168,6 +175,7 @@ specific path, not the subsystem as a whole.
 | Btrfs data path | Yes | Yes | Yes | `btrfs_data.c` rewrites a file's 4 KiB data blocks, journals each block, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; the mutation engine prunes checksums for freed data and updates the FS and checksum root items in the same transaction. `make btrfs-data-test` proves write/fsync ordering, crash-point replay, append, truncate, remount, and cold-boot persistence with an independent host-side data/checksum walk. Writes are bounded to 128 KiB per file and the extent tree is not updated. |
 | Btrfs durability / crash matrix | Yes | Yes | Yes | `make storage-crash-test` covers create/read/update/reboot persistence, interruption before and after the journal COMMITTED header, torn-header fallback, and safe rejection of corrupt superblock, data, and metadata tree blocks. The host kills QEMU at each interruption point and independently verifies the on-disk data, journal state, and allocator generation; the kernel verifies recovery or rejection on the next cold boot. Physical power loss and physical-media durability remain unverified. |
 | VM persistent volume (S5/G12) | Yes | Yes | Yes (QEMU) | `make vm-storage-test` mounts a second raw IDE disk at `/persist`, installs `/persist/init` from the packaged `/bin/persist_init`, and requires that ring-3 init to run after the first boot, a guest reboot, a cold boot, and a copied backup image. The host verifies exact file contents and checksums, and missing, corrupt-superblock, and unsupported-allocator-version volumes must fall back to the shell without modification. This is a persistent data volume, not a persistent system root; there is no GPT discovery and no general Btrfs write interoperability. Physical media and power loss remain unverified. |
+| Guest clock / time (P5/G13) | Yes | Yes | Yes (QEMU) | The CMOS RTC is read once at boot (torn-read retry, BCD/binary, 12/24-hour, FADT century) and anchored as UTC; the 100 Hz tick provides monotonic time and advances the wall clock. `CLOCK_REALTIME` fails without a valid anchor while `CLOCK_MONOTONIC` always works. `make vm-time-test` covers `pc`, `q35`, the shell `date` command, ring-3 `/bin/timecheck`, and a fault-injected invalid-RTC boot. There is no NTP, timezone, paravirtual clock, RTC write, or physical-machine validation. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
 | VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
 | Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
