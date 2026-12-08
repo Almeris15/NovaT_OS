@@ -126,6 +126,9 @@ jobs:
           - name: Guest clock and time (make vm-time-test)
             target: vm-time-test
             timeout: 25
+          - name: VM networking (make vm-network-test)
+            target: vm-network-test
+            timeout: 30
           - name: Secure Boot (make secureboot-test)
             target: secureboot-test
             timeout: 25
@@ -167,6 +170,7 @@ jobs:
             build/measured-boot-test/log/
             build/vm-storage/log/
             build/vm-time-test/log/
+            build/net-test/log/
           retention-days: 7
 
   release:

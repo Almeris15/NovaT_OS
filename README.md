@@ -33,13 +33,20 @@ has not been verified.
 - xHCI enumerates root-port devices on `q35`, including a hub with a keyboard
   behind it. `make usb-test` verifies report-protocol HID input, keyboard and
   storage hotplug, and a BOT/SCSI read/write/verify cycle on the QEMU fixture.
+- `make vm-network-test` verifies the QEMU e1000 on `pc` and `q35`, static
+  IPv4/IPv6 configuration, IPv4 ARP/ICMP gateway reachability, and a
+  host-forwarded UDP echo service. Static IPv6, NDP, ICMPv6, and UDP handling
+  are implemented; IPv6 gateway connectivity is not yet asserted by the gate.
+  Networking is kernel-only and polled; TCP, DHCP/DHCPv6, DNS, and physical NICs
+  are not covered.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-  `make tpm-test`, `make usb-test`, `make vm-storage-test`, and
-  `make secureboot-test`; each run records its tool versions and git commit in
+  `make tpm-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`,
+  `make vm-network-test`, and `make secureboot-test`; each run records its tool
+  versions and git commit in
   `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified

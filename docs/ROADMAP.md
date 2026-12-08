@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-08
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -135,8 +135,8 @@ scheduled. “Deferred” is not a synonym for “rejected,” and it is not a s
 - **H0/H1 Physical machine validation** — optional research only; not on the VM
   release critical path.
 - **U1 Dynamic linking** — after the static userland gate (U0).
-- **D-NET Networking** — deferred as G14 until the virtual NIC and minimum
-  protocol scope are selected.
+- **D-NET Networking** — G14 device and protocol scope is now selected; broader
+  protocols and physical networking remain deferred.
 - **D-GFX Graphics** — after P2 and a VM display-device decision; a desktop GUI is
   not part of the current committed scope.
 - **D-AUD Audio** — deferred; no VM audio device or user-facing audio scope selected.
@@ -165,7 +165,7 @@ P0 → P1 → P2 → P3 → P4 → K0 → K1 → H2
                                       ├─ G11 VM lifecycle
                                       ├─ S5 persistent VM disk
                                       ├─ P5 guest clock/time
-                                      ├─ G14 VM networking (after NIC/stack choice)
+                                       ├─ G14 VM networking (e1000 + minimal IPv4)
                                       ├─ P6/G15 image release/install (after S5)
                                       └─ U2/G16 console userland (after S5)
 ```
@@ -184,8 +184,12 @@ Parallel work:
   standard VM disk format and partition policy before implementation.
 - `P5` uses the existing timer infrastructure; G13 must test monotonic and
   wall-clock behavior across supported VM profiles.
-- Networking follows a decision on the first virtual NIC model and a minimal
-  network scope; it is not part of the current release gate set.
+- G14 uses Intel 82540EM e1000 (8086:100e), static IPv4 (`10.0.2.15/24`,
+  gateway `10.0.2.2`) and IPv6 (`fec0::15/64`, gateway `fec0::2`), with
+  Ethernet/ARP/IPv4/ICMP/UDP and IPv6/NDP/ICMPv6/UDP. QEMU user-mode networking
+  provides IPv4 host reachability. IPv6 gateway connectivity is not yet a gate
+  assertion. SLAAC, DHCPv6, DNS, TCP, sockets, and physical NIC support are not
+  included.
 - `P6/G15` depends on a chosen persistent-disk layout from S5; `U2/G16` depends
   on the root filesystem and launch path from S5.
 - `R0`–`R2` never gate a release.
@@ -214,17 +218,18 @@ Parallel work:
 | G11 VM lifecycle | `make vm-lifecycle-test` | Active | On QEMU `pc` and `q35`, reach shell, issue guest reboot and shutdown, observe reset/termination, and verify graceful handling of absent storage/TPM/framebuffer devices |
 | G12 VM boot and persistent data disk | `make vm-storage-test` | Active | Mount a separate raw IDE volume at `/persist`, launch `/persist/init` in ring 3, persist data across reboot/cold boot/backup copy, and reject missing, corrupt, or version-mismatched media without modification |
 | G13 VM clock and time | `make vm-time-test` | Active | CMOS RTC wall clock anchored at boot and advanced by the tick, monotonic time, shell/ring-3 time reads on `pc` and `q35`, and an invalid-RTC image that boots with the wall clock disabled |
-| G14 VM networking | Planned: `make vm-network-test` | Deferred | Selected virtual NIC, link/device detection, basic network configuration and loopback/host-reachable test; scope and protocol set to be decided before implementation |
+| G14 VM networking | `make vm-network-test` | Active | Intel e1000 on `pc`/`q35`, static IPv4/IPv6 configuration, ARP/ICMP IPv4 gateway reachability, UDP echo through hostfwd, shell diagnostics, and graceful no-NIC boot; IPv6 gateway connectivity remains unverified |
 | G15 VM release/install workflow | Planned: `make vm-release-test` | Planned | Documented image formats and disk creation, install/first boot, upgrade, rollback, and backup/restore on disposable VM images |
 | G16 Usable console userland | Planned: `make vm-userland-test` | Planned | Shell-centered user experience with basic file editing/copying and documented build/package/run workflow for user programs |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G14, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
 `make tpm-test`, `make measured-boot-test`, `make usb-test`, `make vm-time-test`,
+`make vm-network-test`,
 and `make secureboot-test`.
 The remaining gates are added when their targets exist.
 
@@ -250,7 +255,7 @@ The remaining gates are added when their targets exist.
 | vm-lifecycle | G11 (planned) | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
 | vm-storage | G12 (planned) | Partitioned virtual disk, root filesystem, reboot persistence, corruption handling | Root fails to mount, user data is lost, or malformed storage causes unsafe behavior |
 | vm-time | G13 | CMOS RTC wall clock, monotonic advance, shell/ring-3 reads, invalid-RTC boot | Time fails to advance, wall clock is wrong or blocks boot, or timer scheduling regresses |
-| vm-network | G14 (deferred) | Virtual NIC and minimal network path after scope decision | Selected device cannot configure or pass the defined connectivity test |
+| vm-network | G14 | e1000, IPv4/IPv6 configuration, ARP/ICMP, UDP host echo, and optional NIC absence | Selected device cannot configure or pass the defined connectivity test |
 | vm-release | G15 (planned) | Image creation, installation, upgrade, rollback, backup/restore | Install/update loses data, rollback fails, or documented artifact cannot boot |
 | vm-userland | G16 (planned) | Shell, basic file tools, and documented program build/package/launch workflow | User cannot perform basic file/program tasks or packaged program fails to launch |
 
@@ -1084,6 +1089,7 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | Date | Decision |
 | ---- | -------- |
 | 2026-12-08 | Completed P5/G13 with `make vm-time-test`: the CMOS RTC is read once at boot (torn-read retry, BCD/binary and 12/24-hour decode, FADT century register) and anchored as UTC, then advanced by the existing 100 Hz tick. `CLOCK_REALTIME` returns -1 without a valid anchor while `CLOCK_MONOTONIC`/`RAW`/`BOOTTIME` always advance; the shell `date` prints both, and the packaged `/bin/timecheck` re-checks the ABI in ring 3. The gate boots `pc` and `q35` plus a `VM_TIME_TEST_RTC_FAULT=1` image that must log an unavailable RTC, keep monotonic time, reach the shell, and skip the wall-clock checks. There is no NTP, timezone, paravirtual clock, or RTC write path, and the wall clock can drift over long runs. |
+| 2026-12-08 | Selected G14's Intel 82540EM e1000, static `10.0.2.15/24` and `fec0::15/64`, plus kernel-only ARP/IPv4/ICMP/UDP and NDP/IPv6/ICMPv6/UDP. The gate verifies IPv4 hostfwd traffic and IPv6 configuration; QEMU SLIRP IPv6 connectivity is not yet asserted. No TCP, DHCP/DHCPv6, DNS, user socket ABI, or physical-hardware claim. |
 | 2026-12-08 | Completed S5/G12 with `make vm-storage-test`: a second raw IDE disk is mounted read-write at `/persist`, the packaged `/bin/persist_init` is installed as `/persist/init` on first boot and launched in ring 3 from the volume on that and later boots, and data survives guest reboot, cold boot, and a stopped-image copy. The raw layout keeps the boot image and data image independent, so backup/upgrade/rollback is a host-side file replacement while the VM is stopped. The `NVTALLOC` magic/version/checksum and chunk/free-list validation gate writable mounts; a corrupt or version-mismatched volume is rejected without modification and boot returns to the recovery shell. No GPT discovery, persistent system root, in-guest upgrade transaction, or general Btrfs write interoperability is claimed, and a committed journal is replayed before the version gate, so back up before pointing an older kernel at newer-format media. |
 | 2026-12-06 | G11 lifecycle is a QEMU `pc`/`q35` gate. Guest reboot uses the 8042 reset request; the test-only shutdown path uses QEMU `isa-debug-exit` for deterministic host termination. This validates VM harness lifecycle behavior, not physical ACPI power-off. |
 | 2026-12-06 | H2 uses host-conditional VM profiles: TCG/swtpm remain runnable in CI; KVM must pass an actual QEMU accelerator probe before a boot is claimed; VirtualBox runs on the host. A present `/dev/kvm` alone is not KVM evidence. |

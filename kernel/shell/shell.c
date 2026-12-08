@@ -5,6 +5,8 @@
 #include <drivers/keymap.h>
 #include <drivers/time.h>
 #include <drivers/timer.h>
+#include <net/net.h>
+#include <net/ipv6.h>
 #include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
@@ -187,6 +189,9 @@ static void cmd_help(void) {
     console_write("  testdev         - Test /dev/ device files\n");
     console_write("  top             - Show running tasks and memory\n");
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
+    console_write("  ifconfig        - Show NIC link, MAC, IPv4/IPv6 configuration and counters\n");
+    console_write("  ping <ip>       - Send four ICMP echo requests\n");
+    console_write("  ping6 <ip>      - Send an ICMPv6 echo request\n");
     console_write("  date            - Show wall clock (UTC) and uptime\n");
     console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
     console_write("  reboot          - Reboot this QEMU VM\n");
@@ -768,6 +773,73 @@ static void cmd_top(void) {
                    free, tenths_mb / 10u, tenths_mb % 10u);
 }
 
+static void cmd_ifconfig(void) {
+    const net_info_t* nic = net_info();
+    if (!nic->present) {
+        console_write("net0: no supported NIC\n");
+        return;
+    }
+
+    char ip[16], mask[16], gateway[16];
+    net_format_ipv4(nic->ip, ip, sizeof(ip));
+    net_format_ipv4(nic->netmask, mask, sizeof(mask));
+    net_format_ipv4(nic->gateway, gateway, sizeof(gateway));
+
+    console_printf("net0: link %s\n", nic->link_up ? "up" : "down");
+    console_printf("      ether %02x:%02x:%02x:%02x:%02x:%02x\n",
+                   nic->mac[0], nic->mac[1], nic->mac[2], nic->mac[3],
+                   nic->mac[4], nic->mac[5]);
+    console_printf("      inet %s netmask %s gateway %s\n", ip, mask, gateway);
+    char ip6[48], gateway6[48];
+    net6_format_address(net6_address(), ip6, sizeof(ip6));
+    net6_format_address(net6_gateway(), gateway6, sizeof(gateway6));
+    console_printf("      inet6 %s/64 gateway %s\n", ip6, gateway6);
+    console_printf("      RX %llu packets (%llu errors), TX %llu packets (%llu errors)\n",
+                   (unsigned long long)nic->rx_packets,
+                   (unsigned long long)nic->rx_errors,
+                   (unsigned long long)nic->tx_packets,
+                   (unsigned long long)nic->tx_errors);
+    console_printf("      ARP req/resp %llu/%llu ICMP req/resp %llu/%llu UDP %llu\n",
+                   (unsigned long long)nic->arp_requests,
+                   (unsigned long long)nic->arp_replies,
+                   (unsigned long long)nic->icmp_requests,
+                   (unsigned long long)nic->icmp_replies,
+                   (unsigned long long)nic->udp_datagrams);
+}
+
+static void cmd_ping(const char* target) {
+    uint32_t ip;
+    if (!target || net_parse_ipv4(target, &ip) != 0) {
+        console_write("usage: ping a.b.c.d\n");
+        return;
+    }
+    if (!net_present()) {
+        console_write("ping: no supported NIC\n");
+        return;
+    }
+
+    char text[16];
+    net_format_ipv4(ip, text, sizeof(text));
+    console_printf("PING %s (32 bytes)\n", text);
+
+    int received = 0;
+    uint32_t total_ms = 0;
+    for (unsigned seq = 1; seq <= 4; seq++) {
+        uint32_t rtt = 0;
+        if (net_ping(ip, 1000, &rtt) == 0) {
+            received++;
+            total_ms += rtt;
+            console_printf("64 bytes from %s: seq=%u time=%u ms\n",
+                           text, seq, rtt);
+        } else {
+            console_printf("Request timeout for seq=%u\n", seq);
+        }
+    }
+    console_printf("%d packets transmitted, %d received, %d%% loss, avg %u ms\n",
+                   4, received, (4 - received) * 100 / 4,
+                   received ? total_ms / (uint32_t)received : 0);
+}
+
 static void cmd_date(void) {
     if (time_realtime_valid()) {
         uint64_t ns = 0;
@@ -848,6 +920,26 @@ static void cmd_bg(int argc, char* argv[]) {
     cmd_jobs();
 }
 
+static void cmd_ping6(const char* target) {
+    uint8_t address[NET6_ADDR_LEN];
+    if (!target || net6_parse_address(target, address) != 0) {
+        console_write("usage: ping6 IPv6-address\n");
+        return;
+    }
+    if (!net6_ready()) {
+        console_write("ping6: no supported NIC\n");
+        return;
+    }
+    char text[48];
+    net6_format_address(address, text, sizeof(text));
+    console_printf("PING6 %s\n", text);
+    uint32_t rtt = 0;
+    if (net6_ping(address, 2000, &rtt) == 0)
+        console_printf("64 bytes from %s: time=%u ms\n", text, rtt);
+    else
+        console_printf("ping6: timeout for %s\n", text);
+}
+
 static void cmd_reboot(void) {
     serial_puts("[lifecycle] guest reboot requested\n");
     console_write("Rebooting...\n");
@@ -886,6 +978,15 @@ void shell_run(void) {
         if (strcmp(argv[0], "clear") == 0) { cmd_clear(); continue; }
         if (strcmp(argv[0], "mem") == 0) { cmd_mem(); continue; }
         if (strcmp(argv[0], "irqs") == 0) { cmd_irqs(); continue; }
+        if (strcmp(argv[0], "ifconfig") == 0) { cmd_ifconfig(); continue; }
+        if (strcmp(argv[0], "ping") == 0) {
+            cmd_ping(argc > 1 ? argv[1] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "ping6") == 0) {
+            cmd_ping6(argc > 1 ? argv[1] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "ps") == 0) { cmd_ps(); continue; }
         if (strcmp(argv[0], "ls") == 0) { cmd_ls(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "pwd") == 0) { cmd_pwd(); continue; }

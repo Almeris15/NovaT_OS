@@ -49,6 +49,7 @@ VM_MATRIX_BUILD_DIR ?= $(BUILD_DIR)/vm-matrix
 VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
 VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
 VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
+NET_TEST_BUILD_DIR ?= $(BUILD_DIR)/net-test
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -57,6 +58,7 @@ SCRIPTS_SH_DIR := scripts/shell
 MM_DIR := $(KERNEL_DIR)/mm
 TASK_DIR := $(KERNEL_DIR)/task
 FS_DIR := $(KERNEL_DIR)/fs
+NET_DIR := $(KERNEL_DIR)/net
 DRIVERS_DIR := $(KERNEL_DIR)/drivers
 EXEC_DIR := $(KERNEL_DIR)/exec
 LIB_DIR := $(KERNEL_DIR)/lib
@@ -156,6 +158,10 @@ VM_TIME_TEST_RTC_FAULT ?= 0
 ifneq ($(filter 0 1,$(VM_TIME_TEST_RTC_FAULT)),$(VM_TIME_TEST_RTC_FAULT))
 $(error VM_TIME_TEST_RTC_FAULT must be 0 or 1)
 endif
+NET_TEST ?= 0
+ifneq ($(filter 0 1,$(NET_TEST)),$(NET_TEST))
+$(error NET_TEST must be 0 or 1)
+endif
 TPM_TEST ?= 0
 ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
 $(error TPM_TEST must be 0 or 1)
@@ -216,6 +222,7 @@ CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
 CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
 CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
 CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
+CFLAGS += -DNET_TEST=$(NET_TEST)
 CFLAGS += -DTPM_TEST=$(TPM_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
@@ -243,12 +250,14 @@ FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
+NET_SRCS := $(NET_DIR)/net.c $(NET_DIR)/ipv6.c $(NET_DIR)/nettest.c
 BOOT_SRCS := $(KERNEL_DIR)/boot/measured_boot.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
 	$(DRIVERS_DIR)/rtc.c $(DRIVERS_DIR)/time.c $(DRIVERS_DIR)/timetest.c \
+	$(DRIVERS_DIR)/e1000.c \
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
@@ -269,7 +278,7 @@ C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
 	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
-C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
+C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(NET_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
 endif
 
@@ -421,6 +430,8 @@ RECORD_VERSIONS_VM_LIFECYCLE = BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' $(RECORD_VE
 RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_VM_TIME = BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_NET = BUILD_DIR='$(NET_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -581,6 +592,10 @@ $(BUILD_DIR)/%.o: $(FS_DIR)/%.c | $(BUILD_DIR)
 	@$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(FS_DIR)/btrfs/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(NET_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
@@ -975,6 +990,21 @@ vm-time-test:
 	  NO_RTC_IMG='$(VM_TIME_TEST_BUILD_DIR)/no-rtc/os.img' \
 	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/vm-time-test.sh
+
+# G14 VM networking: e1000 on pc and q35 with QEMU user-mode networking. The
+# guest self-test also waits for a host-originated UDP echo via hostfwd.
+.PHONY: vm-network-test
+vm-network-test:
+	@$(MAKE) BUILD_DIR='$(NET_TEST_BUILD_DIR)' NET_TEST=1 \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/os.img' all
+	@$(MAKE) BUILD_DIR='$(NET_TEST_BUILD_DIR)/no-test' NET_TEST=0 \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/no-test/os.img' all
+	@TEST_TARGET=vm-network-test $(RECORD_VERSIONS_NET)
+	@BUILD_DIR='$(NET_TEST_BUILD_DIR)' \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/os.img' \
+	  NO_TEST_IMG='$(NET_TEST_BUILD_DIR)/no-test/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-network-test.sh
 
 .PHONY: build-log
 build-log:

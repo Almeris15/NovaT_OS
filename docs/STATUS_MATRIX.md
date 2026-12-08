@@ -1,6 +1,6 @@
 # NovaT_OS Status Matrix
 
-**Last verified:** 2026-12-06
+**Last verified:** 2026-12-08
 
 ## Release gates
 
@@ -50,6 +50,17 @@ Active gates:
   with `VM_TIME_TEST_RTC_FAULT=1` must log an unavailable RTC, still pass the
   monotonic checks, skip the wall-clock checks, report `Date: unavailable`, and
   reach the shell.
+- `make vm-network-test` builds with `NET_TEST=1`, boots QEMU `pc` and `q35`
+  with an e1000 and user-mode networking, and requires NIC/link detection,
+  static `10.0.2.15/24` configuration, UDP loopback, ARP resolution and ICMP
+  echo to gateway `10.0.2.2`. The host sends a nonce through UDP `hostfwd` to
+  the guest port-7 echo service; shell `ifconfig` is exercised (`ping` and
+  `ping6` commands are available but not driven by this gate).
+  Static IPv6 configuration/parser is checked; NDP, ICMPv6, IPv6 UDP, and
+  `ping6` are implemented, but IPv6 gateway connectivity is not currently a
+  release-gate assertion. A no-NIC boot must report optional network absence
+  and still reach the shell. Physical networking, TCP, DHCP/DHCPv6, DNS, and a
+  user socket ABI are unverified/out of scope.
 - `make memory-test` builds with `MEMORY_TEST=1` and boots a 64 MiB `pc` profile
   with SMEP exposed. The kernel allocator self-test must reject a duplicate frame
   free, a reserved-frame free, an invalid-frame free, and a kernel-heap OOM; the

@@ -60,7 +60,8 @@ NovaT_OS/
 │   ├── debug/                # Kernel debugging (included in the default build)
 │   │   ├── kgdb.c            # GDB remote serial protocol stub
 │   │   └── kdump.c           # Kernel crash dump infrastructure
-│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, TPM, NVMe, xHCI, USB HID, RTC, time
+│   ├── drivers/              # ATA/AHCI/block, cache, console, keyboard, PCI, ACPI, TPM, NVMe, xHCI, USB HID, RTC, time, e1000
+│   ├── net/                  # Polled Ethernet/ARP/IPv4/ICMP/UDP stack and G14 self-test
 │   ├── exec/                 # ELF loader and user mode
 │   │   ├── elf.c             # ELF64 loader
 │   │   └── usermode.c/.h     # User-mode transitions (iretq frame setup)
@@ -113,6 +114,7 @@ NovaT_OS/
 │   │   ├── ipc/
 │   │   ├── lib/
 │   │   ├── mm/
+│   │   ├── net/
 │   │   ├── shell/
 │   │   └── task/
 │   └── linker.ld             # Kernel linker script (linked at 1MiB)
@@ -1201,6 +1203,7 @@ make uefi-map-test     # Fault-injected UEFI loader rejection/recovery
 make tpm-test          # TPM 2.0 TIS/CRB PCR and GetRandom checks with swtpm
 make measured-boot-test # UEFI firmware/loader/kernel event log and PCR 8 gate
 make vm-time-test      # RTC wall clock, monotonic time, and invalid-RTC fallback
+make vm-network-test   # e1000, ARP/ICMP gateway, host-forwarded UDP echo
 make toolchain-lock-check # Verify toolchain.lock against the environment
 make versions          # Record commit/toolchain provenance in build/log/versions.txt
 make headers-check     # Verify local C/C-header includes resolve in the current layout

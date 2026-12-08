@@ -39,6 +39,8 @@
 #include <drivers/time.h>
 #include <drivers/timetest.h>
 #include <drivers/pci.h>
+#include <net/net.h>
+#include <net/nettest.h>
 #include <arch/x86_64/cpuid.h>
 
 #ifndef VM_STORAGE
@@ -49,6 +51,9 @@
 #endif
 #ifndef VM_TIME_TEST
 #define VM_TIME_TEST 0
+#endif
+#ifndef NET_TEST
+#define NET_TEST 0
 #endif
 
 #if VM_STORAGE_TEST
@@ -518,6 +523,11 @@ void kmain_init(const boot_params_t* boot_params) {
 #if defined(USB_TEST) && USB_TEST
     usbtest_run();
 #endif
+
+    /* G14: probe the optional e1000 NIC. Network reception is polled, so a
+     * machine without a NIC (or with an unsupported one) boots normally. */
+    (void)net_init();
+    boot_report("net", BOOT_OPTIONAL, net_present());
 #endif
 
     /* Initialize filesystems now that heap is available */
@@ -739,6 +749,16 @@ void scheduler_bootstrap(void) {
     if (vmtime) {
         task_set_entry(vmtime, vm_time_selftest_task);
         vmtime->priority = 35;
+    }
+#endif
+
+    /* G14: NIC/ARP/ICMP/UDP self-test as a kernel task. It polls the receive
+     * ring while the host harness sends its UDP echo. */
+#if NET_TEST
+    task_t* nettest = task_create("nettest");
+    if (nettest) {
+        task_set_entry(nettest, vm_network_selftest_task);
+        nettest->priority = 36;
     }
 #endif
 
