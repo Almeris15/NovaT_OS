@@ -1,6 +1,6 @@
 # NovaT_OS Architecture Documentation
 
-**Last Updated:** 2026-12-06
+**Last Updated:** 2026-12-08
 
 ---
 
@@ -31,7 +31,7 @@ This document describes the system architecture and implementation state. For cu
 | 11 | [Build System](#11-build-system) | Makefile variables, targets, cross-compiler |
 | 12 | [Debugging](#12-debugging) | GDB, serial logging, COM1 breadcrumbs |
 | 13 | [Known Limitations](#13-known-limitations) | Current limitations and known issues |
-| 14 | [Security Testing Matrix](#14-security-testing-matrix) | Planned security test gates (memory faults, invalid ELF, SIGBUS flood) |
+| 14 | [Security Testing Matrix](#14-security-testing-matrix) | Security gates and pointers to current status |
 | 15 | [Crash Recovery Plan](#15-crash-recovery-plan) | Current state and requirements for durability gate G6 |
 | 16 | [CI Test Coverage Mapping](#16-ci-test-coverage-mapping) | CI job-to-gate mappings |
 | 17 | [Deferred Features Tracking](#17-deferred-features-tracking) | Future work outside current release scope |
@@ -146,7 +146,7 @@ NovaT_OS/
 | Debug support | `kernel/debug/` | KGDB and kdump are compiled by default; KGDB initializes at scheduler bootstrap, kdump does not |
 | Boot contract | `kernel/boot/boot_contract.h` | Shared bootloader↔kernel contract |
 | Kernel libc | `kernel/lib/libc.c` | Minimal shim; user programs use `user_prog/libc/libc.c` |
-| User programs | `user_prog/` | Built separately; not packaged into OS image |
+| User programs | `user_prog/` | Built separately; the root build packages a curated static subset under `/bin` |
 
 ### 0.2 Include Path Convention
 
@@ -275,15 +275,16 @@ contract v3. BIOS leaves the TCG2 log fields empty.
 │ 11.  vfs_init(), syscall_init()          │  - VFS tables and syscall MSRs
 │ 12.  Block cache/block/ATA/AHCI          │  - Register ata0+ or ahci0+; storage is optional
 │ 13.  xhci_init()                         │  - Reset/start controller; enumerate and arm HID
-│ 14.  btrfs_init()                        │  - Register Btrfs; no root mount
-│ 15.  devfs_init(), register DevFS/MemFS  │  - Mount at /dev and /mem
-│ 16.  measured_boot_init()                │  - UEFI log validation, PCR 8 extension, read-only /sys report
-│ 17.  IRQ0/IRQ1 handlers, keyboard_init() │  - IRQs still masked at the PIC
-│ 18.  timer_init(); LAPIC timer if ready  │  - PIT ~100 Hz, or LAPIC at 100 Hz
-│ 19.  time_init()                         │  - Anchor UTC wall clock from the CMOS RTC
-│ 20.  display_front_page()                │  - Framebuffer splash (VGA fallback)
-│ 21.  scheduler_bootstrap()               │  - Signal, CoW, KGDB and the task set
-│ 22.  Unmask IRQ0 (PIT only) and IRQ1     │  - Default profile starts the shell
+│ 14.  net_init()                          │  - Optional polled e1000 and G14 network stack
+│ 15.  btrfs_init()                        │  - Register Btrfs; no system-root mount
+│ 16.  devfs_init(), register DevFS/MemFS  │  - Mount at /dev and /mem
+│ 17.  measured_boot_init(), user archive  │  - UEFI log; register curated /bin archive
+│ 18.  persist_mount() (VM_STORAGE only)   │  - Optional data volume at /persist
+│ 19.  IRQ0/IRQ1 handlers, keyboard_init() │  - IRQs remain masked until scheduler setup
+│ 20.  timer_init(); LAPIC timer if ready  │  - PIT ~100 Hz, or LAPIC at 100 Hz
+│ 21.  time_init()                         │  - Anchor UTC wall clock from the CMOS RTC
+│ 22.  display_front_page()                │  - Framebuffer splash (VGA fallback)
+│ 23.  scheduler_bootstrap()               │  - Test tasks, /persist/init, or shell
 └──────────────────────────────────────────┘
 ```
 
@@ -297,7 +298,13 @@ contract v3. BIOS leaves the TCG2 log fields empty.
 | `counter` | 10 | Kernel | Counter display task |
 | `shell` | 30 | Kernel | Interactive shell; the first started task in the normal profile |
 | `vmtime` | 35 | Kernel | `VM_TIME_TEST=1` clock self-test; reports and then idles |
+| `nettest` | 36 | Kernel | `NET_TEST=1` G14 self-test; polls for the host-forwarded UDP echo |
 | embedded image | 5 normally / 40 in test | User (ring 3) | `hello` normally, `hello` at 40 for `make test`, or `mtest`/`stest` at 40 in the memory/scheduler profiles. Created in every profile, but started first only in the test profiles. |
+
+With `VM_STORAGE=1`, a valid `/persist/init` ELF is loaded from the persistent
+data volume and started before the shell. If the volume or init program is
+missing or rejected, boot falls back to the shell. This profile does not make
+`/persist` the system root.
 
 `task_sleep_ms()` converts milliseconds to a rounded-up 100 Hz tick deadline.
 `make scheduler-test` verifies deadline wakeup, nanosleep rounding and bounds,
@@ -715,9 +722,12 @@ the bottom guard page. Other out-of-range fault cases are not separately tested.
 - `vfs_init()` initializes the VFS tables.
 - DevFS is mounted at `/dev`; MemFS is mounted at `/mem`.
 - `btrfs_init()` registers the Btrfs filesystem type but normal boot does not mount
-  it as the root filesystem.
-- Pipe syscalls use VFS descriptor routing; ordinary disk-backed file operations
-  are not covered by the current QEMU integration test.
+  it as the system root. With `VM_STORAGE=1`, the separate NovaT-extended Btrfs
+  data disk is mounted at `/persist`; this is not a general root-mount path.
+- The packaged `/bin` archive is registered during boot. Pipe syscalls use VFS
+  descriptor routing, and the Btrfs test gates exercise disk-backed file reads and
+  writes on disposable fixtures; a general-purpose persistent root remains
+  unimplemented.
 
 ### 7.2 Btrfs Read Path
 
@@ -738,6 +748,9 @@ For each extent:
   - Inline: copy from leaf
   - Regular: read disk sectors (block cache)
 ```
+
+`make btrfs-test` verifies this path against a real-format fixture, including
+tree navigation, VFS `ls`/`cat`/`stat`, and metadata/data checksum rejection.
 
 ### 7.3 Btrfs Writable Data Path (S3)
 
@@ -768,9 +781,12 @@ btrfs_sync()  — synchronous writes already crossed the journal commit point
 ```
 
 The Btrfs parser and VFS adapter are present, but a normal boot does not mount a
-Btrfs volume as root. The S3 data path is verified on a disposable `NVTALLOC`
-fixture with `make btrfs-data-test`; whole-file rewrites are limited to 128 KiB,
-the extent tree is not updated, and physical-media durability is unverified.
+Btrfs volume as the system root. The optional G12 `/persist` volume is a separate
+NovaT-extended data disk. S2–S4 writes are verified on disposable `NVTALLOC`
+fixtures; whole-file rewrites are limited to 128 KiB, the extent tree is not
+updated, the journal is not a Btrfs log tree, and physical-media durability is
+unverified. Images modified through this path are not claimed to be generally
+interoperable with other Btrfs implementations.
 
 ### 7.4 Btrfs Durability (S4)
 
@@ -913,7 +929,9 @@ with no disk still reaches the shell (`make storage-absent-test`). `make storage
 boots the ATA path on `pc` and the AHCI path on `q35`, reads and writes fixture
 sectors (including transfers above the 256-sector command limit), checks the block
 cache, and verifies on the host that the read-only fixture region is unchanged.
-Physical disks, hotplug, and Btrfs reads are not covered.
+Physical disks and storage hotplug are not covered. Btrfs reads are tested by
+`make btrfs-test`; writable metadata, data, and crash recovery are tested by the
+S2–S4 gates against disposable NovaT-extended fixtures, not physical media.
 
 ### 9.2 Character Devices
 
@@ -981,14 +999,12 @@ the host bridge, VGA device, and an injected `pci-testdev`; `make acpi-test`
 validates the parser against host-side synthetic and malformed tables.
 
 NVMe is a PCI probe stub with no I/O path. `kernel/drivers/xhci.c` resets and
-starts the xHCI controller, runs polled command and event rings, resets root
-ports, and enumerates attached devices through device/configuration descriptors
-and `SET_CONFIGURATION`. A boot-protocol HID keyboard is switched to boot mode,
-configured with an interrupt-IN endpoint, and polled; `kernel/drivers/usbhid.c`
-translates reports into the shared keyboard ring, and `make usb-test` injects
-`help` to prove the path reaches the shell. Report-protocol HID, hubs, and USB
-mass storage are not implemented yet, so USB storage remains unusable by the
-storage stack. There is no i915 or HDA driver in the current source tree.
+starts the xHCI controller, runs polled command and event rings, and enumerates
+root-port devices and hub children. `kernel/drivers/usbhid.c` handles
+report-protocol keyboard input; `kernel/drivers/usbmsc.c` provides BOT/SCSI mass
+storage. `make usb-test` verifies keyboard input, storage I/O, and hotplug on
+QEMU `q35`. Physical and non-`q35` USB controllers are unverified. There is no
+i915 or HDA driver in the current source tree.
 
 ### 9.5 TPM 2.0 and Measured Boot
 
@@ -1014,6 +1030,18 @@ firmware → loader → kernel event ordering, the shell dump, and PCR 8
 reproducibility across fresh TPM states. BIOS has no EFI TCG2 event log, and
 physical firmware/TPM behavior remains unverified. TPM absence is non-fatal, but
 without a usable TPM the kernel cannot extend PCR 8.
+
+### 9.6 VM Networking
+
+`kernel/drivers/e1000.c` supports the QEMU Intel 82540EM e1000 profile. The
+kernel-side stack in `kernel/net/` polls the device and implements static IPv4
+and IPv6 configuration, ARP/NDP, ICMP/ICMPv6, and UDP. `make vm-network-test`
+boots `pc` and `q35`, checks optional-NIC handling, gateway/echo behavior, shell
+diagnostics, and IPv4 UDP traffic forwarded from the host.
+
+This is a narrow VM networking path, not a general network stack. TCP, DHCP,
+DNS, a user socket API, IPv6 gateway connectivity, physical NICs, and other VM
+NIC models are not verified.
 
 ---
 
@@ -1168,6 +1196,11 @@ typedef struct {
 | `USERMODE_TEST=1` | 0 | Boot embedded `hello` in ring 3 (used by `make test`) |
 | `MEMORY_TEST=1` | 0 | Boot the allocator/NX/CoW/OOM fault-injection image |
 | `SCHEDULER_TEST=1` | 0 | Boot the embedded scheduler stress program |
+| `VM_STORAGE=1` | 0 | Mount the optional second raw IDE data volume at `/persist` and launch its valid `/persist/init` |
+| `VM_STORAGE_TEST=1` | 0 | Add G12 persistence and recovery assertions for `make vm-storage-test` |
+| `VM_TIME_TEST=1` | 0 | Add the G13 clock self-test task for `make vm-time-test` |
+| `VM_TIME_TEST_RTC_FAULT=1` | 0 | Simulate unavailable RTC input for the G13 fallback image |
+| `NET_TEST=1` | 0 | Add G14 e1000 networking self-test for `make vm-network-test` |
 | `INTERRUPT_TEST=1` | 0 | Add boot-time exception and spurious-IRQ self-tests |
 | `INTERRUPT_STRESS_SECONDS` | 60 | Timer-stress window for `make interrupt-test` |
 | `STORAGE_TEST=1` | 0 | Boot the storage fixture self-test |
@@ -1197,6 +1230,8 @@ make memory-test       # Allocator, NX/W^X and controlled-OOM fault injection
 make scheduler-test    # Timer preemption, wakeups and a 60 s stress run
 make storage-test      # pc ATA PIO/DMA + q35 AHCI + block cache
 make storage-absent-test # Diskless boot must still reach the shell
+make vm-lifecycle-test # Guest reboot/shutdown and optional-device fallback
+make vm-storage-test   # G12 persistent /persist data volume and recovery
 make uefi-image        # Build UEFI removable-media image
 make uefi-smoke-test   # Boot UEFI image under OVMF
 make uefi-map-test     # Fault-injected UEFI loader rejection/recovery
@@ -1208,6 +1243,10 @@ make toolchain-lock-check # Verify toolchain.lock against the environment
 make versions          # Record commit/toolchain provenance in build/log/versions.txt
 make headers-check     # Verify local C/C-header includes resolve in the current layout
 ```
+
+`make vm-lifecycle-test` and `make vm-storage-test` are active local gates but
+are not currently listed as CI jobs. The complete CI mapping and host-dependent
+coverage are maintained in [ROADMAP.md](./ROADMAP.md#ci-test-coverage-mapping).
 
 ### 11.3 Embedded Hello ELF Flow
 
@@ -1309,7 +1348,7 @@ kernel/
 
 user_prog/
 ├── libc/libc.c/.h              User-space libc (distinct from kernel/lib/libc.c)
-├── Makefile                    Builds standalone binaries; not packaged into os.img
+├── Makefile                    Builds standalone binaries; only a curated subset is packaged into os.img
 ├── hello.c                     Example user program (embedded into kernel image)
 ├── fibonacci.c                 Example user program
 ├── test.c                      Example user program
@@ -1370,9 +1409,11 @@ See [STATUS_MATRIX.md](./STATUS_MATRIX.md#what-the-tests-do-not-establish) for t
 
 ## 14. Security Testing Matrix
 
-See [ROADMAP.md](./ROADMAP.md#security-testing-matrix) for planned security test gates.
+See [ROADMAP.md](./ROADMAP.md#security-testing-matrix) for active and planned
+security gates, and [STATUS_MATRIX.md](./STATUS_MATRIX.md) for the evidence and
+current verified/unverified boundary.
 
-**Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. All gates run in CI under TCG before physical validation.
+**Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. CI runs a defined subset of the QEMU/TCG gates; active local and host-dependent gates are not all CI jobs. Use the roadmap for gate coverage and the status matrix for current evidence.
 
 ---
 
@@ -1426,6 +1467,7 @@ See [ROADMAP.md](./ROADMAP.md#change-advisory-and-rollback-process) for change m
 
 | Date | Changes |
 | ---------- | ------- |
+| 2026-12-08 | Synced the boot flow and subsystem descriptions with G12/G13/G14: optional `/persist` data-volume mount and init launch, RTC-backed time, and the polled e1000 network stack; corrected current Btrfs, USB, and packaged-user-program coverage claims and listed the active local VM gates. |
 | 2026-12-08 | Documented the P5/G13 guest clock: CMOS RTC wall-clock anchoring, tick-based monotonic time, `CLOCK_REALTIME` failure without an RTC, the `date`/`timecheck` interface, and the `make vm-time-test` gate; added the boot step, `vmtime` task, and source-map entries. |
 | 2026-12-06 | Documented the T1 TPM TIS/CRB driver, UEFI T2 measured-boot flow and G8b/G9 gates; corrected the boot sequence, source map, and UEFI/physical verification boundaries. |
 | 2026-11-28 | Synced with ROADMAP.md and STATUS_MATRIX.md: added Security Testing Matrix section, Crash Recovery Plan, CI Test Coverage Mapping table, Deferred Features Tracking table, Change Advisory and Rollback Process sections, expanded Known Limitations to reference S4 durability status and security deferred items (T0-T2), documenting sync with ROADMAP.md changes |
