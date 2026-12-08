@@ -259,7 +259,7 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
             for (uint32_t i = 0; i < size; i++) {
                 extern char keyboard_getchar(void);
                 buf[i] = keyboard_getchar();
-                if (buf[i] == '\r') {
+                if (buf[i] == '\r' || buf[i] == '\n') {
                     buf[i] = '\n';
                     return (int)(i + 1);
                 }

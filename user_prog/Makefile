@@ -24,7 +24,16 @@ mkdirs:
 
 .PHONY: all clean
 
-all: $(PROGRAMS)
+all: $(PROGRAMS) $(BUILD_DIR)/dynhello
+
+# U1 no-libc ET_DYN smoke executable. Keep it separate from the static
+# user-program rule so the artifact retains PT_DYNAMIC/RELA metadata.
+$(BUILD_DIR)/dynhello: dynhello.c | mkdirs
+	@echo "[CC] Linking dynamic PIE: dynhello.c"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+	  -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: dynhello (ET_DYN)"
 
 # Generic build rule for user programs
 define BUILD_PROGRAM

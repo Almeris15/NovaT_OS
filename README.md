@@ -39,13 +39,23 @@ has not been verified.
   are implemented; IPv6 gateway connectivity is not yet asserted by the gate.
   Networking is kernel-only and polled; TCP, DHCP/DHCPv6, DNS, and physical NICs
   are not covered.
+- `make u1-test` verifies the initial U1 ET_DYN loader path with a no-libc PIE
+  and `R_X86_64_RELATIVE` relocation, plus anonymous `mmap`, `mprotect`, and
+  `munmap`. Dynamic interpreter (`ld.so`), imported libraries, `dlopen`, and
+  file-backed `MAP_SHARED` remain unfinished.
+- `make vm-userland-test` builds a static userland profile with `/bin/editor`
+  and `/bin/fileutil`, saves and copies a text file on a disposable `/persist`
+  volume, cold-boots, and verifies the copied bytes on the host. This G16 slice
+  does not yet verify missing/full/read-only media errors or shell recovery
+  after a user program exits.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
   `make tpm-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`,
-  `make vm-network-test`, and `make secureboot-test`; each run records its tool
+  `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and
+  `make secureboot-test`; each run records its tool
   versions and git commit in
   `build/log/versions.txt`.
 
@@ -165,6 +175,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make vm-matrix-test` | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent. |
 | `make vm-lifecycle-test` | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test. |
 | `make vm-storage-test` | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability. |
+| `make vm-userland-test` | G16 partial userland test: packaged static editor saves a file, fileutil copies it after cold boot, and the host verifies copied bytes on a disposable writable Btrfs fixture. |
 | `make vm-time-test` | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |

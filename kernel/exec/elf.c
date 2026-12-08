@@ -98,6 +98,280 @@ static int copy_to_address_space(page_table_t* page_table, uint64_t dest,
     return 0;
 }
 
+static int elf_vaddr_file_range(const elf64_hdr_t* hdr, const uint8_t* image,
+                                size_t image_size, uint64_t vaddr,
+                                uint64_t size, uint64_t* file_offset) {
+    for (uint32_t i = 0; i < hdr->e_phnum; i++) {
+        const uint8_t* raw = image + hdr->e_phoff +
+                             (uint64_t)i * hdr->e_phentsize;
+        const elf64_phdr_t* ph = (const elf64_phdr_t*)raw;
+        if (ph->p_type != PT_LOAD || vaddr < ph->p_vaddr) continue;
+        uint64_t delta = vaddr - ph->p_vaddr;
+        if (delta > ph->p_filesz || size > ph->p_filesz - delta) continue;
+        if (ph->p_offset > image_size ||
+            delta > image_size - ph->p_offset ||
+            size > image_size - ph->p_offset - delta) return -1;
+        *file_offset = ph->p_offset + delta;
+        return 0;
+    }
+    return -1;
+}
+
+typedef struct {
+    uint64_t strtab, strsz, symtab, hash;
+    uint64_t syment;
+    uint64_t rela, relasz, relaent, jmprel, pltrelsz, pltrel;
+    uint64_t rel, relsz, textrel;
+    uint64_t needed[4];
+    uint32_t needed_count;
+    uint32_t symbol_count;
+} elf_dynamic_info_t;
+
+static int elf_dynamic_info(const elf64_hdr_t* hdr, const uint8_t* image,
+                            size_t image_size, elf_dynamic_info_t* out);
+
+static int elf_apply_pie_relative_relocations(const elf64_hdr_t* hdr,
+                                               const uint8_t* image,
+                                               size_t image_size,
+                                               page_table_t* page_table,
+                                               uint64_t load_bias) {
+    const elf64_phdr_t* dynamic_ph = NULL;
+    for (uint32_t i = 0; i < hdr->e_phnum; i++) {
+        const elf64_phdr_t* ph = (const elf64_phdr_t*)
+            (image + hdr->e_phoff + (uint64_t)i * hdr->e_phentsize);
+        if (ph->p_type == PT_DYNAMIC) {
+            dynamic_ph = ph;
+            break;
+        }
+    }
+    if (!dynamic_ph) return 0;
+    if (dynamic_ph->p_filesz < sizeof(elf64_dyn_t) ||
+        dynamic_ph->p_filesz > image_size ||
+        dynamic_ph->p_offset > image_size - dynamic_ph->p_filesz) {
+        serial_puts("[elf] Invalid PT_DYNAMIC bounds\n");
+        return -1;
+    }
+
+    uint64_t rela_vaddr = 0;
+    uint64_t rela_size = 0;
+    uint64_t rela_entry = sizeof(elf64_rela_t);
+    int terminated = 0;
+    const elf64_dyn_t* entries =
+        (const elf64_dyn_t*)(image + dynamic_ph->p_offset);
+    uint64_t count = dynamic_ph->p_filesz / sizeof(*entries);
+    for (uint64_t i = 0; i < count; i++) {
+        switch (entries[i].d_tag) {
+        case DT_NULL:
+            terminated = 1;
+            i = count;
+            break;
+        case DT_RELA: rela_vaddr = entries[i].d_un.d_ptr; break;
+        case DT_RELASZ: rela_size = entries[i].d_un.d_val; break;
+        case DT_RELAENT: rela_entry = entries[i].d_un.d_val; break;
+        default: break;
+        }
+    }
+    if (!terminated) {
+        serial_puts("[elf] Unterminated PT_DYNAMIC\n");
+        return -1;
+    }
+    elf_dynamic_info_t dynamic_info;
+    if (elf_dynamic_info(hdr, image, image_size, &dynamic_info) != 0) {
+        serial_puts("[elf] Invalid dynamic metadata bounds\n");
+        return -1;
+    }
+    if (dynamic_info.needed_count != 0 || dynamic_info.jmprel != 0) {
+        serial_puts("[elf] Shared-library dependencies/PLT relocations require ld.so\n");
+        return -1;
+    }
+    if (rela_size == 0) return 0;
+    if (rela_entry != sizeof(elf64_rela_t) ||
+        rela_size % sizeof(elf64_rela_t) != 0) {
+        serial_puts("[elf] Unsupported RELA table format\n");
+        return -1;
+    }
+    uint64_t rela_offset;
+    if (elf_vaddr_file_range(hdr, image, image_size, rela_vaddr, rela_size,
+                             &rela_offset) != 0) {
+        serial_puts("[elf] DT_RELA is outside file-backed PT_LOAD data\n");
+        return -1;
+    }
+    const elf64_rela_t* rela =
+        (const elf64_rela_t*)(image + rela_offset);
+    for (uint64_t i = 0; i < rela_size / sizeof(*rela); i++) {
+        uint32_t type = ELF64_R_TYPE(rela[i].r_info);
+        uint32_t symbol = (uint32_t)ELF64_R_SYM(rela[i].r_info);
+        if (rela[i].r_offset >= ELF_USER_ADDRESS_LIMIT - load_bias ||
+            sizeof(uint64_t) > ELF_USER_ADDRESS_LIMIT -
+                (load_bias + rela[i].r_offset)) {
+            serial_puts("[elf] Relocation target exceeds user address space\n");
+            return -1;
+        }
+        uint64_t target = load_bias + rela[i].r_offset;
+        uint64_t value;
+        if (type == R_X86_64_NONE) continue;
+        if (type == R_X86_64_RELATIVE && symbol == 0) {
+            if (rela[i].r_addend >= 0) {
+                uint64_t addend = (uint64_t)rela[i].r_addend;
+                if (addend >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+                    serial_puts("[elf] Relative relocation value overflows\n");
+                    return -1;
+                }
+                value = load_bias + addend;
+            } else {
+                uint64_t magnitude = (uint64_t)(-(rela[i].r_addend + 1)) + 1;
+                if (magnitude > load_bias) {
+                    serial_puts("[elf] Relative relocation value underflows\n");
+                    return -1;
+                }
+                value = load_bias - magnitude;
+            }
+        } else if (symbol != 0 &&
+                   (type == R_X86_64_64 || type == R_X86_64_GLOB_DAT ||
+                    type == R_X86_64_JUMP_SLOT)) {
+            if (symbol >= dynamic_info.symbol_count ||
+                dynamic_info.symtab == 0 ||
+                dynamic_info.syment != sizeof(elf64_sym_t)) {
+                serial_puts("[elf] Relocation symbol index is invalid\n");
+                return -1;
+            }
+            uint64_t symoff;
+            if (elf_vaddr_file_range(hdr, image, image_size,
+                    dynamic_info.symtab + (uint64_t)symbol * sizeof(elf64_sym_t),
+                    sizeof(elf64_sym_t), &symoff) != 0) {
+                serial_puts("[elf] Relocation symbol lies outside file data\n");
+                return -1;
+            }
+            const elf64_sym_t* sym = (const elf64_sym_t*)(image + symoff);
+            if (sym->st_shndx == 0 &&
+                ELF64_ST_BIND(sym->st_info) == STB_WEAK) {
+                value = 0;
+            } else if (sym->st_shndx == 0 ||
+                       sym->st_value >= ELF_USER_ADDRESS_LIMIT - load_bias) {
+                serial_puts("[elf] Undefined dynamic symbol requires a shared library\n");
+                return -1;
+            } else {
+                value = load_bias + sym->st_value;
+            }
+            if (type == R_X86_64_64) {
+                if (rela[i].r_addend >= 0) {
+                    uint64_t addend = (uint64_t)rela[i].r_addend;
+                    if (addend > UINT64_MAX - value) return -1;
+                    value += addend;
+                } else {
+                    uint64_t magnitude =
+                        (uint64_t)(-(rela[i].r_addend + 1)) + 1;
+                    if (magnitude > value) return -1;
+                    value -= magnitude;
+                }
+            }
+        } else {
+            serial_printf("[elf] Unsupported dynamic relocation type=%u sym=%u\n",
+                          type, symbol);
+            return -1;
+        }
+        if (copy_to_address_space(page_table, target, &value,
+                                  sizeof(value)) != 0) {
+            serial_puts("[elf] Relocation target is unmapped\n");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    uint8_t* bytes;
+    size_t size;
+    uint64_t bias;
+    elf64_hdr_t* hdr;
+    elf_dynamic_info_t dynamic;
+} elf_loaded_library_t;
+
+static int elf_dynamic_info(const elf64_hdr_t* hdr, const uint8_t* image,
+                            size_t image_size, elf_dynamic_info_t* out) {
+    memset(out, 0, sizeof(*out));
+    out->relaent = sizeof(elf64_rela_t);
+    out->pltrel = DT_RELA;
+    const elf64_phdr_t* dyn_ph = NULL;
+    for (uint32_t i = 0; i < hdr->e_phnum; i++) {
+        const elf64_phdr_t* ph = (const elf64_phdr_t*)
+            (image + hdr->e_phoff + (uint64_t)i * hdr->e_phentsize);
+        if (ph->p_type == PT_DYNAMIC) { dyn_ph = ph; break; }
+    }
+    if (!dyn_ph) return 0;
+    if (dyn_ph->p_offset > image_size ||
+        dyn_ph->p_filesz > image_size - dyn_ph->p_offset ||
+        dyn_ph->p_filesz < sizeof(elf64_dyn_t)) return -1;
+    const elf64_dyn_t* d = (const elf64_dyn_t*)(image + dyn_ph->p_offset);
+    uint64_t n = dyn_ph->p_filesz / sizeof(*d);
+    int ended = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        if (d[i].d_tag == DT_NULL) { ended = 1; break; }
+        switch (d[i].d_tag) {
+        case DT_STRTAB: out->strtab = d[i].d_un.d_ptr; break;
+        case DT_STRSZ: out->strsz = d[i].d_un.d_val; break;
+        case DT_SYMTAB: out->symtab = d[i].d_un.d_ptr; break;
+        case DT_SYMENT: out->syment = d[i].d_un.d_val; break;
+        case DT_HASH: out->hash = d[i].d_un.d_ptr; break;
+        case DT_RELA: out->rela = d[i].d_un.d_ptr; break;
+        case DT_RELASZ: out->relasz = d[i].d_un.d_val; break;
+        case DT_RELAENT: out->relaent = d[i].d_un.d_val; break;
+        case DT_REL: out->rel = d[i].d_un.d_ptr; break;
+        case DT_RELSZ: out->relsz = d[i].d_un.d_val; break;
+        case DT_TEXTREL: out->textrel = 1; break;
+        case DT_JMPREL: out->jmprel = d[i].d_un.d_ptr; break;
+        case DT_PLTRELSZ: out->pltrelsz = d[i].d_un.d_val; break;
+        case DT_PLTREL: out->pltrel = d[i].d_un.d_val; break;
+        case DT_NEEDED:
+            if (out->needed_count >= 4) return -1;
+            out->needed[out->needed_count++] = d[i].d_un.d_val;
+            break;
+        default: break;
+        }
+    }
+    if (!ended) return -1;
+    uint64_t strtab_offset = 0;
+    if (out->strsz && (out->strtab == 0 ||
+        elf_vaddr_file_range(hdr, image, image_size, out->strtab,
+                             out->strsz, &strtab_offset) != 0)) return -1;
+    for (uint32_t i = 0; i < out->needed_count; i++) {
+        uint64_t name = out->needed[i];
+        if (name >= out->strsz) return -1;
+        uint64_t j = name;
+        while (j < out->strsz && image[strtab_offset + j] != 0) j++;
+        if (j == out->strsz || j == name) return -1;
+    }
+    if (out->hash &&
+        elf_vaddr_file_range(hdr, image, image_size, out->hash, 8, &n) != 0)
+        return -1;
+    if (out->hash) {
+        uint64_t hash_offset;
+        if (elf_vaddr_file_range(hdr, image, image_size, out->hash, 8,
+                                 &hash_offset) != 0) return -1;
+        const uint32_t* hash = (const uint32_t*)(image + hash_offset);
+        out->symbol_count = hash[1];
+        uint64_t table_bytes = 8ULL +
+            4ULL * ((uint64_t)hash[0] + (uint64_t)hash[1]);
+        if (table_bytes < 8 ||
+            elf_vaddr_file_range(hdr, image, image_size, out->hash,
+                                 table_bytes, &n) != 0) return -1;
+    }
+    if (out->symtab && (out->syment != sizeof(elf64_sym_t) ||
+        !out->strtab || !out->strsz)) return -1;
+    if (out->rela && (out->relaent != sizeof(elf64_rela_t) ||
+        out->relasz % sizeof(elf64_rela_t) != 0 ||
+        elf_vaddr_file_range(hdr, image, image_size, out->rela,
+                             out->relasz, &n) != 0)) return -1;
+    if (out->jmprel && (out->pltrel != DT_RELA ||
+        out->pltrelsz % sizeof(elf64_rela_t) != 0 ||
+        elf_vaddr_file_range(hdr, image, image_size, out->jmprel,
+                             out->pltrelsz, &n) != 0)) return -1;
+    /* REL and text relocations are intentionally unsupported: the loader
+     * only mutates writable, mapped targets through the checked RELA path. */
+    if (out->rel || out->relsz || out->textrel) return -1;
+    return 0;
+}
+
 /* Minimal ELF loader: parse header, load PT_LOAD segments, set entry point */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
     if (!task || !entry_out) {
@@ -528,6 +802,15 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         if (phdr->p_offset <= hdr->e_phoff && hdr->e_phoff < phdr->p_offset + phdr->p_filesz) {
             phdr_vaddr = seg_vaddr + (hdr->e_phoff - phdr->p_offset);
         }
+    }
+
+    /* Relocate the intentionally supported self-contained ET_DYN subset.
+     * Symbol imports and DT_NEEDED libraries are handled by the U1 runtime
+     * linker; this kernel bootstrap applies only architecture-relative RELA
+     * entries, which are sufficient for no-dependency PIE images. */
+    if (elf_apply_pie_relative_relocations(
+            hdr, buf, size, (page_table_t*)task->page_table, load_bias) != 0) {
+        return -1;
     }
 
     if (!entry_is_executable) {

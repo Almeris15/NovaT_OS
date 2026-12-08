@@ -52,7 +52,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
       - [Recovery Procedure](#recovery-procedure)
   - [U — Userland](#u--userland)
     - [U0 — Static user model](#u0--static-user-model)
-    - [U1 — Dynamic linking (deferred start)](#u1--dynamic-linking-deferred-start)
+    - [U1 — Dynamic linking (active)](#u1--dynamic-linking-active)
     - [U2 — Usable console userland](#u2--usable-console-userland)
   - [H — Hardware compatibility](#h--hardware-compatibility)
     - [H0 — First reference machine](#h0--first-reference-machine)
@@ -258,7 +258,7 @@ Parallel work:
 | G12 VM boot and persistent data disk | `make vm-storage-test` | Active | Mount a separate raw IDE volume at `/persist`, launch `/persist/init` in ring 3, persist data across reboot/cold boot/backup copy, and reject missing, corrupt, or version-mismatched media without modification |
 | G13 VM clock and time | `make vm-time-test` | Active | CMOS RTC wall clock anchored at boot and advanced by the tick, monotonic time, shell/ring-3 time reads on `pc` and `q35`, and an invalid-RTC image that boots with the wall clock disabled |
 | G14 VM networking | `make vm-network-test` | Active | Intel e1000 on `pc`/`q35`, static IPv4/IPv6 configuration, ARP/ICMP IPv4 gateway reachability, UDP echo through hostfwd, shell diagnostics, and graceful no-NIC boot; IPv6 gateway connectivity remains unverified |
-| G15 VM release/install workflow | Planned: `make vm-release-test` | Planned | Documented image formats and disk creation, install/first boot, upgrade, rollback, and backup/restore on disposable VM images |
+| G15 VM release/install workflow | Planned: `make vm-release-test` | Planned | QEMU q35/OVMF/TCG release bundle, separate raw boot and `/persist` data disks, manifest verification, safe host-managed install/upgrade/rollback, and complete stopped-VM backup/restore |
 | G16 Usable console userland | Planned: `make vm-userland-test` | Planned | Shell-centered user experience with basic file editing/copying and documented build/package/run workflow for user programs |
 
 CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G14, and the K2b phase-2 USB
@@ -444,26 +444,35 @@ See `docs/reference/TIME.md`.
 
 **State:** Planned. Boot images are built and tested, but there is no complete,
 versioned install/upgrade/backup/rollback workflow for a persistent guest system.
+The implementation baseline is selected in
+[VM_RELEASE.md](reference/VM_RELEASE.md): QEMU `q35`/OVMF/TCG with a replaceable
+64 MiB FAT16 UEFI boot image and a separate raw NovaT data disk mounted at
+`/persist`. The 128 MiB data-disk target is a design choice, not yet verified;
+the existing G12 gate proves only its 32 MiB fixture size.
 
-- [ ] Define supported distributable artifacts and formats (BIOS/UEFI images,
-  virtual disk layout, signatures, checksums, and version identification).
-- [ ] Document initial VM disk creation and installation/first boot without
-  risking unrelated host disks.
-- [ ] Define upgrade and rollback behavior that preserves user data and provides
-  a recovery path if an upgrade fails.
-- [ ] Document backup and restore, including what state must be saved and how to
-  verify a restored guest. Include both the boot/system artifact and every
-  persistent data volume in the recovery procedure; a copy of `/persist` alone
-  is not a complete guest backup.
-- [ ] Add `make vm-release-test` (G15) against disposable VM images to exercise
-  artifact verification, install, upgrade, rollback, and backup/restore.
+- [x] Select the reference profile and two-disk layout: replaceable UEFI boot
+  image, separate NovaT `/persist` data image, and per-VM OVMF variable store.
+- [x] Select a semantic version plus manifest/SHA-256 integrity contract; do not
+  use the QEMU Secure Boot test key to make a release-authenticity claim.
+- [x] Define safe host-managed install, stopped-VM upgrade and rollback, and
+  complete backup/restore of system image, every persistent volume, firmware
+  state, and VM configuration in `docs/reference/VM_RELEASE.md`.
+- [ ] Implement bundle and data-image creation/verification with overwrite
+  refusal and support for the selected 128 MiB data-disk geometry.
+- [ ] Add `make vm-release-test` (G15) against disposable UEFI VM images to
+  exercise manifest rejection, install, upgrade, rollback, backup, and restore.
+- [ ] Decide whether to distribute signed manifests and define an offline
+  release-key provisioning and verification process before making publisher
+  authenticity claims.
 
 **Acceptance:** A fresh VM can be created from the documented artifacts, upgraded
 without losing user data, rolled back after a failed update, and restored from a
 verified backup that includes all required boot and persistent-data artifacts.
 The initial upgrade/rollback procedure may be host-managed while the VM is
 stopped; it must state the required ordering and recovery steps. G15 remains
-planned until the workflow and test target exist.
+planned until the selected 128 MiB data image is verified, the workflow and test
+target exist, and all G15 checks pass. See
+[`docs/reference/VM_RELEASE.md`](reference/VM_RELEASE.md).
 
 ### Security Testing Matrix
 
@@ -839,38 +848,51 @@ delivery. `make u0-test` additionally rejects a zero-length ELF (the shell must
 keep running) and launches the same binary by bare name (`exec u0test alpha beta
 bare`) to cover `PATH` resolution.
 
-### U1 — Dynamic linking (deferred start)
+### U1 — Dynamic linking (active)
 
-**State:** Deferred; `user_prog/ldso` and `test_dlopen.c` exist as experiments only.
+**State:** In progress. The kernel now applies checked `R_X86_64_RELATIVE`
+RELA relocations for self-contained ET_DYN images loaded from the embedded
+archive. `make u1-test` launches a no-libc PIE and exercises `mmap`,
+`mprotect`, and `munmap`. This is a bootstrap slice, not completed dynamic
+linking: the interpreter and symbol/library loading remain unfinished.
 
-- [ ] ET_DYN loader, dynamic sections, and relocations.
-- [ ] mmap MAP_SHARED, mprotect, munmap.
-- [ ] ld.so integration and a dlopen test.
+- [x] Load ET_DYN at a fixed user load bias and apply bounded
+  `R_X86_64_RELATIVE` RELA entries for a self-contained PIE.
+- [x] Exercise anonymous `mmap`, `mprotect`, and `munmap` from the PIE gate.
+- [ ] Resolve dynamic symbols and `DT_NEEDED` shared libraries, including
+  supported x86-64 relocation types.
+- [ ] Implement file-backed `MAP_SHARED` semantics and test shared mappings.
+- [ ] Integrate `PT_INTERP` with `ld.so`, and implement/test `dlopen`, `dlsym`,
+  and `dlclose`.
 
-**Acceptance:** A dynamically linked hello runs; static remains the default and the
-release model.
+**Acceptance:** A dynamically linked hello runs through `ld.so`, a `dlopen`
+test resolves and calls a symbol from a shared object, and the shared-mapping
+tests pass; static remains the default and release model.
 
 ### U2 — Usable console userland
 
-**State:** Planned. The shell and static `exec` path are implemented, but the
-roadmap has not decided whether the shell is the intended product interface or
-an initial bootstrap for a fuller user environment. This milestone chooses a
-shell-centered, no-GUI baseline unless a later scope decision says otherwise.
+**State:** In progress. The shell provides `ls`, `cat`, `stat`, `touch`, `mkdir`,
+`mv`, `rm`, and `exec`; static userland now has functioning file creation and
+truncation through `openat`, an editor and copy utility, plus standard input from
+the console TTY. The `make vm-userland-test` G16 slice verifies editor save,
+fileutil copy, and cold-boot persistence on a disposable Btrfs volume.
 
-- [ ] Provide basic file operations from userland: inspect/list, copy, move,
-  remove, and edit text files on the persistent root.
-- [ ] Add a small text editor suitable for configuration and source files.
-- [ ] Document how to build a user program, package/install it in the guest image,
-  and launch it with arguments/environment; distinguish host-side development
-  from guest-side tools.
-- [ ] Test these operations against persistent storage, including reboot
-  persistence and safe errors for missing/full/read-only media.
-- [ ] Add `make vm-userland-test` (G16) for command behavior, editor file save,
-  and build/package/launch documentation examples.
+- [x] Add a small line-oriented editor and file-copy utility.
+- [x] Document the static build/package/launch flow; static linking remains
+  the supported user-program model.
+- [x] Add `make vm-userland-test` for editor save, copy, and persistence.
+- [ ] Complete userland listing/move/remove commands (currently shell builtins),
+  test them as part of the end-to-end userland gate, and exercise safe errors
+  on missing/full/read-only media.
+- [ ] Keep the kernel shell runnable after a user program exits; the current
+  `exec` path replaces the shell task, so the G16 test uses separate boots for
+  the editor and copy utility.
+- [ ] Add an interactive userland directory-listing interface and complete
+  documented package/install examples for arbitrary user programs.
 
-**Acceptance:** A user can operate the shell, create and edit files, and build
-and run a documented static user program without a GUI. Dynamic linking remains
-deferred to U1.
+**Acceptance:** A user can operate the shell, create/edit/copy/move/remove files,
+and build/package/run a documented static user program without a GUI. The
+current G16 test is partial; dynamic linking remains separate U1 scope.
 
 ## H — Hardware compatibility
 
@@ -1181,6 +1203,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-08 | Prepared G15/P6 implementation baseline in `docs/reference/VM_RELEASE.md`: selected q35/OVMF/TCG, separate replaceable FAT16 UEFI boot image and raw `/persist` data disk, SHA-256 manifest, stopped-VM upgrade/rollback, and complete backup/restore including OVMF state/configuration. Marked the 128 MiB data geometry and signed-manifest key process as unverified/open implementation work; G15 remains planned. |
 | 2026-12-08 | Recorded completion of G12 as a persistent `/persist` data volume rather than a persistent system root, completion of G13, and selection and activation of the G14 e1000 network profile. G15/G16 remain planned. |
 | 2026-12-08 | Added personal-use outcome guidance and its relationship to G12, G15, G16, G14, and T3; corrected VM test coverage descriptions to distinguish local G11/G12 gates from current CI jobs; clarified that G15 backup/restore covers the boot artifact and all persistent data. |
 | 2026-12-06 | Implemented G11 `make vm-lifecycle-test`: guest reboot/shutdown on QEMU `pc` and `q35`, plus no-storage, no-TPM, and no-framebuffer shell fallback assertions. The QEMU shutdown profile uses `isa-debug-exit`; physical ACPI power-off is not claimed. |

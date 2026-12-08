@@ -61,6 +61,11 @@ Active gates:
   release-gate assertion. A no-NIC boot must report optional network absence
   and still reach the shell. Physical networking, TCP, DHCP/DHCPv6, DNS, and a
   user socket ABI are unverified/out of scope.
+- `make u1-test` launches an embedded no-libc ET_DYN image with a
+  `R_X86_64_RELATIVE` relocation and checks the output marker. That program also
+  exercises anonymous `mmap`, `mprotect`, and `munmap`. This verifies only the
+  self-contained PIE bootstrap; `PT_INTERP`/`ld.so`, symbol resolution,
+  `DT_NEEDED`, `dlopen`, and file-backed `MAP_SHARED` remain unimplemented.
 - `make memory-test` builds with `MEMORY_TEST=1` and boots a 64 MiB `pc` profile
   with SMEP exposed. The kernel allocator self-test must reject a duplicate frame
   free, a reserved-frame free, an invalid-frame free, and a kernel-heap OOM; the
@@ -188,7 +193,7 @@ specific path, not the subsystem as a whole.
 | VM persistent volume (S5/G12) | Yes | Yes | Yes (QEMU) | `make vm-storage-test` mounts a second raw IDE disk at `/persist`, installs `/persist/init` from the packaged `/bin/persist_init`, and requires that ring-3 init to run after the first boot, a guest reboot, a cold boot, and a copied backup image. The host verifies exact file contents and checksums, and missing, corrupt-superblock, and unsupported-allocator-version volumes must fall back to the shell without modification. This is a persistent data volume, not a persistent system root; there is no GPT discovery and no general Btrfs write interoperability. Physical media and power loss remain unverified. |
 | Guest clock / time (P5/G13) | Yes | Yes | Yes (QEMU) | The CMOS RTC is read once at boot (torn-read retry, BCD/binary, 12/24-hour, FADT century) and anchored as UTC; the 100 Hz tick provides monotonic time and advances the wall clock. `CLOCK_REALTIME` fails without a valid anchor while `CLOCK_MONOTONIC` always works. `make vm-time-test` covers `pc`, `q35`, the shell `date` command, ring-3 `/bin/timecheck`, and a fault-injected invalid-RTC boot. There is no NTP, timezone, paravirtual clock, RTC write, or physical-machine validation. |
 | DevFS | Yes | Yes | No | Initialized and mounted at `/dev`; device-node I/O is not asserted. |
-| VFS | Yes | Yes | Partial | Pipe descriptors are routed through VFS; ordinary filesystem operations are not covered. |
+| VFS | Yes | Yes | Partial | Userland uses VFS-backed `openat` create/truncate, read/write, rename, unlink, and fsync calls; fd 0 is console TTY input and ordinary file descriptors begin at 3. `make vm-userland-test` verifies editor save/copy and cold-boot persistence on a disposable mutable Btrfs volume. Full directory-entry delivery to user programs and missing/full/read-only-media error coverage remain outstanding. |
 | Syscall dispatch | Yes | Yes | Yes | Embedded user program exercises write, fork/wait, pipe, signal and exit paths. |
 | Syscall argument forwarding (4–6) | Yes | Yes | Yes | `make test` exercises all six arguments through anonymous `mmap`, including fixed-address flags and rejection of unsupported fd/offset values. |
 | User mode / ring-3 transition | Yes | Yes | Yes (`make test`) | Embedded ELF enters ring 3 and returns to kernel scheduling. |
@@ -205,6 +210,7 @@ specific path, not the subsystem as a whole.
 | KGDB remote stub | Yes | Yes | No | Compiled into the normal build and `kgdb_init()` is called; remote GDB session is untested. |
 | Kdump infrastructure | Yes | No | No | Compiled, but `kdump_init()` is deliberately deferred. |
 | Standalone user programs packaged in image | Yes | Yes | Yes (`make test`, `make u0-test`) | The clean build embeds the static `/bin` archive and the boot path registers it in memfs; shell `exec` launches `/bin/u0test` with argv and environment, and `make u0-test` launches it by bare name to prove `PATH` resolution. A rejected image restores the caller's address space and ring instead of stranding the shell. Only the curated subset is packaged; runtime disk `exec` is unverified. |
+| Console userland (U2/G16) | Partial | Yes | Partial (`make vm-userland-test`) | `editor` saves a text file and `fileutil copy` copies it on a VM-only writable `/persist` volume; the host independently verifies copied bytes after a cold boot. Shell `ls`/`cat`/`stat`/`touch`/`mkdir`/`mv`/`rm` are kernel builtins; userland directory iteration, general guest installation, and missing/full/read-only media error coverage remain incomplete. |
 | QEMU, KVM, swtpm, VirtualBox VM profiles | Yes | Yes | Partial | `make vm-matrix-test` records host-supported profiles; QEMU `pc`/`q35` TCG, OVMF, TIS/CRB swtpm and measured-boot profiles pass in their named gates. VirtualBox 7.2.22+ BIOS/PIIX3 baseline and I/O-APIC/HPET-off PIT/PS/2 fallback boot were captured 2026-12-06. KVM gate is integrated, but this WSL host's `/dev/kvm` is unusable (`failed to initialize kvm: No such device`), so no KVM boot is claimed. Supplemental VirtualBox ATA PIO/DMA currently stalls in the storage self-test and is unverified. See [VM_MATRIX.md](reference/VM_MATRIX.md). |
 | G11 VM lifecycle | Active | Yes | No | `make vm-lifecycle-test` passes on QEMU `pc` and `q35` (guest reboot then shell restart; guest shutdown then QEMU termination), and verifies shell readiness with storage, TPM, and framebuffer absent. Shutdown uses a test-only `isa-debug-exit`; this is not physical ACPI power-off evidence. Latest run: 2026-12-06, `build/h2-g11/vm-lifecycle/log/`. |
 

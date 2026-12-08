@@ -123,12 +123,18 @@ jobs:
           - name: VM persistent data volume (make vm-storage-test)
             target: vm-storage-test
             timeout: 25
+          - name: Console userland (make vm-userland-test)
+            target: vm-userland-test
+            timeout: 35
           - name: Guest clock and time (make vm-time-test)
             target: vm-time-test
             timeout: 25
           - name: VM networking (make vm-network-test)
             target: vm-network-test
             timeout: 30
+          - name: Dynamic PIE bootstrap (make u1-test)
+            target: u1-test
+            timeout: 15
           - name: Secure Boot (make secureboot-test)
             target: secureboot-test
             timeout: 25
@@ -169,8 +175,10 @@ jobs:
             build/tpm-test/log/
             build/measured-boot-test/log/
             build/vm-storage/log/
+            build/vm-userland/log/
             build/vm-time-test/log/
             build/net-test/log/
+            build/u1-test/log/
           retention-days: 7
 
   release:

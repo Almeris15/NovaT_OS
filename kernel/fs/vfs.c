@@ -198,7 +198,7 @@ int vfs_open(const char* path) {
     extern int devfs_is_device(const char* path);
     if (devfs_is_device(path)) {
         /* Device files: store path pointer in btrfs_fd for later lookup */
-        for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+        for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 2; /* Mark as device */
@@ -219,7 +219,7 @@ int vfs_open(const char* path) {
                     serial_puts("[vfs] open: cannot open directory\n");
                     return -1;
                 }
-                for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+                for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
                     if (!vfs_open_table[fd].in_use) {
                         vfs_open_table[fd].in_use = 1;
                         vfs_open_table[fd].is_memfs = 1;
@@ -239,7 +239,7 @@ int vfs_open(const char* path) {
     {
         int bfd = btrfs_open(path);
         if (bfd < 0) return -1;
-        for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+        for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 0;
@@ -607,7 +607,7 @@ int vfs_fstat(int fd, vfs_stat_t* stat) {
 
 int vfs_dup(int oldfd) {
     if (oldfd < 0 || oldfd >= VFS_MAX_OPEN || !vfs_open_table[oldfd].in_use) return -1;
-    for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+    for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
         if (!vfs_open_table[fd].in_use) {
             vfs_open_table[fd] = vfs_open_table[oldfd];
             vfs_open_table[fd].in_use = 1;

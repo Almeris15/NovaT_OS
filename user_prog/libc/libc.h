@@ -45,6 +45,16 @@ typedef uint32_t pid_t;
 #define SYS_IPC_NOTIFY 33
 #define SYS_SIGRETURN  61
 #define SYS_EXEC_WITH_ARGS_ENV 62
+#define SYS_OPENAT 36
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR   2
+#define O_CREAT  0x40
+#define O_TRUNC  0x200
+#define AT_FDCWD -100
+#define SYS_RENAME 63
+#define SYS_MKDIR 64
+#define SYS_FSYNC 65
 
 typedef int64_t off_t;
 #define PROT_NONE   0x0
@@ -164,12 +174,13 @@ static inline uint64_t _syscall6(uint64_t num, uint64_t a1, uint64_t a2, uint64_
 }
 
 /* libc functions */
-void exit(int code);
+__attribute__((noreturn)) void exit(int code);
 int write(int fd, const void* buf, size_t count);
 int read(int fd, void* buf, size_t count);
 pid_t getpid(void);
 int yield(void);
 int open(const char* path);
+int openat(int dirfd, const char* path, int flags, int mode);
 int close(int fd);
 typedef struct {
     uint64_t inode;
@@ -184,6 +195,9 @@ typedef struct {
 } vfs_stat_t;
 int stat(const char* path, vfs_stat_t* st);
 int unlink(const char* path);
+int rename(const char* oldpath, const char* newpath);
+int mkdir(const char* path, int mode);
+int fsync(int fd);
 int exec(const char* path);
 int exec_with_args(const char* path, int argc, const char** argv);
 int exec_with_env(const char* path, int argc, const char** argv, int envc, const char** envp);

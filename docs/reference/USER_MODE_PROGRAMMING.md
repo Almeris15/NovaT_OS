@@ -14,7 +14,7 @@ NovaT_OS supports **64-bit user-mode (Ring 3)** execution with:
 - **Signal framework** (20+ signals) delivered via `scheduler_tick()` and syscall return
 - **IPC**: Pipes, message queues, capability-based IPC
 - **Environment variables**: `getenv`/`setenv`/`unsetenv` shell builtins
-- **Filesystem access**: Btrfs (read-only) + MemFS (writable `/mem`) — see [ARCHITECTURE.md §7](../ARCHITECTURE.md#7-filesystem-architecture)
+- **Filesystem access**: VFS file I/O, MemFS, and the VM-only writable Btrfs volume at `/persist` — see [ARCHITECTURE.md §7](../ARCHITECTURE.md#7-filesystem-architecture)
 
 ---
 
@@ -90,9 +90,39 @@ make run          # Run in QEMU
 # In shell: exec /bin/hello arg1 arg2
 ```
 
-The root `make` packages a curated subset (`hello`, `u0test`, `test_mmap`) under
-`/bin`; other programs built with `make -C user_prog` are not installed into the
-boot image.
+`make -C user_prog` builds static ELF files in `user_prog/build/`; it does not
+install them in a guest image. The root build packages a curated subset under
+`/bin` to stay within the BIOS loader's kernel-size limit. For a test image with
+the editor and file utility, use:
+
+```bash
+make vm-userland-test
+```
+
+That gate builds a profile packaging `/bin/editor`, `/bin/fileutil`, and
+`/bin/persist_init`, then boots with a disposable writable disk at `/persist`.
+The editor accepts `n <text>`, `s <path>`, and `q`; for example, at the guest
+shell type:
+
+```text
+exec /bin/editor
+n hello from novat
+s /persist/notes.txt
+q
+```
+
+The G16 gate verifies editor save, file copy, and cold-boot persistence. Other
+static programs are built separately and must be included in the curated
+`PACKAGED_USER_PROGS` list to appear in `/bin`; the archive's BIOS size limit
+still applies. The current `exec` path replaces the shell task, so after the
+editor exits, reboot to return to the shell before launching another program:
+
+```text
+exec /bin/fileutil copy /persist/notes.txt /persist/backup.txt
+```
+
+Restoring an interactive shell after program exit remains U2 work. Dynamic
+linking is not required for this workflow.
 
 ---
 

@@ -50,6 +50,8 @@ VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
 VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
 VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
 NET_TEST_BUILD_DIR ?= $(BUILD_DIR)/net-test
+U1_TEST_BUILD_DIR ?= $(BUILD_DIR)/u1-test
+VM_USERLAND_BUILD_DIR ?= $(BUILD_DIR)/vm-userland
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -141,6 +143,14 @@ endif
 STORAGE_CRASH_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
 $(error STORAGE_CRASH_TEST must be 0 or 1)
+endif
+U1_TEST ?= 0
+ifneq ($(filter 0 1,$(U1_TEST)),$(U1_TEST))
+$(error U1_TEST must be 0 or 1)
+endif
+U2_TEST ?= 0
+ifneq ($(filter 0 1,$(U2_TEST)),$(U2_TEST))
+$(error U2_TEST must be 0 or 1)
 endif
 VM_STORAGE ?= 0
 ifneq ($(filter 0 1,$(VM_STORAGE)),$(VM_STORAGE))
@@ -303,7 +313,14 @@ USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
 USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
+ifeq ($(U2_TEST),1)
+PACKAGED_USER_PROGS := persist_init editor fileutil
+else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
+endif
+ifeq ($(U1_TEST),1)
+PACKAGED_USER_PROGS += dynhello
+endif
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
 # The normal image embeds hello; the test profiles embed their own program so
@@ -432,6 +449,10 @@ RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_V
 RECORD_VERSIONS_VM_TIME = BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_NET = BUILD_DIR='$(NET_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_U1 = BUILD_DIR='$(U1_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_USERLAND = BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -1005,6 +1026,27 @@ vm-network-test:
 	  NO_TEST_IMG='$(NET_TEST_BUILD_DIR)/no-test/os.img' \
 	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/vm-network-test.sh
+
+# U1 bootstrap gate: package and launch a self-contained ET_DYN image whose
+# DT_RELA table includes R_X86_64_RELATIVE.
+.PHONY: u1-test
+u1-test:
+	@$(MAKE) BUILD_DIR='$(U1_TEST_BUILD_DIR)' U1_TEST=1 OS_IMG='$(U1_TEST_BUILD_DIR)/os.img' all
+	@TEST_TARGET=u1-test $(RECORD_VERSIONS_U1)
+	@BUILD_DIR='$(U1_TEST_BUILD_DIR)' OS_IMG='$(U1_TEST_BUILD_DIR)/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/u1-test.sh
+
+# U2 console userland gate: editor create/save, fileutil copy, shell rename/rm,
+# then reboot and verify the saved data remains on the persistent Btrfs volume.
+.PHONY: vm-userland-test
+vm-userland-test:
+	@$(MAKE) BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' U2_TEST=1 VM_STORAGE=1 \
+	  VM_STORAGE_TEST=1 OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' all
+	@TEST_TARGET=vm-userland-test $(RECORD_VERSIONS_VM_USERLAND)
+	@BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-userland-test.sh
 
 .PHONY: build-log
 build-log:

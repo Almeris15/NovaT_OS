@@ -84,7 +84,7 @@ LDFLAGS_KERNEL := -n -T kernel/linker.ld -nostdlib -Map=$(BUILD_DIR)/kernel.map
 # .note.gnu.property section ahead of .text. With binutils >= 2.45 and no
 # linker script, `-Ttext` places that note inside the .text LMA and the link
 # fails with "section .note.gnu.property LMA overlaps section .text LMA".
-LDFLAGS_USER := -nostdlib -Ttext-segment=0x400000
+LDFLAGS_USER := -nostdlib -e _start -Ttext-segment=0x400000
 
 # Toolchain validation
 define CHECK_TOOLCHAIN

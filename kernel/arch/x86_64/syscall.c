@@ -4,6 +4,8 @@
 #include <drivers/serial.h>
 #include <panic.h>
 #include <fs/vfs.h>
+#include <fs/btrfs.h>
+#include <fs/devfs.h>
 #include <exec/elf.h>
 #include <mm/vmm.h>
 #include <mm/heap.h>
@@ -282,6 +284,27 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_IPC_NOTIFY:
             return sys_ipc_notify((int)arg1, (uint32_t)arg2);
 
+        case SYS_RENAME:
+        {
+            char oldpath[SYSCALL_PATH_MAX], newpath[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, oldpath, sizeof(oldpath)) != 0 ||
+                copy_user_string((const char*)arg2, newpath, sizeof(newpath)) != 0)
+                return -1;
+            return vfs_rename(oldpath, newpath);
+        }
+        case SYS_MKDIR:
+        {
+            char path[SYSCALL_PATH_MAX];
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0)
+                return -1;
+            return vfs_mkdir(path, (uint32_t)arg2);
+        }
+        case SYS_FSYNC:
+            /* The current writable filesystem is Btrfs and transactions commit
+             * synchronously; sync the filesystem for any valid descriptor. */
+            if (vfs_fstat((int)arg1, &(vfs_stat_t){0}) != 0) return -1;
+            return btrfs_sync();
+
         /* musl port syscalls */
         case SYS_BRK:
             return (uint64_t)sys_brk((void*)arg1);
@@ -447,6 +470,12 @@ int sys_write(int fd, const char* buf, int count) {
 int sys_read(int fd, char* buf, int count) {
     if (count < 0) return -1;
     if (prepare_user_output(buf, (uint64_t)count) != 0) return -1;
+    if (fd == 0) {
+        /* Standard input is the active console TTY, not an ordinary VFS
+         * descriptor.  Route line input to the same keyboard-backed device
+         * used by /dev/tty0. */
+        return devfs_read("/dev/tty0", buf, (uint32_t)count);
+    }
     /* For now, read via VFS */
     return vfs_read(fd, buf, (uint32_t)count);
 }
@@ -1162,13 +1191,29 @@ int sys_arch_prctl(int code, uint64_t addr) {
 }
 
 int sys_openat(int dirfd, const char* path, int flags, int mode) {
-    (void)flags; (void)mode;
     /* Phase 1: only AT_FDCWD (relative resolution deferred). */
     if (dirfd != AT_FDCWD && dirfd >= 0) {
         serial_puts("[syscall] openat: non-FDCWD dirfd not supported\n");
         return -1;
     }
     if (!path) return -1;
+    /* Minimal POSIX open flags needed by the console userland.  Append and
+     * nonblocking semantics are not implemented; reject them explicitly. */
+    const int access = flags & 3;
+    const int supported = 3 | 0x40 | 0x200;
+    if ((access != 0 && access != 1 && access != 2) ||
+        (flags & ~supported) != 0) return -1;
+    if ((flags & 0x200) && access == 0) return -1; /* O_TRUNC needs write */
+    if (flags & 0x40) {
+        vfs_stat_t st;
+        if (vfs_stat(path, &st) != 0 &&
+            vfs_create(path, (uint32_t)(mode & 0777)) != 0) {
+            return -1;
+        }
+    }
+    if (flags & 0x200) {
+        if (vfs_truncate(path, 0) != 0) return -1;
+    }
     return vfs_open(path);
 }
 
