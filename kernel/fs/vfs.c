@@ -135,6 +135,7 @@ static vfs_ops_t memfs_ops = {
 typedef struct {
     int in_use;
     int is_memfs;
+    int access_mode;
     uint32_t pos;
     int mem_index; /* index into memfs_files if is_memfs */
     intptr_t btrfs_fd;  /* underlying fd if btrfs, or device path pointer */
@@ -189,7 +190,7 @@ int vfs_mount(const char* path, const char* fstype, const char* device) {
     return -1;
 }
 
-int vfs_open(const char* path) {
+static int vfs_open_internal(const char* path, int access_mode) {
     if (!path) return -1;
     
     serial_printf("[vfs] Opening: %s\n", path);
@@ -202,6 +203,7 @@ int vfs_open(const char* path) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 2; /* Mark as device */
+                vfs_open_table[fd].access_mode = access_mode;
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = (intptr_t)path;
@@ -223,6 +225,7 @@ int vfs_open(const char* path) {
                     if (!vfs_open_table[fd].in_use) {
                         vfs_open_table[fd].in_use = 1;
                         vfs_open_table[fd].is_memfs = 1;
+                        vfs_open_table[fd].access_mode = access_mode;
                         vfs_open_table[fd].pos = 0;
                         vfs_open_table[fd].mem_index = i;
                         vfs_open_table[fd].btrfs_fd = -1;
@@ -243,14 +246,25 @@ int vfs_open(const char* path) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 0;
+                vfs_open_table[fd].access_mode = access_mode;
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = bfd;
                 return fd;
             }
         }
+        btrfs_close_file(bfd);
         return -1;
     }
+}
+
+int vfs_open(const char* path) {
+    return vfs_open_internal(path, 2);
+}
+
+int vfs_open_mode(const char* path, int access_mode) {
+    if (access_mode < 0 || access_mode > 2) return -1;
+    return vfs_open_internal(path, access_mode);
 }
 
 int vfs_close(int fd) {
@@ -276,6 +290,7 @@ int vfs_read(int fd, void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
     
     if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        if (vfs_open_table[fd].access_mode == 1) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
             const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
@@ -311,6 +326,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
 
     if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        if (vfs_open_table[fd].access_mode == 0) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
             const char* path = (const char*)vfs_open_table[fd].btrfs_fd;

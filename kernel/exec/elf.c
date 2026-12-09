@@ -3,10 +3,12 @@
 #include <fs/vfs.h>
 #include <drivers/serial.h>
 #include <lib/string.h>
+
 #include <mm/heap.h>
 #include <mm/vmm.h>
 #include <mm/paging.h>
 
+#define ELF_INITIAL_USER_STACK_SIZE (64ULL * 1024ULL)
 #define ELF_USER_ADDRESS_LIMIT 0x0000800000000000ULL
 
 extern uint8_t __kernel_start[];
@@ -1084,6 +1086,15 @@ static int elf_setup_stack_args(task_t* task, uint64_t entry, int argc,
     }
     uint64_t frame = stack_base - total;
     uint64_t frame_page = frame & ~0xFFFULL;
+    uint64_t minimum_stack_page =
+        (stack_base - ELF_INITIAL_USER_STACK_SIZE) & ~0xFFFULL;
+    /* argv/envp fit near the top, but ordinary functions need more than the
+     * single page implied by a small argument vector. Map a useful initial
+     * stack reserve so local arrays (for example editor line buffers) do not
+     * fall through into the supervisor-only identity map below the stack. */
+    if (frame_page > minimum_stack_page) {
+        frame_page = minimum_stack_page;
+    }
     if (frame_page < 0x100000ULL) {
         serial_puts("[elf] argument stack placement is invalid\n");
         return -1;

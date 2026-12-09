@@ -52,6 +52,7 @@ VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
 NET_TEST_BUILD_DIR ?= $(BUILD_DIR)/net-test
 U1_TEST_BUILD_DIR ?= $(BUILD_DIR)/u1-test
 VM_USERLAND_BUILD_DIR ?= $(BUILD_DIR)/vm-userland
+VM_RELEASE_BUILD_DIR ?= $(BUILD_DIR)/vm-release
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -160,6 +161,10 @@ VM_STORAGE_TEST ?= 0
 ifneq ($(filter 0 1,$(VM_STORAGE_TEST)),$(VM_STORAGE_TEST))
 $(error VM_STORAGE_TEST must be 0 or 1)
 endif
+VM_STORAGE_READONLY ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE_READONLY)),$(VM_STORAGE_READONLY))
+$(error VM_STORAGE_READONLY must be 0 or 1)
+endif
 VM_TIME_TEST ?= 0
 ifneq ($(filter 0 1,$(VM_TIME_TEST)),$(VM_TIME_TEST))
 $(error VM_TIME_TEST must be 0 or 1)
@@ -230,6 +235,7 @@ CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
 CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
 CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
+CFLAGS += -DVM_STORAGE_READONLY=$(VM_STORAGE_READONLY)
 CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
 CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
 CFLAGS += -DNET_TEST=$(NET_TEST)
@@ -1037,16 +1043,29 @@ u1-test:
 	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/u1-test.sh
 
-# U2 console userland gate: editor create/save, fileutil copy, shell rename/rm,
-# then reboot and verify the saved data remains on the persistent Btrfs volume.
+# U2 console userland gate: shell file management, editor/copy across execs and
+# cold boot, plus recovery-shell checks with missing/rejected persistent media.
 .PHONY: vm-userland-test
 vm-userland-test:
 	@$(MAKE) BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' U2_TEST=1 VM_STORAGE=1 \
 	  VM_STORAGE_TEST=1 OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' all
+	@$(MAKE) BUILD_DIR='$(VM_USERLAND_BUILD_DIR)/readonly' U2_TEST=1 \
+	  VM_STORAGE=1 VM_STORAGE_TEST=1 VM_STORAGE_READONLY=1 \
+	  OS_IMG='$(VM_USERLAND_BUILD_DIR)/readonly/os.img' all
 	@TEST_TARGET=vm-userland-test $(RECORD_VERSIONS_VM_USERLAND)
 	@BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' \
+	  READONLY_OS_IMG='$(VM_USERLAND_BUILD_DIR)/readonly/os.img' \
 	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/vm-userland-test.sh
+
+.PHONY: vm-release-test
+vm-release-test:
+	@$(MAKE) BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' VM_STORAGE=1 VM_STORAGE_TEST=1 \
+	  uefi-image
+	@TEST_TARGET=vm-release-test BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' \
+	  $(RECORD_VERSIONS_ENV) bash $(SCRIPTS_SH_DIR)/record-versions.sh
+	@VM_RELEASE_BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' QEMU='$(QEMU)' \
+	  OVMF='$(OVMF)' bash $(SCRIPTS_SH_DIR)/vm-release-test.sh
 
 .PHONY: build-log
 build-log:

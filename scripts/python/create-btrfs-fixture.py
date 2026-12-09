@@ -534,6 +534,36 @@ def verify_alloc_state(path: str, min_generation: int = 0,
     return 0
 
 
+def exhaust_allocator(path: str) -> int:
+    """Move a valid mutable fixture's append cursor to the end of its chunk."""
+    with open(path, "r+b") as image:
+        image.seek(ALLOC_STATE_OFFSET)
+        block = bytearray(image.read(NODE_SIZE))
+        if len(block) != NODE_SIZE or block[:8] != ALLOC_MAGIC:
+            print("[fixture] allocator state is missing", file=sys.stderr)
+            return 1
+        version = struct.unpack_from("<I", block, 8)[0]
+        if version != ALLOC_VERSION:
+            print("[fixture] unsupported allocator version", file=sys.stderr)
+            return 1
+        chunk_logical, chunk_length = struct.unpack_from("<QQ", block, 0x18)
+        end = chunk_logical + chunk_length
+        if end % NODE_SIZE != 0:
+            print("[fixture] allocator chunk end is unaligned", file=sys.stderr)
+            return 1
+        struct.pack_into("<I", block, 0x0C, 0)
+        block[0x60:] = b"\x00" * (len(block) - 0x60)
+        struct.pack_into("<Q", block, 0x10, end)
+        block[0x40:0x60] = b"\x00" * 32
+        block[0x40:0x60] = blake2b256(block)
+        image.seek(ALLOC_STATE_OFFSET)
+        image.write(block)
+    if verify_alloc_state(path) != 0:
+        return 1
+    print(f"[fixture] allocator exhausted: cursor=0x{end:x}")
+    return 0
+
+
 def read_tree_node(image, logical: int) -> bytes:
     image.seek(logical)
     node = image.read(NODE_SIZE)
@@ -1079,6 +1109,8 @@ def main() -> int:
                         help="corrupt the newest journal header checksum")
     parser.add_argument("--verify-alloc", metavar="IMAGE",
                         help="check the S2 allocator state block")
+    parser.add_argument("--exhaust-allocator", metavar="IMAGE",
+                        help="move a mutable fixture allocator cursor to chunk end")
     parser.add_argument("--min-generation", type=int, default=0,
                         help="minimum superblock generation for --verify-alloc")
     parser.add_argument("--require-commit", action="store_true",
@@ -1129,6 +1161,8 @@ def main() -> int:
     if args.verify_alloc:
         return verify_alloc_state(args.verify_alloc, args.min_generation,
                                   args.require_commit)
+    if args.exhaust_allocator:
+        return exhaust_allocator(args.exhaust_allocator)
     if args.verify_tree:
         return verify_mutated_tree(args.verify_tree, args.present, args.absent,
                                    ("hello.txt", "docs", "big.bin",

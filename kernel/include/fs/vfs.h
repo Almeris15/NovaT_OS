@@ -68,6 +68,8 @@ int vfs_mount(const char* path, const char* fstype, const char* device);
 
 /* Open file */
 int vfs_open(const char* path);
+/* Open a file with syscall access-mode semantics (0=read, 1=write, 2=read/write). */
+int vfs_open_mode(const char* path, int access_mode);
 
 /* Close file */
 int vfs_close(int fd);

@@ -48,6 +48,10 @@ has not been verified.
   volume, cold-boots, and verifies the copied bytes on the host. This G16 slice
   does not yet verify missing/full/read-only media errors or shell recovery
   after a user program exits.
+- `make vm-release-test` exercises the host-managed P6/G15 workflow: a
+  SHA-256-manifested UEFI bundle, fresh 128 MiB data disk, install, upgrade,
+  rollback, and complete stopped-VM backup/restore under QEMU q35/OVMF/TCG.
+  Hashes are integrity checks only, not release signatures.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,

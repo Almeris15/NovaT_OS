@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# U2/G16: userland editor/copy and persistent cold-boot verification.
+# U2/G16: file management, persistence, media-error handling, and recovery.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -10,6 +10,11 @@ os_img="${OS_IMG:-$build_dir/os.img}"
 qemu="${QEMU:-qemu-system-x86_64}"
 memory="${SMOKE_MEMORY:-128M}"
 disk="$build_dir/persist.img"
+bad_disk="$build_dir/persist-bad-super.img"
+full_disk="$build_dir/persist-full.img"
+readonly_disk="$build_dir/persist-readonly.img"
+readonly_os_img="${READONLY_OS_IMG:-$build_dir/readonly/os.img}"
+[[ "$readonly_os_img" == /* ]] || readonly_os_img="$repo_root/$readonly_os_img"
 log_dir="$build_dir/log"
 serial_log="$log_dir/serial.log"
 qemu_log="$log_dir/qemu.log"
@@ -17,6 +22,10 @@ monitor_port=4479
 qemu_pid=""
 mkdir -p "$log_dir"
 [[ -f "$os_img" ]] || { echo "[vm-userland] missing OS image: $os_img" >&2; exit 2; }
+[[ -f "$readonly_os_img" ]] || {
+  echo "[vm-userland] missing read-only test OS image: $readonly_os_img" >&2
+  exit 2
+}
 
 cleanup() {
   if [[ -n "$qemu_pid" ]] && kill -0 "$qemu_pid" 2>/dev/null; then
@@ -30,14 +39,24 @@ trap 'exit 143' TERM
 
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
   --output "$disk" --variant mutable --size-mb 128 --label NOVATU2ROOT
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --output "$bad_disk" --variant bad-super --size-mb 32 --label NOVATU2BAD
 
 start_vm() {
+  local data_disk="${1-$disk}"
+  local boot_image="${2-$os_img}"
   : > "$serial_log"
-  "$qemu" -machine q35 -accel tcg -cpu qemu64 -m "$memory" \
-    -drive "if=ide,index=0,media=disk,format=raw,file=$os_img" \
-    -drive "if=ide,index=1,media=disk,format=raw,file=$disk" -boot c \
-    -display none -monitor "tcp:127.0.0.1:$monitor_port,server=on,wait=off" \
-    -serial "file:$serial_log" >"$qemu_log" 2>&1 &
+  local -a args=(
+    -machine q35 -accel tcg -cpu qemu64 -m "$memory"
+    -drive "if=ide,index=0,media=disk,format=raw,file=$boot_image"
+    -boot c -display none
+    -monitor "tcp:127.0.0.1:$monitor_port,server=on,wait=off"
+    -serial "file:$serial_log"
+  )
+  if [[ -n "$data_disk" ]]; then
+    args+=(-drive "if=ide,index=1,media=disk,format=raw,file=$data_disk")
+  fi
+  "$qemu" "${args[@]}" >"$qemu_log" 2>&1 &
   qemu_pid=$!
 }
 wait_for() {
@@ -52,6 +71,22 @@ wait_for() {
     sleep 0.1
   done
   echo "[vm-userland] timeout waiting for $marker" >&2
+  tail -n 80 "$serial_log" >&2 || true
+  exit 1
+}
+wait_count() {
+  local marker="$1" expected="$2" deadline=$((SECONDS + 90)) actual
+  while (( SECONDS < deadline )); do
+    actual="$(grep -Fc "$marker" "$serial_log" 2>/dev/null || true)"
+    if (( actual >= expected )); then return 0; fi
+    if ! kill -0 "$qemu_pid" 2>/dev/null; then
+      echo "[vm-userland] QEMU exited waiting for $expected occurrences of '$marker'" >&2
+      tail -n 80 "$serial_log" >&2 || true
+      exit 1
+    fi
+    sleep 0.1
+  done
+  echo "[vm-userland] timeout waiting for $expected occurrences of '$marker'" >&2
   tail -n 80 "$serial_log" >&2 || true
   exit 1
 }
@@ -90,26 +125,116 @@ send_text() {
   send_key ret
 }
 
-echo "[vm-userland] Boot 1: edit and save a persistent text file"
+echo "[vm-userland] Boot 1: edit, save, return to shell, then copy"
 start_vm
 wait_for '[shell] ready'
+send_text 'touch /persist/u2-temp'
+wait_for '[shell-test] command=touch'
+wait_for '[shell-test] touch path=/persist/u2-temp'
+wait_for '[shell-test] touch path writable=1'
+wait_for '[shell-test] touch create rc=0'
+wait_for '[btrfs] create: /persist/u2-temp'
+send_text 'mv /persist/u2-temp /persist/u2-renamed'
+wait_for '[shell-test] command=mv'
+wait_for '[btrfs] rename: /persist/u2-temp -> /persist/u2-renamed'
+send_text 'ls /persist'
+wait_for '[shell-test] command=ls'
+wait_for '[btrfs]  - u2-renamed'
+send_text 'rm /persist/u2-renamed'
+wait_for '[shell-test] command=rm'
+wait_for '[btrfs] unlink: /persist/u2-renamed'
 send_text 'exec /bin/editor'
 wait_for 'NovaT Editor v1.0'
 send_text 'n u2 editor persisted'
 send_text 's /persist/u2.txt'
 send_text q
 wait_for 'Saved 1 lines to /persist/u2.txt'
+wait_count '[shell] ready' 2
+send_text 'exec /bin/editor /persist/u2.txt'
+wait_for 'Loaded 1 lines from /persist/u2.txt'
+send_text 'e 1 u2 editor rewritten'
+send_text 's /persist/u2.txt'
+wait_for 'Saved 1 lines to /persist/u2.txt'
+send_text q
+wait_count '[shell] ready' 3
+send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
+wait_for 'Copied '
+wait_count '[shell] ready' 4
 
 stop_vm
 
-echo "[vm-userland] Boot 2: copy the cold-booted editor file"
+echo "[vm-userland] Boot 2: cold-boot, return to shell, and copy again"
 start_vm
 wait_for '[shell] ready'
-send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
+send_text 'exec /bin/fileutil copy /persist/u2-copy.txt /persist/u2-cold.txt'
 wait_for 'Copied '
+wait_count '[shell] ready' 2
 stop_vm
 
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
-  --verify-text "$disk" --text-name u2-copy.txt \
-  --expected-text $'u2 editor persisted\n'
-echo "[vm-userland] PASS: editor save, fileutil copy, and cold-boot persistence"
+  --verify-text "$disk" --text-name u2-cold.txt \
+  --expected-text $'u2 editor rewritten\n'
+
+cp "$disk" "$full_disk"
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --exhaust-allocator "$full_disk"
+full_before="$(sha256sum "$full_disk" | awk '{print $1}')"
+
+echo "[vm-userland] Boot 3: exhausted allocator rejects save without data loss"
+start_vm "$full_disk"
+wait_for '[vm-storage] mounted ahci1 read-write at /persist'
+wait_for '[shell] ready'
+send_text 'exec /bin/editor'
+wait_for 'NovaT Editor v1.0'
+send_text 'n attempted overwrite'
+send_text 's /persist/u2.txt'
+wait_for 'Error: Cannot create /persist/u2.txt'
+send_text q
+wait_count '[shell] ready' 2
+stop_vm
+[[ "$full_before" == "$(sha256sum "$full_disk" | awk '{print $1}')" ]]
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-text "$full_disk" --text-name u2.txt \
+  --expected-text $'u2 editor rewritten\n'
+
+cp "$disk" "$readonly_disk"
+readonly_before="$(sha256sum "$readonly_disk" | awk '{print $1}')"
+
+echo "[vm-userland] Boot 4: read-only volume rejects save without mutation"
+start_vm "$readonly_disk" "$readonly_os_img"
+wait_for '[vm-storage] mounted ahci1 read-only at /persist'
+wait_for '[shell] ready'
+send_text 'exec /bin/editor'
+wait_for 'NovaT Editor v1.0'
+send_text 'n attempted overwrite'
+send_text 's /persist/u2.txt'
+wait_for 'Error: Cannot create /persist/u2.txt'
+send_text q
+wait_count '[shell] ready' 2
+stop_vm
+[[ "$readonly_before" == "$(sha256sum "$readonly_disk" | awk '{print $1}')" ]]
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-text "$readonly_disk" --text-name u2.txt \
+  --expected-text $'u2 editor rewritten\n'
+
+echo "[vm-userland] Boot 5: missing data disk keeps recovery shell usable"
+start_vm ""
+wait_for '[vm-storage] no persistent volume (second disk); recovery shell'
+wait_for '[shell] ready'
+send_text 'exec /bin/editor'
+wait_for 'NovaT Editor v1.0'
+send_text q
+wait_count '[shell] ready' 2
+stop_vm
+
+echo "[vm-userland] Boot 6: rejected data disk keeps recovery shell usable"
+start_vm "$bad_disk"
+wait_for '[vm-storage] volume rejected; recovery shell'
+wait_for '[shell] ready'
+send_text 'exec /bin/editor'
+wait_for 'NovaT Editor v1.0'
+send_text q
+wait_count '[shell] ready' 2
+stop_vm
+
+echo "[vm-userland] PASS: file management, persistence, full/read-only write rejection, missing/corrupt-volume recovery"

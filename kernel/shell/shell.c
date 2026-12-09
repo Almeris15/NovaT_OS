@@ -297,6 +297,11 @@ static int shell_writable_btrfs_path(const char* path) {
 }
 
 static void cmd_touch(const char* path) {
+#if VM_STORAGE_TEST
+    serial_printf("[shell-test] touch path=%s mounted=%d writable=%d root=%s\n",
+                  path ? path : "(null)", btrfs_fs.mounted,
+                  btrfs_fs.writable, btrfs_fs.mount_path);
+#endif
     if (!path || !path[0]) { console_write("touch: missing path\n"); return; }
     if (strncmp(path, "/mem/", 5) == 0) {
         if (vfs_create_mem(path, 0, 0644) == 0) {
@@ -306,8 +311,17 @@ static void cmd_touch(const char* path) {
         }
         return;
     }
+#if VM_STORAGE_TEST
+    int path_writable = shell_writable_btrfs_path(path);
+    serial_printf("[shell-test] touch path writable=%d\n", path_writable);
+    if (path_writable) {
+        int rc = vfs_create(path, 0644);
+        serial_printf("[shell-test] touch create rc=%d\n", rc);
+        if (rc == 0) {
+#else
     if (shell_writable_btrfs_path(path)) {
         if (vfs_create(path, 0644) == 0) {
+#endif
             console_printf("Created: %s\n", path);
         } else {
             console_printf("touch: failed: %s\n", path);
@@ -972,6 +986,9 @@ void shell_run(void) {
         if (len <= 0) continue;
         int argc = tokenize(line, argv, 8);
         if (argc == 0) continue;
+#if VM_STORAGE_TEST
+        serial_printf("[shell-test] command=%s\n", argv[0]);
+#endif
         if (strcmp(argv[0], "help") == 0) { cmd_help(); continue; }
         if (strcmp(argv[0], "reboot") == 0) { cmd_reboot(); continue; }
         if (strcmp(argv[0], "shutdown") == 0) { cmd_shutdown(); continue; }

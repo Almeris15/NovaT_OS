@@ -8,6 +8,10 @@
 #include <lib/string.h>
 #include <mm/heap.h>
 
+#ifndef VM_STORAGE_READONLY
+#define VM_STORAGE_READONLY 0
+#endif
+
 #define PERSIST_MOUNT_PATH  "/persist"
 #define PERSIST_INIT_PATH   "/persist/init"
 #define PERSIST_INIT_SOURCE "/bin/persist_init"
@@ -38,13 +42,22 @@ int persist_mount(void) {
         return -1;
     }
 
+#if VM_STORAGE_READONLY
+    if (btrfs_mount(device) != 0) {
+#else
     if (btrfs_mount_rw(device) != 0) {
+#endif
         serial_puts("[vm-storage] volume rejected; recovery shell\n");
         return -1;
     }
 
+#if VM_STORAGE_READONLY
+    serial_printf("[vm-storage] mounted %s read-only at %s\n", device,
+                  PERSIST_MOUNT_PATH);
+#else
     serial_printf("[vm-storage] mounted %s read-write at %s\n", device,
                   PERSIST_MOUNT_PATH);
+#endif
     return 0;
 }
 

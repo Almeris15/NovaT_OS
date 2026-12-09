@@ -87,6 +87,9 @@ make u1-test
 # U2 editor/copy and persistent userland smoke test
 make vm-userland-test
 
+# P6/G15 host-managed VM release/install/backup/restore gate
+make vm-release-test
+
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
@@ -159,9 +162,10 @@ make debug        # Launch paused for GDB (port 1234)
 - `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
 - `make vm-network-test` builds with `NET_TEST=1`, boots `pc` and `q35` with e1000/user networking, checks static IPv4/IPv6 configuration, IPv4 UDP loopback, gateway ARP and ICMP, host-forwarded UDP echo to guest port 7, and shell `ifconfig`; network absence must remain non-fatal. IPv6 gateway connectivity is not yet gated.
 - `make u1-test` builds and launches a no-libc ET_DYN PIE with `R_X86_64_RELATIVE`, then checks its marker after exercising `mmap`, `mprotect`, and `munmap`; this is the U1 bootstrap slice, not full `ld.so`/`dlopen` support.
-- `make vm-userland-test` builds a U2 profile packaging `/bin/editor`, `/bin/fileutil`, and `/bin/persist_init`; it edits and saves a file, cold-boots a writable `/persist` fixture, copies the saved file, and checks exact bytes on the host. Shell recovery after `exec`, arbitrary package installation, and missing/full/read-only-media errors are not covered yet.
-- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, and `make vm-userland-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make secureboot-test`; each job uploads its logs and provenance
+- `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, and `/bin/persist_init`; it verifies shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary package installation remains uncovered.
+- `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, and `make secureboot-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -237,6 +241,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `STORAGE_CRASH_TEST=1` | 0 | Add the S4 durability/crash-matrix self-test for `make storage-crash-test` |
 | `VM_STORAGE=1` | 0 | Mount the optional second raw disk at `/persist` and launch `/persist/init` |
 | `VM_STORAGE_TEST=1` | 0 | Add the S5/G12 persistence self-test markers for `make vm-storage-test` |
+| `VM_STORAGE_READONLY=1` | 0 | Mount `/persist` read-only for the G16 read-only-storage test profile |
 | `VM_TIME_TEST=1` | 0 | Add the P5/G13 clock self-test task for `make vm-time-test` |
 | `NET_TEST=1` | 0 | Add the G14 networking self-test task for `make vm-network-test` |
 | `U1_TEST=1` | 0 | Package the U1 ET_DYN relocation smoke program for `make u1-test` |

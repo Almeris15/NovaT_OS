@@ -17,6 +17,7 @@
 #include <capability/capability.h>
 #include <drivers/timer.h>
 #include <drivers/time.h>
+#include <shell/shell.h>
 
 __attribute__((aligned(4096))) static uint8_t syscall_stack[4096];
 extern uint64_t kernel_rsp;
@@ -443,6 +444,40 @@ void sys_exit(int code) {
     task_t* current = task_current();
     if (current) {
         serial_printf("[syscall] Task %d exiting with code %d\n", current->pid, code);
+        if (current->return_to_shell && current->ring == 3) {
+            page_table_t* user_pt = (page_table_t*)current->page_table;
+            page_table_t* shell_pt =
+                (page_table_t*)current->shell_page_table;
+            vmm_switch_page_table(shell_pt ? shell_pt : vmm_kernel_page_table());
+            current->page_table = shell_pt;
+            if (user_pt) vmm_destroy_page_table(user_pt);
+            current->ring = 0;
+            current->user_stack_top = 0;
+            current->user_stack_base = 0;
+            current->brk_base = 0;
+            current->brk_current = 0;
+            current->fs_base = 0;
+            current->tid_address = NULL;
+            current->signal_active = 0;
+            current->pending_signals = 0;
+            memset(current->signal_handlers, 0,
+                   sizeof(current->signal_handlers));
+            current->return_to_shell = 0;
+            current->pending_user_entry = 0;
+            current->pending_kernel_entry = 1;
+            memset(&current->context, 0, sizeof(current->context));
+            uint64_t stack_top =
+                ((uint64_t)current->stack + current->stack_size) & ~0xFULL;
+            current->context.rsp = stack_top - sizeof(uint64_t);
+            current->context.rbp = current->context.rsp;
+            current->context.rip = (uint64_t)shell_run;
+            current->context.rflags = 0x202;
+            task_set_state(current, TASK_READY);
+            /* The scheduler's pending-kernel-entry path resumes at shell_run
+             * without returning through the exiting user syscall frame. */
+            sys_yield();
+            return;
+        }
         current->exit_code = code;
         task_set_state(current, TASK_EXITING);
         /* Wake parent if waiting */
@@ -567,6 +602,10 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
     t->syscall_context = t->context;
     t->syscall_retval = 0;
     t->pending_user_entry = 1;
+    if (old_ring == 0 && strcmp(t->name, "shell") == 0) {
+        t->shell_page_table = old_pt;
+        t->return_to_shell = 1;
+    }
     vmm_switch_page_table(new_pt);
     exec_leave_critical(flags);
     return 0;
@@ -1211,10 +1250,13 @@ int sys_openat(int dirfd, const char* path, int flags, int mode) {
             return -1;
         }
     }
-    if (flags & 0x200) {
-        if (vfs_truncate(path, 0) != 0) return -1;
+    int fd = vfs_open_mode(path, access);
+    if (fd < 0) return -1;
+    if ((flags & 0x200) && vfs_truncate(path, 0) != 0) {
+        vfs_close(fd);
+        return -1;
     }
-    return vfs_open(path);
+    return fd;
 }
 
 int64_t sys_lseek(int fd, int64_t offset, int whence) {

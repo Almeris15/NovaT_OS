@@ -126,6 +126,9 @@ jobs:
           - name: Console userland (make vm-userland-test)
             target: vm-userland-test
             timeout: 35
+          - name: VM release lifecycle (make vm-release-test)
+            target: vm-release-test
+            timeout: 45
           - name: Guest clock and time (make vm-time-test)
             target: vm-time-test
             timeout: 25
@@ -176,6 +179,7 @@ jobs:
             build/measured-boot-test/log/
             build/vm-storage/log/
             build/vm-userland/log/
+            build/vm-release/log/
             build/vm-time-test/log/
             build/net-test/log/
             build/u1-test/log/
