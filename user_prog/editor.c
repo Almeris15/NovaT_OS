@@ -33,14 +33,24 @@ void list_lines(void) {
 }
 
 int save_file(const char* filename) {
-    int fd = open(filename);
+    int fd = openat(AT_FDCWD, filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         printf("Error: Cannot create %s\n", filename);
         return 1;
     }
     for (int i = 0; i < numlines; i++) {
-        write(fd, lines[i], strlen(lines[i]));
-        write(fd, "\n", 1);
+        size_t len = strlen(lines[i]);
+        if (write(fd, lines[i], len) != (int)len ||
+            write(fd, "\n", 1) != 1) {
+            printf("Error: write failed for %s\n", filename);
+            close(fd);
+            return 1;
+        }
+    }
+    if (fsync(fd) != 0) {
+        printf("Error: sync failed for %s\n", filename);
+        close(fd);
+        return 1;
     }
     close(fd);
     strlcpy(current_file, filename, sizeof(current_file));
@@ -54,40 +64,62 @@ int open_file(const char* filename) {
         printf("Error: Cannot open %s\n", filename);
         return 1;
     }
-    for (int i = 0; i < numlines; i++) free(lines[i]);
-    numlines = 0;
-    char buf[MAXLINE];
-    int total = 0;
-    char* pos = buf;
+    char* loaded[MAXLINES];
+    int loaded_count = 0;
+    char line[MAXLINE];
     int n;
-    while ((n = read(fd, buf + total, MAXLINE - total - 1)) > 0) {
-        total += n;
-        buf[total] = '\0';
-        pos = buf;
-        while (*pos) {
-            char* nl = strchr(pos, '\n');
-            if (!nl) {
-                int len = strlen(pos);
-                lines[numlines] = (char*)malloc(len + 1);
-                if (lines[numlines]) {
-                    strlcpy(lines[numlines], pos, len + 1);
-                    numlines++;
+    size_t used = 0;
+    char buf[256];
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        for (int i = 0; i < n; i++) {
+            if (buf[i] == '\n') {
+                if (loaded_count == MAXLINES) {
+                    printf("Error: file exceeds editor line limit\n");
+                    close(fd);
+                    for (int j = 0; j < loaded_count; j++) free(loaded[j]);
+                    return 1;
                 }
-                break;
+                line[used] = '\0';
+                loaded[loaded_count] = malloc(used + 1);
+                if (!loaded[loaded_count]) {
+                    close(fd);
+                    for (int j = 0; j < loaded_count; j++) free(loaded[j]);
+                    return 1;
+                }
+                strlcpy(loaded[loaded_count], line, used + 1);
+                loaded_count++;
+                used = 0;
+            } else if (used < MAXLINE - 1 && loaded_count < MAXLINES) {
+                line[used++] = buf[i];
+            } else {
+                printf("Error: line exceeds editor limit\n");
+                close(fd);
+                for (int j = 0; j < loaded_count; j++) free(loaded[j]);
+                return 1;
             }
-            int len = nl - pos;
-            lines[numlines] = (char*)malloc(len + 1);
-            if (lines[numlines]) {
-                strlcpy(lines[numlines], pos, len + 1);
-                numlines++;
-            }
-            pos = nl + 1;
-            if (numlines >= MAXLINES) break;
         }
-        if (numlines >= MAXLINES) break;
-        total = 0;
     }
     close(fd);
+    if (used != 0) {
+        if (loaded_count == MAXLINES) {
+            for (int j = 0; j < loaded_count; j++) free(loaded[j]);
+            return 1;
+        }
+        line[used] = '\0';
+        loaded[loaded_count] = malloc(used + 1);
+        if (!loaded[loaded_count]) {
+            for (int j = 0; j < loaded_count; j++) free(loaded[j]);
+            return 1;
+        }
+        strlcpy(loaded[loaded_count], line, used + 1);
+        loaded_count++;
+    }
+    for (int i = 0; i < numlines; i++) free(lines[i]);
+    numlines = 0;
+    for (int i = 0; i < loaded_count; i++) {
+        lines[i] = loaded[i];
+        numlines++;
+    }
     strlcpy(current_file, filename, sizeof(current_file));
     printf("Loaded %d lines from %s\n", numlines, filename);
     return 0;

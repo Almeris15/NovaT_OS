@@ -86,7 +86,7 @@ typedef struct __attribute__((packed)) {
     uint64_t kernel_memory_end;
     uint64_t kernel_entry;
     uint32_t boot_source;
-    uint32_t reserved;
+    uint32_t acpi_rsdp; /* Physical RSDP address, zero when unavailable */
     boot_fb_info_t fb;
     boot_signature_info_t signature;
     uint64_t tcg2_event_log;        /* Physical address of the TCG2 event log */
@@ -109,6 +109,8 @@ _Static_assert(offsetof(boot_params_t, fb) == 72,
                "boot_params_t.fb must start at offset 72");
 _Static_assert(offsetof(boot_params_t, signature) == 96,
                "boot_params_t.signature must start at offset 96");
+_Static_assert(offsetof(boot_params_t, acpi_rsdp) == 68,
+               "boot_params_t.acpi_rsdp must start at offset 68");
 _Static_assert(offsetof(boot_params_t, tcg2_event_log) == 136,
                "boot_params_t.tcg2_event_log must start at offset 136");
 #endif

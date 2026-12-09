@@ -32,12 +32,14 @@ task_t* task_create(const char* name) {
     task->name[sizeof(task->name) - 1] = '\0';
     task->state = TASK_READY;
     task->priority = 10;
-    task->stack = (uint8_t*)malloc(8192 + sizeof(irq_frame_t));
+    /* Kernel services such as the shell can call filesystem mutation paths
+     * directly; give them enough headroom for nested tree/journal operations. */
+    task->stack = (uint8_t*)malloc(32768 + sizeof(irq_frame_t));
     if (!task->stack) {
         free(task);
         return NULL;
     }
-    task->stack_size = 8192;
+    task->stack_size = 32768;
     /* The heap only guarantees 8-byte alignment. Align the initial stack top
      * to 16 bytes, then leave the 8-byte gap a normal `call` would leave so
      * the entry function sees the SysV x86-64 stack alignment (rsp % 16 == 8).
@@ -320,6 +322,30 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
 
     task_reap_pending();
     task_wake_expired(timer_get_ticks());
+
+    /* A user program launched by the kernel shell exits by restarting the
+     * shell task. Do not save the exiting syscall frame over that fresh
+     * kernel context, and do not return through SYS_EXIT's user frame. */
+    if (current_task->pending_kernel_entry &&
+        (frame->cs & 3) == 0 && current_task->ring == 0) {
+        current_task->pending_kernel_entry = 0;
+        current_task->state = TASK_RUNNING;
+        if (current_task->page_table) {
+            vmm_switch_page_table(current_task->page_table);
+        } else {
+            vmm_switch_page_table(vmm_kernel_page_table());
+        }
+        irq_frame_t* entry_frame =
+            (irq_frame_t*)((uint64_t)current_task->stack +
+                           current_task->stack_size);
+        memset(entry_frame, 0, sizeof(*entry_frame));
+        entry_frame->rip = current_task->context.rip;
+        entry_frame->cs = 0x08;
+        entry_frame->rflags = current_task->context.rflags | 0x200;
+        entry_frame->rsp = current_task->context.rsp;
+        entry_frame->ss = 0x10;
+        return (uint64_t)entry_frame;
+    }
 
     /* Save current task's registers from the IRQ frame.
      * irq_frame_t layout matches stack: [0]=r15 ... [112]=rax [136]=rip ... */

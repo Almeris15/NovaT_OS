@@ -49,7 +49,7 @@ int cmd_copy(const char* src, const char* dst) {
         printf("Error: Cannot open source %s\n", src);
         return 1;
     }
-    int out_fd = open(dst);
+    int out_fd = openat(AT_FDCWD, dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (out_fd < 0) {
         printf("Error: Cannot open destination %s\n", dst);
         close(in_fd);
@@ -58,7 +58,9 @@ int cmd_copy(const char* src, const char* dst) {
     char buf[MAXLINE];
     int total = 0;
     int n;
+    printf("Copying %s to %s\n", src, dst);
     while ((n = read(in_fd, buf, MAXLINE)) > 0) {
+        printf("[fileutil] read %d bytes\n", n);
         if (write(out_fd, buf, n) != n) {
             printf("Error: Write failed\n");
             close(in_fd);
@@ -67,7 +69,18 @@ int cmd_copy(const char* src, const char* dst) {
         }
         total += n;
     }
+    if (n < 0) {
+        printf("Error: read failed\n");
+        close(in_fd);
+        close(out_fd);
+        return 1;
+    }
     close(in_fd);
+    if (fsync(out_fd) != 0) {
+        printf("Error: sync failed\n");
+        close(out_fd);
+        return 1;
+    }
     close(out_fd);
     printf("Copied %d bytes from %s to %s\n", total, src, dst);
     return 0;

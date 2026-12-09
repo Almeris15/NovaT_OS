@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-08
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -17,6 +17,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
   - [Scope and non-goals](#scope-and-non-goals)
     - [Quick status indicators](#quick-status-indicators)
     - [Committed scope](#committed-scope)
+    - [Personal-use release path (guidance)](#personal-use-release-path-guidance)
     - [Non-goals for this roadmap](#non-goals-for-this-roadmap)
     - [Deferred, but committed later](#deferred-but-committed-later)
   - [Support policy](#support-policy)
@@ -29,6 +30,8 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
     - [P2 — Dual firmware and framebuffer handoff](#p2--dual-firmware-and-framebuffer-handoff)
     - [P3 — Platform discovery and console](#p3--platform-discovery-and-console)
     - [P4 — Interrupts, exceptions, and timers](#p4--interrupts-exceptions-and-timers)
+    - [P5 — Guest clock and time](#p5--guest-clock-and-time)
+    - [P6 — VM image release and installation](#p6--vm-image-release-and-installation)
     - [Security Testing Matrix](#security-testing-matrix)
   - [K — Kernel core](#k--kernel-core)
     - [K0 — Memory management hardening](#k0--memory-management-hardening)
@@ -41,6 +44,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
     - [S2 — Tree mutation](#s2--tree-mutation)
     - [S3 — Data path](#s3--data-path)
     - [S4 — Durability](#s4--durability)
+    - [S5 — Persistent VM storage groundwork](#s5--persistent-vm-storage-groundwork)
     - [Crash Recovery Plan](#crash-recovery-plan)
       - [Current State (S0–S4)](#current-state-s0s4)
       - [Durability Follow-up (Hardware)](#durability-follow-up-hardware)
@@ -48,7 +52,8 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
       - [Recovery Procedure](#recovery-procedure)
   - [U — Userland](#u--userland)
     - [U0 — Static user model](#u0--static-user-model)
-    - [U1 — Dynamic linking (deferred start)](#u1--dynamic-linking-deferred-start)
+    - [U1 — Dynamic linking (active)](#u1--dynamic-linking-active)
+    - [U2 — Usable console userland](#u2--usable-console-userland)
   - [H — Hardware compatibility](#h--hardware-compatibility)
     - [H0 — First reference machine](#h0--first-reference-machine)
     - [H1 — Support matrix (2-3 machines)](#h1--support-matrix-2-3-machines)
@@ -57,11 +62,13 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
     - [T0 — Secure Boot](#t0--secure-boot)
     - [T1 — TPM 2.0](#t1--tpm-20)
     - [T2 — Measured boot](#t2--measured-boot)
+    - [T3 — VM security boundary decision](#t3--vm-security-boundary-decision)
     - [Deferred Features Tracking](#deferred-features-tracking)
   - [R — Research (non-binding)](#r--research-non-binding)
     - [R0 — Rust kernel skeleton](#r0--rust-kernel-skeleton)
     - [R1 — musl and ldso experiments](#r1--musl-and-ldso-experiments)
     - [R2 — Capability IPC](#r2--capability-ipc)
+    - [R3 — GUI feasibility](#r3--gui-feasibility)
   - [Change Advisory and Rollback Process](#change-advisory-and-rollback-process)
     - [When Changes Require Documentation](#when-changes-require-documentation)
     - [Rollback Strategies](#rollback-strategies)
@@ -79,13 +86,15 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 - **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 file data writes, fsync ordering, append, truncate, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; S4/G6 durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; not mounted as root; physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
-- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM parser present but driver not implemented (T1),
-  measured boot reserved fields unpopulated (T2)
+- **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
+  UEFI measured boot is gated with `make measured-boot-test` (T2); physical TPM and
+  firmware validation remains unverified
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
-is to boot reproducibly in named virtual-machine profiles and on 2-3 named physical
-reference machines, with a usable kernel shell, a verified storage path, a documented
-static user-mode ABI, USB input/storage support, and a signed, measured boot chain.
+is a VM-focused system with repeatable named virtual-machine profiles, a usable
+kernel shell, a verified storage path, a documented static user-mode ABI, virtual
+USB input/storage support, and a signed, measured boot chain. Physical-machine
+support is not a release requirement.
 
 ### Committed scope
 
@@ -100,17 +109,56 @@ static user-mode ABI, USB input/storage support, and a signed, measured boot cha
   recovery, and loader-side verification of the kernel image. TPM 2.0 driver
   (TIS/CRB) for PCR extend/read and randomness; measured boot records
   firmware → loader → kernel and exposes the event log over serial and shell.
-- Hardware support matrix: 2-3 named machines, added one at a time.
-- Read-only boot from removable media on physical machines; no writes to internal disks.
+- QEMU/OVMF profiles are the primary supported environments; KVM and VirtualBox
+  have explicitly recorded host-dependent evidence.
+- Physical-machine support and “works on most laptops” are not committed goals.
 - Static user programs now; dynamic linking is a later committed milestone.
 - QEMU TCG profiles: SeaBIOS `pc`, OVMF, `q35`; KVM as a named profile.
+
+### Personal-use release path (guidance)
+
+This section makes the intended user outcome easier to see; it does not add a
+release gate, change track status, or replace the acceptance criteria below. The
+first personal-use target is a single-user, shell-centered x86-64 guest on a
+documented QEMU/OVMF profile. It is not a claim of physical-PC or broad hardware
+support.
+
+A first personal-use release is an offline, single-user VM baseline. It should
+let its owner:
+
+- Create or install the guest from documented artifacts without risking unrelated
+  host disks, then identify the image version and verify its integrity.
+- Keep the system and personal files across reboot using a documented persistent
+  storage layout. The existing G12 `/persist` data volume is useful evidence, but
+  it is not by itself a persistent system root; the release workflow must state
+  which state lives on each volume and how it is recovered.
+- Back up and restore the guest, and recover from a failed upgrade using a tested
+  rollback path without losing the prior working system or personal data.
+- Use userland tools to inspect, create, copy, move, remove, and edit files, and
+  build/package/install and run a documented static user program with arguments
+  and environment variables.
+- Reach a usable recovery shell when storage is absent, damaged, full, or
+  read-only, with clear errors and no silent overwrite of user data.
+
+The implementation path uses S5/G12 as storage and recovery groundwork, then
+P6/G15 to choose and document the system-image and persistent-volume layout and
+test installation, upgrade, backup, restore, and rollback. U2/G16 then validates
+file tools and the user-program workflow against that same layout. G12 is
+implemented, but it does not supply the persistent system root required by the
+personal-use outcome. G15 can define its disk layout before G16 implementation
+begins, so the two tracks may overlap after that decision. T3 should document
+whether the guest assumes a trusted, single-user console or needs stronger
+runtime isolation before the release makes security claims. A networked VM
+should also meet the selected G14 scope; G14 is an optional extension and is not
+a prerequisite for the offline VM baseline. A GUI, dynamic linking, and
+physical-machine support remain outside that initial target.
 
 ### Non-goals for this roadmap
 
 - Linux/POSIX binary compatibility, legacy 32-bit software, or a general-purpose ABI.
 - SMP, NUMA, multi-architecture ports (ARM64/RISC-V).
 - Formal verification, capability-based security model, microkernel/user-space servers.
-- Broad PC compatibility or unlisted machines.
+- Broad PC compatibility, unlisted VM profiles, or physical laptop support.
 - Performance claims without repeatable benchmarks; suspend/resume and power management.
 - A package manager or general application ecosystem.
 - TPM 1.2, remote attestation/quotes, and TPM-backed disk encryption.
@@ -123,11 +171,14 @@ Each deferred item needs an owner, entry criteria, and acceptance tests before i
 scheduled. “Deferred” is not a synonym for “rejected,” and it is not a synonym for
 “free.”
 
-- **H3 Additional machines** — one at a time, after the initial 2-3 matrix passes.
+- **H0/H1 Physical machine validation** — optional research only; not on the VM
+  release critical path.
 - **U1 Dynamic linking** — after the static userland gate (U0).
-- **D-NET Networking** — after P4 and H1.
-- **D-GFX Graphics** — after P2/H1 and a documented GPU on a reference machine.
-- **D-AUD Audio** — after P3/P4 on hardware.
+- **D-NET Networking** — G14 device and protocol scope is now selected; broader
+  protocols and physical networking remain deferred.
+- **D-GFX Graphics** — after P2 and a VM display-device decision; a desktop GUI is
+  not part of the current committed scope.
+- **D-AUD Audio** — deferred; no VM audio device or user-facing audio scope selected.
 - **D-BTRFS Advanced Btrfs** — compression → send/receive → snapshots → RAID →
   encryption, each only after S4 and after the previous feature is verified.
 
@@ -135,14 +186,12 @@ scheduled. “Deferred” is not a synonym for “rejected,” and it is not a s
 
 - Keep a known-good QEMU boot path throughout development.
 - Record exact QEMU, OVMF, and toolchain versions with every test result.
-- Develop in disposable VM disk images. Do not write development images to a
-  workstation disk, and do not write to internal disks on physical machines.
-- First physical tests use removable media and read-only boot.
+- Run all automated storage and fault-injection tests against disposable VM
+  images; never attach a developer's valuable disk as a writable test target.
 - Treat BIOS and UEFI as separate loader environments. A BIOS success is not a
   UEFI success.
-- Secure Boot test keys may be used in QEMU at any time. Enroll keys on a physical
-  machine only after its first read-only boot is recorded and its recovery path is
-  documented; keep reference firmware in setup mode until then.
+- Secure Boot test keys are for QEMU only; they are not release keys and must not
+  be enrolled on physical machines.
 - Mark work verified only after the acceptance criteria pass on the named
   firmware/device configuration.
 - One source of truth for status: update `STATUS_MATRIX.md` when evidence changes;
@@ -151,18 +200,37 @@ scheduled. “Deferred” is not a synonym for “rejected,” and it is not a s
 ## Critical path
 
 ```text
-P0 → P1 → P2 → P3 → P4 → K0 → K1 → K2a/K2b → H0 → H1
+P0 → P1 → P2 → P3 → P4 → K0 → K1 → H2
+                                      ├─ G11 VM lifecycle
+                                      ├─ S5 persistent VM storage groundwork
+                                      ├─ P5 guest clock/time
+                                      ├─ G14 VM networking (selected e1000 profile)
+                                      └─ P6/G15 image release/install (after S5)
+                                                    └─ U2/G16 console userland (after layout decision)
 ```
 
 Parallel work:
 
 - `T0` depends only on P2 and the P1 signature field; run it in parallel with
-  P3–K2. The signed image is required before H0/H1.
-- `K2a` (ATA/AHCI) after K1 → unblocks `S0`; `S1`–`S4` then run alongside H0/H1.
-- `K2b` (USB) after K1/P4 → required by H0/H1.
+  P3–K2. The signed image is required for the UEFI VM profile.
+- `K2a` (ATA/AHCI) after K1 → unblocks `S0`; `S1`–`S4` then support S5.
+- `K2b` (USB) after K1/P4 → enables the QEMU USB profile.
 - `U0` after P2 and K1; `U1` only after the U0 gate.
-- `T1`/`T2` after T0 and H0 (TPM presence is machine-dependent).
-- `H2` (VM matrix) after P4; it can run earlier than physical work.
+- `T1`/`T2` after T0; QEMU/swtpm validation is the supported scope.
+- `H2` (VM matrix) after P4 is the supported-profile baseline; H0/H1 are optional
+  physical research and do not gate VM releases.
+- `S5` depends on the existing block/cache and filesystem paths; select a
+  standard VM disk format and partition policy before implementation.
+- `P5` uses the existing timer infrastructure; G13 must test monotonic and
+  wall-clock behavior across supported VM profiles.
+- G14 uses Intel 82540EM e1000 (8086:100e), static IPv4 (`10.0.2.15/24`,
+  gateway `10.0.2.2`) and IPv6 (`fec0::15/64`, gateway `fec0::2`), with
+  Ethernet/ARP/IPv4/ICMP/UDP and IPv6/NDP/ICMPv6/UDP. QEMU user-mode networking
+  provides IPv4 host reachability. IPv6 gateway connectivity is not yet a gate
+  assertion. SLAAC, DHCPv6, DNS, TCP, sockets, and physical NIC support are not
+  included.
+- `P6/G15` depends on a chosen persistent-disk layout from S5; `U2/G16` depends
+  on the root filesystem and launch path from S5.
 - `R0`–`R2` never gate a release.
 
 ## Release gates
@@ -181,19 +249,31 @@ Parallel work:
 | G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
 | G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, and host-side data/checksum verification on a disposable writable fixture |
 | G6 Storage durability | `make storage-crash-test` | Active | Create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and superblock/data/tree corruption rejection |
-| G7 Hardware | Manual, logged | Planned | Per-machine boot record in `reference/HARDWARE_MATRIX.md` |
+| G7 Hardware | Manual, logged | Deferred | Optional physical-machine evidence; not required for VM releases |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
-| G9 Measured boot | `make measured-boot-test` | Planned | PCR values reproduce; event log complete |
-| G10 USB | `make usb-test` | Active | xHCI keyboard and mass storage in QEMU and on hardware. QEMU baseline covers controller bring-up, root-port and hub enumeration/configuration, report-protocol HID keyboard input reaching the shell, BOT/SCSI read/write/verify, storage and keyboard hotplug, and an untouched fixture. Physical controllers and non-`q35` host controllers remain. |
+| G8b TPM driver | `make tpm-test` | Active | Non-fatal no-TPM boot; TIS and CRB PCR read/extend and GetRandom against `swtpm` |
+| G9 Measured boot | `make measured-boot-test` | Active | UEFI/OVMF firmware log plus loader PCR 4 and kernel PCR 8 events; shell dump; PCR 8 reproduces across fresh swtpm state |
+| G10 USB | `make usb-test` | Active | QEMU `q35` xHCI keyboard and mass storage: controller bring-up, root-port and hub enumeration/configuration, report-protocol HID input reaching the shell, BOT/SCSI read/write/verify, hotplug, and untouched fixture. Physical USB controllers are outside the VM-only support claim. |
+| G11 VM lifecycle | `make vm-lifecycle-test` | Active | On QEMU `pc` and `q35`, reach shell, issue guest reboot and shutdown, observe reset/termination, and verify graceful handling of absent storage/TPM/framebuffer devices |
+| G12 VM boot and persistent data disk | `make vm-storage-test` | Active | Mount a separate raw IDE volume at `/persist`, launch `/persist/init` in ring 3, persist data across reboot/cold boot/backup copy, and reject missing, corrupt, or version-mismatched media without modification |
+| G13 VM clock and time | `make vm-time-test` | Active | CMOS RTC wall clock anchored at boot and advanced by the tick, monotonic time, shell/ring-3 time reads on `pc` and `q35`, and an invalid-RTC image that boots with the wall clock disabled |
+| G14 VM networking | `make vm-network-test` | Active | Intel e1000 on `pc`/`q35`, static IPv4/IPv6 configuration, ARP/ICMP IPv4 gateway reachability, UDP echo through hostfwd, shell diagnostics, and graceful no-NIC boot; IPv6 gateway connectivity remains unverified |
+| G15 VM release/install workflow | `make vm-release-test` | Active | QEMU q35/OVMF/TCG release bundle, separate raw boot and `/persist` data disks, manifest verification, safe host-managed install/upgrade/rollback, and complete stopped-VM backup/restore |
+| G16 Usable console userland | `make vm-userland-test` | Active (partial) | Editor save, file copy, shell file-management commands, persistent-volume cold-boot, and missing/rejected-volume recovery; general userland and full/read-only-media coverage remain incomplete |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G14, G15, G16, and the K2b phase-2 USB
 input/enumeration baseline on every push: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-`make usb-test`, and `make secureboot-test`. The remaining gates are added when
-their targets exist.
+`make tpm-test`, `make measured-boot-test`, `make usb-test`, `make vm-time-test`,
+`make vm-network-test`, `make u1-test`, `make vm-userland-test`,
+`make vm-release-test`,
+and `make secureboot-test`.
+G11 and G12 have local test targets but are not currently listed as CI jobs.
+G15 and the partial G16 slice are active CI jobs; broader G16 acceptance remains
+in progress.
 
 ## CI Test Coverage Mapping
 
@@ -210,22 +290,29 @@ their targets exist.
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
 | storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
+| tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
+| measured-boot-test | G9 | OVMF firmware log, loader PCR 4, kernel PCR 8, sysfs shell dump, fresh-state PCR reproducibility | Event ordering, PCR extension/readback, shell dump, or reproducibility fails |
 | memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
+| vm-lifecycle (local gate; not in CI) | G11 | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
+| vm-storage (local gate; not in CI) | G12 | Separate raw IDE data volume at `/persist`, ring-3 init launch, reboot/cold-boot/copied-image persistence, and safe rejection of missing, corrupt, or version-mismatched media | Init fails to launch, data does not persist, or rejected media is modified |
+| vm-time | G13 | CMOS RTC wall clock, monotonic advance, shell/ring-3 reads, invalid-RTC boot | Time fails to advance, wall clock is wrong or blocks boot, or timer scheduling regresses |
+| vm-network | G14 | e1000, IPv4/IPv6 configuration, ARP/ICMP, UDP host echo, and optional NIC absence | Selected device cannot configure or pass the defined connectivity test |
+| vm-release | G15 (planned) | Image creation, installation, upgrade, rollback, backup/restore | Install/update loses data, rollback fails, or documented artifact cannot boot |
+| vm-userland | G16 (planned) | Shell, basic file tools, and documented program build/package/launch workflow | User cannot perform basic file/program tasks or packaged program fails to launch |
 
-**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions; they validate the system rejects or recovers correctly. G9 (Measured boot) remains pending until T2 implementation completes.
-`make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, and `make usb-test`. The remaining gates are added when their
-targets exist.
+**Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions;
+they validate the system rejects or recovers correctly.
 
 ## P — Platform and boot
 
 ### P0 — Baseline and reproducible profiles
 
-**State:** Complete. G0–G4 run in CI on a pinned Docker image and toolchain;
-every test run records its provenance. Verified 2026-11-17 in the pinned
-container: `make test`, `make uefi-smoke-test`, `make bootloader-test`, and
-`make toolchain-lock-check` all pass.
+**State:** Core profiles and provenance are implemented. The Docker base image is
+pinned by digest and `toolchain.lock` detects changes to installed tools, but
+`apt-get update` still resolves packages from the live Ubuntu archive; a fresh
+image build can therefore change QEMU/OVMF and requires a reviewed lock update.
+The image is not yet fully reproducible from the base digest alone.
 
 - [x] BIOS profile: SeaBIOS, `pc`, TCG, `qemu64`, 128 MiB, IDE raw disk; shell-ready
   serial marker within 60 s.
@@ -237,10 +324,13 @@ container: `make test`, `make uefi-smoke-test`, `make bootloader-test`, and
   QEMU/OVMF paths and hashes, and toolchain versions.
 - [x] Add `make test`, `make uefi-smoke-test`, and `make bootloader-test` to CI,
   with logs and provenance uploaded per job.
-- [x] Pin the Docker base image by digest and record the release toolchain in
-  `toolchain.lock`; CI fails on drift (`make toolchain-lock-check`).
+- [x] Pin the Docker base image by digest and record the resolved release toolchain
+  in `toolchain.lock`; CI fails on drift (`make toolchain-lock-check`).
+- [ ] Pin apt inputs to a dated Ubuntu snapshot (or equivalent immutable package
+  source), then verify a clean no-cache image build reproduces `toolchain.lock`.
 
 **Acceptance:** G0–G4 pass in CI on recorded versions; artifacts are retained.
+Full clean-build reproducibility additionally requires the apt snapshot item above.
 
 ### P1 — Boot contract and memory map
 
@@ -304,7 +394,8 @@ path. Interrupt delivery still uses the PIC fallback.
 - [x] Bounds-check and checksum ACPI tables; reject malformed fixtures with diagnostics.
 - [x] Parse interrupt-source overrides and the TPM2 table.
 - [x] Report LAPIC and I/O APIC addresses and timer capability; keep the PIC fallback.
-- [ ] Start the hardware support list from H0 evidence (blocked on H0).
+- [x] Maintain a list of supported VM profiles and their firmware/device topology
+  in `reference/VM_MATRIX.md`.
 
 **Acceptance:** Malformed ACPI fixtures are rejected without hanging boot; the PCI
 list is complete on `pc` and `q35`; LAPIC/I/O APIC addresses are reported.
@@ -329,6 +420,65 @@ on both profiles.
 **Acceptance:** 60 s timer stress without a double fault; the keyboard test passes;
 spurious IRQs are logged, not fatal; exception diagnostics are visible on serial.
 
+### P5 — Guest clock and time
+
+**State:** Complete. The CMOS RTC provides the boot-time wall clock and the
+existing 100 Hz tick provides monotonic time; both are exposed to the kernel,
+the shell, and user programs.
+
+- [x] Use the MC146818-compatible CMOS RTC (ports `0x70`/`0x71`) as the VM clock
+  source. Reads handle BCD/binary and 12/24-hour modes and the update-in-progress
+  flag, and use the ACPI FADT century register.
+- [x] Anchor the wall clock to the RTC once at boot and advance it with the
+  monotonic tick. Expose `time_monotonic_ns()`, `time_realtime_ns()`, and UTC
+  formatting; `CLOCK_REALTIME` fails when no valid anchor exists while the
+  monotonic clock always works.
+- [x] Add `make vm-time-test` (G13): a post-scheduler kernel self-test on `pc`
+  and `q35`, shell `date`, ring-3 `/bin/timecheck`, and a fault-injected
+  invalid-RTC image that must boot and keep monotonic time.
+
+**Acceptance:** G13 passes on each supported VM profile; missing/invalid
+wall-clock input is reported without blocking boot or corrupting monotonic time.
+See `docs/reference/TIME.md`.
+
+### P6 — VM image release and installation
+
+**State:** Implemented for the personal-use VM profile. Host-side bundle,
+install, upgrade, rollback, backup, restore, 128 MiB data-image creation, and
+the q35/OVMF/TCG gate are present. A prior local run passed; the latest
+open-flag, manifest, firmware-identity, and failed-boot rollback changes have
+not yet been rerun.
+The implementation baseline is selected in
+[VM_RELEASE.md](reference/VM_RELEASE.md): QEMU `q35`/OVMF/TCG with a replaceable
+64 MiB FAT16 UEFI boot image and a separate raw NovaT data disk mounted at
+`/persist`. The G15 gate verifies the selected 128 MiB data-disk size.
+
+- [x] Select the reference profile and two-disk layout: replaceable UEFI boot
+  image, separate NovaT `/persist` data image, and per-VM OVMF variable store.
+- [x] Select a semantic version plus manifest/SHA-256 integrity contract; do not
+  use the QEMU Secure Boot test key to make a release-authenticity claim.
+- [x] Define safe host-managed install, stopped-VM upgrade and rollback, and
+  complete backup/restore of system image, every persistent volume, firmware
+  state, and VM configuration in `docs/reference/VM_RELEASE.md`.
+- [x] Implement bundle and 128 MiB data-image creation/verification with overwrite
+  refusal and support for the selected 128 MiB data-disk geometry.
+- [x] Add `make vm-release-test` (G15) against disposable UEFI VM images to
+  exercise manifest rejection, install, upgrade, rollback, backup, and restore.
+- [ ] Rerun G15 after the latest release-workflow hardening changes.
+- [ ] Decide whether to distribute signed manifests and define an offline
+  release-key provisioning and verification process before making publisher
+  authenticity claims.
+
+**Acceptance:** A fresh VM can be created from the documented artifacts, upgraded
+without losing user data, rolled back after a failed update, and restored from a
+verified backup that includes all required boot and persistent-data artifacts.
+The initial upgrade/rollback procedure may be host-managed while the VM is
+stopped; it must state the required ordering and recovery steps. The G15
+personal-use VM workflow is implemented; the latest hardening changes need a
+fresh gate run before the current revision is marked tested. Publisher
+authenticity and physical-machine release support remain out of scope. See
+[`docs/reference/VM_RELEASE.md`](reference/VM_RELEASE.md).
+
 ### Security Testing Matrix
 
 | Test | Command | Status | Coverage |
@@ -338,7 +488,7 @@ spurious IRQs are logged, not fatal; exception diagnostics are visible on serial
 | T-DOWNRIGHT-ATTEMPT | `user_prog/downright.c` | Planned | Kernel pointers, read user memory as kernel |
 | T-SIGBUS-FLOOD | Shell test harness | Planned | Repeated SIGBUS triggers stability, no cascading faults |
 
-**Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. All gates run in CI under TCG before physical validation.
+**Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. VM gates run under TCG before any optional physical research.
 
 ## K — Kernel core
 
@@ -430,8 +580,8 @@ untested.
 - [x] `q35` + `qemu-xhci` boot profile with keyboard and mass-storage fixture.
 - [x] Hotplug test: root-port disk unplug/replug and hub-attached keyboard unplug/replug through the QEMU monitor.
 
-**Acceptance:** Planned G10 passes in QEMU; H0/H1 physical USB validation remains
-open.
+**Acceptance:** G10 passes on the named QEMU `q35` profile. Physical USB
+controller validation is outside the VM-only release scope.
 
 ## S — Storage
 
@@ -588,6 +738,52 @@ by this gate.
 than a physical power cut; the control block is a test device outside the on-disk
 format; and the journal is not a Btrfs log tree.
 
+### S5 — Persistent VM storage groundwork
+
+**State:** Implemented as a VM-only persistent data volume plus a boot-time
+user-mode init/launch path. The boot image and the persistent volume are separate
+replaceable artifacts. This is not a persistent system root, does not implement
+GPT/partition discovery, and the NovaT allocator/journal extensions are not
+generally interoperable with other Btrfs implementations. See
+`docs/reference/VM_STORAGE.md` for the layout and host-side procedures.
+
+- [x] Select the supported VM disk interface and layout: a second raw IDE disk
+  (`ahci1` on the tested `q35` profile, `ata1` on the ATA path), no partition
+  table, NovaT-extended Btrfs mounted at `/persist`. Standard images without the
+  `NVTALLOC` state block remain read-only.
+- [x] Discover the second block device and mount it read-write at boot; a missing
+  or rejected volume emits diagnostics and leaves the normal shell available.
+- [x] Start the documented user-mode init path from the mounted volume: the
+  packaged `/bin/persist_init` is installed as `/persist/init` on first boot,
+  read back through Btrfs, and launched in ring 3 on subsequent boots.
+- [x] Preserve user-created files across guest reboot, QEMU cold boot, and a
+  stopped-image copy used for backup/rollback.
+- [x] Define on-disk compatibility/versioning: the `NVTALLOC` magic, version,
+  checksum, and chunk/free-list validation gate writable mounts; an unsupported
+  version is refused without installing an init or writing user data.
+- [x] Emit diagnostics and boot to the recovery shell for missing, corrupt, or
+  version-mismatched volumes; the gate hashes rejected media to prove it is
+  unchanged.
+- [x] Use a host-managed replacement model: upgrade by replacing the boot image
+  and keeping/restoring the data image while the VM is stopped; no in-guest root
+  upgrade transaction is provided.
+- [x] Add `make vm-storage-test` (G12) with disposable images, host-side
+  persistence checks, a backup copy boot, and malformed/corruption/version cases.
+
+**Acceptance:** `make vm-storage-test` passes: it proves the boot path discovers
+and mounts the selected volume, launches a user-mode init from `/persist`,
+persists files across guest reboot, cold boot, and a copied image, and enters
+recovery safely when the volume is missing, corrupt, or version-mismatched.
+Rejected media is verified unchanged. This does not establish a persistent
+system root, physical durability, or general Btrfs interoperability; G15 remains
+responsible for the host-facing install/release workflow.
+
+**Limits:** The gate runs under QEMU/TCG on `q35`/AHCI; the `ata1` path is
+supported but not exercised. The layout is a raw second disk with no GPT
+discovery. The NovaT journal is not a Btrfs log tree, file writes are bounded to
+128 KiB, and a committed journal is replayed before the allocator version gate,
+so back up a volume before pointing an older kernel at newer-format media.
+
 ### Crash Recovery Plan
 
 #### Current State (S0–S4)
@@ -605,9 +801,9 @@ format; and the journal is not a Btrfs log tree.
 1. [x] Implement journal persistence with a dedicated journal and replay on mount (S1).
 2. [x] Add crash-injection harness: stop at the commit point, kill QEMU, replay, and test torn-header recovery.
 3. [x] Define abort/rollback path for partial transactions.
-4. [ ] Validate recovery on hardware after injected power loss. This is H0/H1
-   work; the S4 software gate runs under QEMU/TCG and does not claim physical
-   power-loss behavior.
+4. [ ] Optional future research: validate recovery on hardware after injected
+   power loss. This is outside the VM-only release scope; S4 runs under QEMU/TCG
+   and does not claim physical power-loss behavior.
 
 #### G6 Storage Crash Test Requirements
 
@@ -657,35 +853,97 @@ delivery. `make u0-test` additionally rejects a zero-length ELF (the shell must
 keep running) and launches the same binary by bare name (`exec u0test alpha beta
 bare`) to cover `PATH` resolution.
 
-### U1 — Dynamic linking (deferred start)
+### U1 — Dynamic linking (active)
 
-**State:** Deferred; `user_prog/ldso` and `test_dlopen.c` exist as experiments only.
+**State:** In progress. The kernel now applies checked `R_X86_64_RELATIVE`
+RELA relocations for self-contained ET_DYN images loaded from the embedded
+archive. `make u1-test` launches a no-libc PIE and exercises `mmap`,
+`mprotect`, and `munmap`. This is a bootstrap slice, not completed dynamic
+linking: the interpreter and symbol/library loading remain unfinished.
 
-- [ ] ET_DYN loader, dynamic sections, and relocations.
-- [ ] mmap MAP_SHARED, mprotect, munmap.
-- [ ] ld.so integration and a dlopen test.
+- [x] Load ET_DYN at a fixed user load bias and apply bounded
+  `R_X86_64_RELATIVE` RELA entries for a self-contained PIE.
+- [x] Exercise anonymous `mmap`, `mprotect`, and `munmap` from the PIE gate.
+- [ ] Resolve dynamic symbols and `DT_NEEDED` shared libraries, including
+  supported x86-64 relocation types.
+- [ ] Implement file-backed `MAP_SHARED` semantics and test shared mappings.
+- [ ] Integrate `PT_INTERP` with `ld.so`, and implement/test `dlopen`, `dlsym`,
+  and `dlclose`.
 
-**Acceptance:** A dynamically linked hello runs; static remains the default and the
-release model.
+**Acceptance:** A dynamically linked hello runs through `ld.so`, a `dlopen`
+test resolves and calls a symbol from a shared object, and the shared-mapping
+tests pass; static remains the default and release model.
+
+### U2 — Usable console userland
+
+**State:** In progress. The shell provides `ls`, `cat`, `stat`, `touch`, `mkdir`,
+`mv`, `rm`, and `exec`; static userland now has functioning file creation and
+truncation through `openat`, an editor and copy utility, plus standard input from
+the console TTY. The `make vm-userland-test` G16 slice verifies editor
+create/open/edit/save, fileutil copy, shell return and built-in
+file listing/move/remove, cold-boot persistence on a disposable Btrfs volume,
+safe write rejection on exhausted/read-only storage, and recovery-shell
+behavior when the volume is missing or rejected.
+
+- [x] Add a small line-oriented editor and file-copy utility.
+- [x] Document the static build/package/launch flow; static linking remains
+  the supported user-program model.
+- [x] Add `make vm-userland-test` for editor save, copy, and persistence.
+- [x] Map a usable initial user stack and verify opening, editing, and saving an
+  existing file through the editor.
+- [x] Exercise shell listing/move/remove commands in the end-to-end userland gate
+  and verify the shell remains usable when the persistent volume is missing or
+  rejected.
+- [x] Exercise editor-save failure on exhausted and read-only volumes; verify
+  shell recovery and unchanged file contents.
+- [ ] Complete userland listing/move/remove as user programs and cover broader
+  full/read-only media error cases (copy, truncate, and device I/O failures).
+- [x] Return to the kernel shell after a shell-launched user program exits;
+  `make vm-userland-test` exercises editor save, copy, shell return, and
+  cold-boot persistence in one workflow.
+- [ ] Add an interactive userland directory-listing interface and complete
+  documented package/install examples for arbitrary user programs.
+
+**Acceptance:** A user can operate the shell, create/edit/copy/move/remove files,
+and build/package/run a documented static user program without a GUI. The
+current G16 test is partial; dynamic linking remains separate U1 scope.
 
 ## H — Hardware compatibility
 
 ### H0 — First reference machine
 
-**State:** No physical machine selected or tested.
+**State:** Deferred optional research; not part of the VM-only release path. No
+physical machine is selected or tested. The kernel supports AHCI but has no
+functioning NVMe I/O path.
 
-- [ ] Select the first machine; document recovery path and firmware settings.
-- [ ] Removable-media, read-only boot with serial or screen diagnostics.
-- [ ] Required input (USB keyboard via K2b or PS/2) and storage (AHCI via K2a).
-- [ ] Verify that no internal disk is written.
-- [ ] Record firmware version, devices, logs, and known limitations.
+- [ ] Select a specific x86-64 laptop/workstation; record exact model, CPU, RAM,
+  firmware vendor/version/date, recovery path, and relevant firmware settings.
+- [ ] Boot the signed UEFI removable-media image with Secure Boot disabled for
+  the initial pass; record the image hash and firmware boot mode.
+- [ ] Reach the shell with visible console output and working keyboard. Use USB
+  HID only where the controller is supported; PS/2 is an acceptable fallback.
+- [ ] Record detected storage/controller types. AHCI is the current supported
+  internal-disk path; NVMe is not supported yet. Internal storage detection is
+  evidence only and does not authorize writes.
+- [ ] Prove no internal disk is written: disconnect internal storage for the
+  first boot where practical. Otherwise capture device identity and before/after
+  evidence from a trusted external environment; do not rely only on intended
+  read-only behavior.
+- [ ] Capture serial or screen logs, firmware/device inventory, cold-boot result,
+  known limitations, and whether clean reboot/power-off works (informational;
+  power management is not yet a release requirement).
+- [ ] If Secure Boot or physical TPM behavior is tested, document the separate
+  firmware recovery procedure and do not enroll the committed test key.
 
-**Acceptance:** Cold boot, console/input, and no internal writes; a row is added to
-`reference/HARDWARE_MATRIX.md`.
+**Acceptance:** Cold boot from removable media, console and input work, and
+no-internal-write evidence is recorded; add a row to
+`reference/HARDWARE_MATRIX.md`. Storage is reported accurately as detected,
+unsupported, or verified read-only; do not imply NVMe or physical USB support
+from QEMU results.
 
 ### H1 — Support matrix (2-3 machines)
 
-**State:** Not started.
+**State:** Deferred optional research; not a VM release gate.
 
 - [ ] Add machine 2, then machine 3, one at a time.
 - [ ] Cold boot, warm reboot, media reinsertion, and firmware device-order changes.
@@ -696,17 +954,35 @@ compatibility is inferred from the matrix.
 
 ### H2 — VM matrix
 
-**State:** BIOS `pc` (SeaBIOS) and UEFI `q35` (OVMF) profiles are implemented and tested in CI; VirtualBox 7.2.22+ has a BIOS/PIIX3 profile helper but remains manual-evidence pending. KVM and `swtpm` profiles are not integrated.
+**State:** The QEMU TCG and OVMF profiles are CI-tested; T1/T2 provide the
+`swtpm` profiles. `make kvm-test` now probes for usable KVM and runs BIOS `pc`
+and OVMF `q35` boots when available. `make vm-matrix-test` runs the host-supported
+profiles and records per-profile results. VirtualBox 7.2.22+ BIOS/PIIX3 baseline
+and PIT/PS/2 fallback boot evidence were captured on 2026-12-06; its supplemental
+ATA storage profile is not verified. See
+[`reference/VM_MATRIX.md`](reference/VM_MATRIX.md) for commands, evidence, and
+host-specific limitations.
 
 - [x] `q35` profile: AHCI, xHCI keyboard, boot-tested with OVMF 128 MiB
-- [ ] VirtualBox 7.2.22+ BIOS profile: 128 MiB, PIIX3/440FX, IDE disk, BIOS,
+- [x] VirtualBox 7.2.22+ BIOS profile: 128 MiB, PIIX3/440FX, IDE disk, BIOS,
   ACPI + I/O APIC + HPET enabled, PIT/PS/2 fallback variants, COM1 raw file
-- [ ] KVM profile when available (requires host support and testing)
-- [ ] `swtpm` profile for T1/T2 (TPM driver implementation dependent)
+- [x] KVM profile gate: detects usable KVM and boots BIOS `pc` plus UEFI `q35`;
+  this host exposed `/dev/kvm` but QEMU rejected it, so no KVM boot is claimed
+- [x] `swtpm` profile for T1/T2 (`make tpm-test` and `make measured-boot-test`)
 - [x] Additional memory sizes verified: 64, 128, 256 MiB in QEMU smoke tests
+- [x] VM lifecycle basics: guest-initiated reboot and shutdown on QEMU `pc` and
+  `q35`; the harness distinguishes a repeated shell boot from VM termination.
+- [x] Optional-device absence: shell readiness without storage, TPM, or a
+  framebuffer; require the respective absent/fallback diagnostics.
 
 **Acceptance:** Every named profile is documented and repeatable; CI runs the subset
-its runners can host. q35's firmware settings, device topology, and serial console output are captured for release notes.
+its runners can host. QEMU/OVMF and swtpm are gated in CI. KVM is conditionally
+tested where usable. VirtualBox BIOS baseline and fallback firmware settings,
+device topology, and serial output are recorded in the VM evidence document;
+supplemental VirtualBox storage remains explicitly unverified. `make
+vm-lifecycle-test` verifies QEMU `pc`/`q35` only. Its shutdown command uses the
+QEMU `isa-debug-exit` device for deterministic process termination; it is not a
+general ACPI power-management implementation.
 
 ## T — Trust and security
 
@@ -722,32 +998,56 @@ its runners can host. q35's firmware settings, device topology, and serial conso
 - [x] Recovery and rotation documentation for compromised keys
 - [x] Negative tests for missing, truncated, modified, and foreign-key signatures
 
-**Acceptance:** `make secureboot-test` passes in Docker/OVMF, including signed-loader boot and rejection of unsigned loaders under firmware enforcement, plus fail-closed kernel signature cases. BIOS is unaffected. Physical-machine enrollment remains part of H0/H1.
+**Acceptance:** `make secureboot-test` passes in Docker/OVMF, including signed-loader boot and rejection of unsigned loaders under firmware enforcement, plus fail-closed kernel signature cases. BIOS is unaffected. Physical-machine enrollment is outside the VM-only release scope.
 
 ### T1 — TPM 2.0
 
-**State:** ACPI table parsing reserved in boot-contract v3; driver implementation not yet on boot path.
+**State:** Implemented and initialized for TIS and CRB; `make tpm-test` verifies both interfaces and the non-fatal no-device path under QEMU/swtpm. Physical TPMs remain unverified.
 
-- [ ] Parse the TPM2 table (TIS/CRB) in init code
-- [ ] Implement command submission, PCR extend/read, and RNG interfaces
-- [ ] No-TPM path: continue booting with `[tpm] disabled` serial marker
+- [x] Wire parsed TPM2 ACPI information to TIS/CRB initialization
+- [x] Implement MMIO command submission, PCR extend/read, and GetRandom
+- [x] No-TPM path: continue booting with `[tpm] disabled` serial marker
 - [x] Boot-contract fields reserved for event log pointers
 
-**Acceptance:** PCR read/extend verified with `swtpm` and on hardware; a missing TPM
-is non-fatal. Status matrix shows "Initialized" once parser integrated.
+**Acceptance:** `make tpm-test` verifies PCR read/extend and GetRandom with TIS and
+CRB backed by `swtpm`; missing TPM is non-fatal. Physical TPM behavior is pending
+H0/H1 and is not claimed by the QEMU gate.
 
 ### T2 — Measured boot
 
-**State:** Not started. Boot-contract v3 reserves validated `tcg2_event_log`,
-`tcg2_event_log_size`, and `tcg2_event_log_format` fields but no loader fills them.
+**State:** Implemented for UEFI/OVMF with QEMU/swtpm and gated by G9. BIOS and
+physical firmware are not verified.
 
 - [x] Loader kernel signature record field exists (P1)
-- [ ] Loader measures the kernel handoff; the kernel extends PCRs at boot
-- [ ] Populate the TCG2 event-log record from firmware, loader, and kernel
-- [ ] Event-log dump via shell `cat /sys/kernel/measured-boot/log` and serial
+- [x] Loader measures the authenticated kernel image into PCR 4
+- [x] Hand off the firmware/loader TCG2 log; kernel extends PCR 8 and appends its event
+- [x] Event-log text dump via shell `cat /sys/kernel/measured-boot/log` and serial
 
-**Acceptance:** Planned G9 passes; PCR values reproduce per machine; the event log
-lists firmware → loader → kernel in order. Requires TPM driver (T1) implementation first.
+**Acceptance:** `make measured-boot-test` verifies firmware → loader → kernel event
+ordering, shell access, and reproducible PCR 8 values across fresh swtpm states on
+the UEFI/OVMF QEMU profile. Physical firmware and TPM behavior remain unverified.
+
+### T3 — VM security boundary decision
+
+**State:** Planned decision; no multi-user or secrets-management model is committed.
+Secure Boot and measured boot establish boot integrity, but they do not define
+runtime user identity, file access control, or protection of guest secrets.
+
+- [ ] Decide whether the supported VM is intentionally single-user/trusted-console
+  or requires isolation between users and processes.
+- [ ] Document the threat model, including who controls the VM host, virtual disks,
+  snapshots, console, and TPM state; do not imply guest secrets are protected from
+  a hostile hypervisor.
+- [ ] Decide the minimum requirements for user identities, file permissions,
+  privileged operations, secret storage, and recovery before implementing those
+  features.
+- [ ] If requirements exceed the current single-user model, propose named
+  implementation and test gates; do not add security mechanisms without a
+  defined threat and acceptance test.
+
+**Acceptance:** A reviewed VM security model explicitly states what the guest
+protects, what it trusts, and which user/permission/secrets features are in or
+out of scope. This is a design decision, not a claim that those controls exist.
 
 ### Deferred Features Tracking
 
@@ -760,8 +1060,8 @@ Features deferred beyond current release scope, each with entry criteria:
 | D-BTRFS-ADV | RAID5/10 support | Single-device writes verified | Post-S4 | Block layer limits |
 | D-BTRFS-ADV | Encryption layer | Secure Boot (T0) pass | Anytime | Security model first |
 | D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
-| D-GFX | VGA framebuffer capture | P2 framebuffer console ready | Current state | Already mapped |
-| D-AUD | Basic audio playback | P3/H0 hardware validation | Post-H1 | Sound card not in scope yet |
+| D-GUI | Desktop GUI | R3 feasibility decision | Post-scope-decision | No toolkit/window/input model chosen; not a current release goal |
+| D-AUD | Basic audio playback | Explicit VM audio-device and user need decision | Deferred | Audio is not needed for the shell-centered VM baseline |
 
 Deferred items remain outside the release gates unless promoted through explicit decision log entry.
 
@@ -792,6 +1092,19 @@ verified.
 
 - [ ] Document the design intent.
 - [ ] Promote only through a new scope decision.
+
+### R3 — GUI feasibility
+
+**State:** Research-only, no GUI is committed to the VM release scope. The current
+user-facing target is a shell with serial/framebuffer console output.
+
+- [ ] Survey the supported VM display devices and decide whether a GUI is useful
+  for the project's intended users.
+- [ ] Prototype a minimal window/framebuffer path only if that decision is positive.
+- [ ] Record memory, input, and display-device requirements and compare their
+  value against finishing G12, G15, and G16.
+- [ ] Promote GUI work to a committed milestone only through an explicit scope
+  and acceptance-test decision.
 
 ## Change Advisory and Rollback Process
 
@@ -845,22 +1158,49 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | Milestone 3 — discovery/console | P3 |
 | Milestone 4 — interrupts | P4 |
 | Milestone 5 — memory | K0 |
-| Milestone 6 — hardware | K2a/K2b + H0/H1/H2 |
+| Milestone 6 — VM devices | K2a/K2b + H2 |
 | Milestone 7 — core services | K1 |
 | Milestone 8 — user programs | U0 |
-| Milestone 9 — storage | S0–S4 |
-| Milestone 10 — compatibility | H1/H2 |
+| Milestone 9 — storage | S0–S5 |
+| Milestone 10 — VM compatibility | H2 |
 | — | T0–T2 (new) |
 | — | R0–R2 (new, non-binding) |
 
 ## Decision log
 
+Entries are ordered newest first. They record decisions and plans as of their
+dates; they are not a current implementation-status table. Later entries
+clarify or supersede earlier plans, while `STATUS_MATRIX.md` remains the source
+of truth for what is implemented and tested.
+
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-08 | Clarified the personal-use release path: G12 is completed persistent-data-volume groundwork, not a persistent system root; G15 must define the supported boot/system and data-volume layout plus complete backup/restore coverage; G16 validates userland against that chosen layout. The initial target is an offline single-user VM; the selected G14 network profile is an optional extension. Physical-machine support remains separate, and T3 must document the runtime trust model before making security claims. |
+| 2026-12-08 | Completed P5/G13 with `make vm-time-test`: the CMOS RTC is read once at boot (torn-read retry, BCD/binary and 12/24-hour decode, FADT century register) and anchored as UTC, then advanced by the existing 100 Hz tick. `CLOCK_REALTIME` returns -1 without a valid anchor while `CLOCK_MONOTONIC`/`RAW`/`BOOTTIME` always advance; the shell `date` prints both, and the packaged `/bin/timecheck` re-checks the ABI in ring 3. The gate boots `pc` and `q35` plus a `VM_TIME_TEST_RTC_FAULT=1` image that must log an unavailable RTC, keep monotonic time, reach the shell, and skip the wall-clock checks. There is no NTP, timezone, paravirtual clock, or RTC write path, and the wall clock can drift over long runs. |
+| 2026-12-08 | Selected G14's Intel 82540EM e1000, static `10.0.2.15/24` and `fec0::15/64`, plus kernel-only ARP/IPv4/ICMP/UDP and NDP/IPv6/ICMPv6/UDP. The gate verifies IPv4 hostfwd traffic and IPv6 configuration; QEMU SLIRP IPv6 connectivity is not yet asserted. No TCP, DHCP/DHCPv6, DNS, user socket ABI, or physical-hardware claim. |
+| 2026-12-08 | Completed S5/G12 with `make vm-storage-test`: a second raw IDE disk is mounted read-write at `/persist`, the packaged `/bin/persist_init` is installed as `/persist/init` on first boot and launched in ring 3 from the volume on that and later boots, and data survives guest reboot, cold boot, and a stopped-image copy. The raw layout keeps the boot image and data image independent, so backup/upgrade/rollback is a host-side file replacement while the VM is stopped. The `NVTALLOC` magic/version/checksum and chunk/free-list validation gate writable mounts; a corrupt or version-mismatched volume is rejected without modification and boot returns to the recovery shell. No GPT discovery, persistent system root, in-guest upgrade transaction, or general Btrfs write interoperability is claimed, and a committed journal is replayed before the version gate, so back up before pointing an older kernel at newer-format media. |
+| 2026-12-06 | G11 lifecycle is a QEMU `pc`/`q35` gate. Guest reboot uses the 8042 reset request; the test-only shutdown path uses QEMU `isa-debug-exit` for deterministic host termination. This validates VM harness lifecycle behavior, not physical ACPI power-off. |
+| 2026-12-06 | H2 uses host-conditional VM profiles: TCG/swtpm remain runnable in CI; KVM must pass an actual QEMU accelerator probe before a boot is claimed; VirtualBox runs on the host. A present `/dev/kvm` alone is not KVM evidence. |
+| 2026-12-06 | Set the committed target to VM-only and proposed a staged VM usability plan: G11 lifecycle, S5/G12 as a persistent-system-disk goal, P5 clock/time (G13), and G14 networking after device/protocol selection. H0/H1 physical validation is optional research, not a VM release dependency. The later G12 implementation did not deliver a persistent system root; see the 2026-12-08 completion entry. |
+| 2026-12-06 | Expanded the proposed VM usability plan: the initial G12 target included boot-to-root, user-mode startup, recovery-shell behavior, and upgrade/rollback data preservation; added G15 image install/release/backup workflow, G16 shell-centered userland tools, T3 security-boundary decision, and R3 GUI feasibility research. These G12 items were planned acceptance, not completed behavior; the 2026-12-08 entry records the implemented `/persist` data-volume scope. GUI and runtime security mechanisms remain uncommitted pending explicit scope/threat decisions. |
+| 2026-12-06 | Added planned G11 VM lifecycle basics: guest reboot/shutdown and successful shell startup when optional storage, TPM, or framebuffer devices are absent. At the time this plan was recorded, the dedicated `make vm-lifecycle-test` target was not yet available; it was later implemented and remains outside CI. This is VM-focused scope, not a physical-laptop support claim. |
 | 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. |
+| 2026-12-06 | Completed T2/G9 for UEFI/OVMF: loader measures the authenticated kernel into PCR 4, the kernel extends PCR 8 and appends the TCG2 event, and the shell/serial expose a bounded log; fresh-state PCR reproducibility is tested with swtpm. BIOS and physical firmware remain unverified. |
 | 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
 | 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
 | 2026-12-03 | S1 uses a NovaT block-level redo journal in Btrfs's reserved first megabyte, not a Btrfs log tree: a synced COMMITTED header is the commit point and replay is idempotent. File-level durability still requires S2/S3 to journal tree and data updates. |
+| 2026-12-02 | S0 reads the real Btrfs on-disk format and rejects anything it cannot verify: one device, single-copy chunks, 4096-byte sectors/nodes, BLAKE2b-256, no compression/encryption, and only `MIXED_BACKREF`/`MIXED_GROUPS`/`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES` incompatible bits. Unsupported or corrupt images fail at mount with diagnostics rather than being partially read, and data sectors are checked against `EXTENT_CSUM` before any byte is returned. |
+| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us / fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
+| 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
+| 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
+| 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
+| 2026-11-23 | K2a maps the AHCI ABAR uncached at its direct-map alias in the kernel half instead of identity-mapping it, so user address spaces never inherit a supervisor MMIO mapping. Bus-master IDE PRD entries stay 32-bit, so buffers whose physical range exceeds 4 GiB are rejected rather than truncated. The storage self-test writes only fixture LBAs 1024–1039 and the host verifies the read-only sectors are unchanged. |
+| 2026-11-19 | P4 centralizes interrupt completion in a C dispatcher (`exception_dispatch`/`irq_dispatch`): the dispatcher preserves the full register frame, sends slave-then-master PIC EOI (or LAPIC EOI), and owns per-IRQ and spurious counters. Spurious detection is limited to IRQ7/IRQ15 through the PIC in-service register so software `int $0x20` yields remain valid. |
+| 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
+| 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
+| 2026-11-18 | ACPI discovery validates RSDP/RSDT/XSDT checksums and lengths, rejects malformed MADT entries without looping, stores interrupt-source overrides, and parses TPM2/HPET for reporting only; interrupt delivery remains on the PIC until P4. |
+| 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
+| 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
 | 2026-11-17 | C monolithic kernel is the shipping implementation; Rust remains a non-binding research track. |
 | 2026-11-17 | BIOS and UEFI are both release-tested loader profiles. |
 | 2026-11-17 | Writable Btrfs is committed (single device, metadata and data); snapshots, compression, RAID, encryption, and send/receive are deferred advanced features. |
@@ -869,31 +1209,28 @@ Small, well-scoped items that improve correctness or remove documentation drift:
 | 2026-11-17 | Committed USB classes: xHCI, hubs, HID keyboard (boot and report), mass storage (BOT/SCSI); audio/video/network classes are non-goals. |
 | 2026-11-17 | Secure Boot uses project-owned keys, setup-mode enrollment, documented recovery, no shim; the loader verifies the kernel image. |
 | 2026-11-17 | Measured boot is local (PCR extend/read and event log); remote attestation and TPM 1.2 are out of scope. |
-| 2026-11-18 | The BIOS loader loads the GDT after the last firmware call and makes the protected-mode far jump the first post-`cr0` instruction; firmware `INT 10h` in a VBE graphics mode leaves its own GDT in GDTR, which faults the jump. |
-| 2026-11-18 | ACPI discovery validates RSDP/RSDT/XSDT checksums and lengths, rejects malformed MADT entries without looping, stores interrupt-source overrides, and parses TPM2/HPET for reporting only; interrupt delivery remains on the PIC until P4. |
-| 2026-11-18 | The framebuffer console packs pixels as BGR (5-6-5/5-5-5 for 16/15 bpp) because the handoff record carries no pixel-order field; a pixel-order field is deferred until a reference machine needs it. |
-| 2026-11-19 | P4 centralizes interrupt completion in a C dispatcher (`exception_dispatch`/`irq_dispatch`): the dispatcher preserves the full register frame, sends slave-then-master PIC EOI (or LAPIC EOI), and owns per-IRQ and spurious counters. Spurious detection is limited to IRQ7/IRQ15 through the PIC in-service register so software `int $0x20` yields remain valid. |
-| 2026-11-19 | P4 marks vectors 3/4/5 as DPL3 gates, gives #DF an IST1 stack and NMI an IST2 stack, and treats vectors 8, 10–14, 17, 21, 29, and 30 as error-code exceptions. Vector 17 (#AC) previously consumed a fake error code and misaligned every later frame. |
-| 2026-11-19 | P4 selects the LAPIC timer only on the q35 profile (host bridge 8086:29c0) after a CPUID APIC check and PIT-based calibration; `pc` keeps the PIT. `sys_yield()` still reschedules through `int $0x20` but no longer advances the wall-clock tick counter. |
-| 2026-11-23 | K2a maps the AHCI ABAR uncached at its direct-map alias in the kernel half instead of identity-mapping it, so user address spaces never inherit a supervisor MMIO mapping. Bus-master IDE PRD entries stay 32-bit, so buffers whose physical range exceeds 4 GiB are rejected rather than truncated. The storage self-test writes only fixture LBAs 1024–1039 and the host verifies the read-only sectors are unchanged. |
-| 2026-11-25 | K2b phase 1 keeps xHCI polled: the controller's interrupt enable and the interrupter's IE bit stay clear because the kernel has no IOAPIC/MSI path yet, and command/transfer waiters drain the event ring directly. MMIO is mapped uncached at the direct-map alias, DMA frames come from `paging_alloc_frame()`, and port registers are addressed from the operational base (`CAPLENGTH + 0x400`), not from BAR0. |
-| 2026-11-26 | K2b phase 2 reuses the PS/2 ring instead of adding a second input path: the xHCI driver switches a boot keyboard to boot protocol, configures its interrupt-IN endpoint, arms one transfer at a time, and `usbhid.c` injects translated usages through `keyboard_inject_char()`. The shell polls the controller through a keyboard poll hook, so no new task or IRQ path is needed. `make usb-test` uses `-nodefaults` so the USB keyboard is the only input source; PS/2 coverage stays in `make interrupt-test`. |
-| 2026-11-26 | Fixed initial kernel-task stack alignment: the heap guarantees only 8-byte alignment, so a kernel task could start with `rsp % 16 == 0` instead of the SysV entry value `8`; aligned SSE spills in variadic helpers such as `serial_printf()` then raised #GP. Task creation now aligns the stack top to 16 bytes and leaves the normal 8-byte entry gap. |
-| 2026-12-02 | S0 reads the real Btrfs on-disk format and rejects anything it cannot verify: one device, single-copy chunks, 4096-byte sectors/nodes, BLAKE2b-256, no compression/encryption, and only `MIXED_BACKREF`/`MIXED_GROUPS`/`EXTENDED_IREF`/`SKINNY_METADATA`/`NO_HOLES` incompatible bits. Unsupported or corrupt images fail at mount with diagnostics rather than being partially read, and data sectors are checked against `EXTENT_CSUM` before any byte is returned. |
-| 2026-12-02 | Keyboard layout is a runtime selection (`keymap us / fr`) shared by the PS/2 and USB HID paths. HID usage IDs are treated as physical positions and translated through the same tables; the 8-bit console font maps accented keys to their ASCII base letter, and AltGr supplies the French number-row characters. Only US QWERTY and French AZERTY are implemented. |
 
 ## Revision history
 
+Entries are ordered newest first and summarize changes to this roadmap. They do
+not replace the implementation and test evidence in `STATUS_MATRIX.md`.
+
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-08 | Completed the personal-use G15 workflow: release manifests now include source/build provenance and the required NVTALLOC format, and install/upgrade/rollback validate the data-volume marker before changing the boot image. Added an incompatible-format rejection case to `make vm-release-test`; G16 is active with partial userland coverage. |
+| 2026-12-08 | Prepared G15/P6 implementation baseline in `docs/reference/VM_RELEASE.md`: selected q35/OVMF/TCG, separate replaceable FAT16 UEFI boot image and raw `/persist` data disk, SHA-256 manifest, stopped-VM upgrade/rollback, and complete backup/restore including OVMF state/configuration. Marked the 128 MiB data geometry and signed-manifest key process as unverified/open implementation work; G15 remains planned. |
+| 2026-12-08 | Recorded completion of G12 as a persistent `/persist` data volume rather than a persistent system root, completion of G13, and selection and activation of the G14 e1000 network profile. G15/G16 remain planned. |
+| 2026-12-08 | Added personal-use outcome guidance and its relationship to G12, G15, G16, G14, and T3; corrected VM test coverage descriptions to distinguish local G11/G12 gates from current CI jobs; clarified that G15 backup/restore covers the boot artifact and all persistent data. |
+| 2026-12-06 | Implemented G11 `make vm-lifecycle-test`: guest reboot/shutdown on QEMU `pc` and `q35`, plus no-storage, no-TPM, and no-framebuffer shell fallback assertions. The QEMU shutdown profile uses `isa-debug-exit`; physical ACPI power-off is not claimed. |
+| 2026-12-06 | Implemented H2 VM matrix tooling: added `make kvm-test` with a usable-accelerator probe and BIOS/UEFI boots, plus `make vm-matrix-test` for host-dependent PASS/FAIL/SKIP evidence. Captured VirtualBox 7.2.22+ BIOS/PIIX3 baseline and PIT/PS/2 fallback boots; this WSL host's `/dev/kvm` cannot initialize and no KVM boot is claimed. Documented that supplemental VirtualBox storage is unverified. |
 | 2026-12-03 | Completed S1: `btrfs_trans.c` is a block-level redo journal in the reserved first megabyte, with a synced COMMITTED header as the commit point, idempotent replay before tree validation, per-entry checksums over target/length/payload, and alternating header slots for torn-write recovery. Added `make btrfs-trans-test` (G5c), which kills QEMU after commit but before apply, verifies the pre-commit state, requires replay on the next boot, and covers commit, abort, and torn-header fallback. The journal is not a Btrfs log tree and file-level writes remain S2/S3 work. |
 | 2026-12-02 | Completed S0 against the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, extent checksums, and atomic rejection of corrupt/unsupported images; `make btrfs-test` now covers mount, chunk map, tree roots, paths, `ls`/`cat`/`stat`, data checksums, sparse files, and four rejection fixtures, and is a CI gate (G5b). Fixed `console_printf` length modifiers and zero padding, corrected `date` to the 100 Hz tick source, and added runtime US/AZERTY keyboard layouts (`keymap`) for PS/2 and USB HID with gate coverage. |
 | 2026-11-28 | Added **Security Testing Matrix** section after P4 with planned test gates, Added **Crash Recovery Plan** after S4 documenting current state and G6 requirements, Added **CI Test Coverage Mapping** table showing which CI jobs cover which gates, Added **Change Advisory and Rollback Process** with rollback strategies for common scenarios, Updated **H2 VM matrix** to correctly reflect q35 profile exists (contradiction fixed), Updated **U0 Static user model** to mark implemented items (Invalid ELF, anonymous mmap), Expanded **T-track (Trust/Security)** with detailed implementation notes and dependencies, Added **Deferred Features Tracking** table for future work outside current scope, Fixed **Known gaps** section to distinguish completed vs pending items, Updated quick status indicators at top for easy reference |
 | 2026-11-26 | Completed K2b phase 2: the xHCI driver switches a boot-protocol keyboard to boot mode, configures its interrupt-IN endpoint, and arms polled reports; `usbhid.c` translates the 8-byte boot report and injects characters into the shared keyboard ring. `make usb-test` starts with `-nodefaults`, injects `help` through the monitor, and requires `[usbhid]` markers and the shell's `Commands:` output. Also fixed initial kernel-task stack alignment after an aligned SSE spill in `serial_printf()` faulted. Report-protocol HID, BOT/SCSI, hubs, and hotplug remain. |
-| 2026-11-25 | Completed K2b phase 0 & 1: The kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain.the xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
+| 2026-11-25 | Completed K2b phase 0 & 1: The kernel scans PCI for an xHCI controller, `make usb-test` boots `q35` with `qemu-xhci`/`usb-kbd`/`usb-storage` and asserts the probe, the shell, and an untouched fixture, and CI runs that baseline. Removed the unused Rust xHCI stub; enumeration and class drivers remain. The xHCI driver resets and starts the controller, runs the command/event rings and command-completion waiters, resets root ports, and enumerates devices through device/configuration descriptors and `SET_CONFIGURATION`. `make usb-test` now requires both the `q35` USB keyboard and mass-storage device to enumerate, and CI keeps the gate. HID input, BOT/SCSI, hubs, and hotplug remain. |
 | 2026-11-23 | Completed K2a: ATA PIO and bus-master DMA on `pc` plus a new AHCI driver on `q35`, a range-checked block-device layer, and a 64-entry write-back block cache; `make storage-test` verifies fixture reads/writes, transfers above the 256-sector command limit, and cache hit/invalidate/writeback/eviction behavior, while `make storage-absent-test` keeps the storage-absent boot path. Hardened PRD/PRDT limits, CAP.NP port decoding, DMA completion checks, AHCI link polling, and dirty-eviction error handling. |
 | 2026-11-19 | Completed P4: IDT gates use explicit types and IST stacks, exception diagnostics report vector/error code/CR2 and resume trap-class faults, spurious IRQ7/IRQ15 are counted and logged, the keyboard path is verified end-to-end with injected scancodes, and the LAPIC timer runs on `q35` with the PIT retained on `pc`; `make interrupt-test` holds a 60 s stress window on both profiles. |
-| 2026-11-18 | Completed P1, P2 & P3: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. The kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker.ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
+| 2026-11-18 | Completed P1, P2 & P3: contract version 3 carries the framebuffer, kernel-signature, and TCG2 event-log records; the UEFI loader fills the framebuffer from GOP; the kernel enforces a 24 MiB usable-memory minimum; BIOS fault injection plus `make uefi-map-test` cover malformed maps, reserved overlap, oversized images, and low memory. The kernel maps the handed-off framebuffer uncached and runs the console on it for both firmware paths; the BIOS loader selects a VBE linear mode; `UEFI_TEST_MAP_FAULT=3` mutates the firmware map and must recover through the `ExitBootServices` retry; `[fb] console ready` is a required smoke-test marker. ACPI tables are checksum- and bounds-validated with diagnostics, MADT overrides and TPM2/HPET are parsed, and LAPIC/I/O APIC plus timer capability are reported while IRQ delivery stays on the PIC; `make acpi-test` covers malformed fixtures and `make platform-test` verifies ACPI/PCI discovery on `pc` and `q35`. |
 | 2026-11-17 | Completed P0: CI covers G0–G4, each test writes `build/log/versions.txt`, the Docker image is digest-pinned, and `toolchain.lock` guards drift. Fixed the UEFI build include path and objcopy conversion, reduced the 16 MiB kdump BSS buffer, and added a build-time check that the kernel stays below the loader image base. Restructured into tracks P/K/S/U/H/T/R. Recorded committed scope (writable Btrfs, USB classes, Secure Boot, measured boot, 2-3 machine matrix), critical path, release gates, decision log, and hardware-matrix handoff. |
 | 2026-11-16 | Recorded firmware-backed allocator reservations, stack-bounded demand paging, address-space teardown, and Docker BIOS/user-mode test results for Milestone 5. |
 | 2026-11-15 | Reconciled the starting point and milestone progress with current BIOS/UEFI QEMU tests, timer/scheduler behavior, user-mode integration coverage, the syscall argument-forwarding gap, and the unmounted Btrfs state. |

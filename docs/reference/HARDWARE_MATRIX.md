@@ -46,9 +46,9 @@ These are test profiles, not physical machines:
 | BIOS baseline | SeaBIOS | `pc` | TCG | IDE raw disk | PS/2 | Tested (`make smoke-test`) |
 | UEFI baseline | OVMF | `pc` | TCG | FAT16 removable media | PS/2 | Tested (`make uefi-smoke-test`) |
 | `q35` | SeaBIOS | `q35` | TCG | AHCI, xHCI | PS/2, USB HID boot | Tested (`make platform-test`, `make interrupt-test`, `make usb-test`) |
-| KVM | SeaBIOS/OVMF | host-dependent | KVM | AHCI | USB HID | Planned |
-| `swtpm` | OVMF | `q35` | TCG | AHCI | USB HID | Planned |
-| VirtualBox 7.2.22+ BIOS | BIOS | PIIX3/440FX | TCG or host virtualization | IDE PIIX4 disk | PS/2 | ACPI/I/O APIC/HPET enabled by default; legacy PIT/PS/2 fallback variants; boot evidence pending |
+| KVM | SeaBIOS/OVMF | host-dependent | KVM | AHCI | USB HID | Gate implemented; current WSL `/dev/kvm` unusable, no boot claimed |
+| `swtpm` | OVMF | `q35` | TCG | AHCI | USB HID | Tested (`make tpm-test`, `make measured-boot-test`) |
+| VirtualBox 7.2.22+ BIOS | BIOS | PIIX3/440FX | VirtualBox 7.2.22r175245 | IDE PIIX4 disk | PS/2 | Baseline and PIT/PS/2 fallback boot passed 2026-12-06; see [VM matrix evidence](VM_MATRIX.md) |
 
 ## Adding a machine
 

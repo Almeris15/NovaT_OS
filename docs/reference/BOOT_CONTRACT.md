@@ -40,6 +40,9 @@ reserved. The normalized map has capacity for 256 entries; conventional
 memory and boot-services code/data become usable after `ExitBootServices`,
 while loader, runtime, and other firmware ranges remain reserved. The loader
 re-reads the memory map and retries `ExitBootServices` with the current key.
+The existing 32-bit word at offset 68 carries the ACPI RSDP physical address
+when the UEFI configuration table provides one; BIOS leaves it zero. This lets
+the kernel initialize ACPI-discovered TPM interfaces after leaving boot services.
 
 The kernel validates pointer bounds, map dimensions, entry arithmetic, kernel
 coverage, and source-specific constraints before initializing its allocator.
@@ -110,12 +113,17 @@ Signing, verification, and rejection of unsigned images arrive with T0.
 ## TCG2 event-log record
 
 `tcg2_event_log`, `tcg2_event_log_size`, and `tcg2_event_log_format` carry the
-event log for T2. Format 0 (`BOOT_EVENTLOG_FORMAT_NONE`) means no log and
-requires a zero pointer and size; format 1 is
-`BOOT_EVENTLOG_FORMAT_TCG2_SHA256`. Both loaders currently leave the record
-absent. The kernel rejects an unknown format, an unknown format/pointer
-mismatch, a log that crosses 4 GiB, or a present format with a zero pointer or
-size. Measuring the boot path arrives with T2.
+firmware TCG2 event log on the UEFI path. Format 0
+(`BOOT_EVENTLOG_FORMAT_NONE`) means no log and requires a zero pointer and size;
+format 1 is `BOOT_EVENTLOG_FORMAT_TCG2_SHA256`. The UEFI loader measures the
+authenticated kernel image into PCR 4, copies the firmware TCG2 log into
+loader-owned memory below 4 GiB, and fills these fields. The kernel validates
+the Spec ID and Event2 records, extends the same image digest into PCR 8, and
+appends its event to the handed-off log. It publishes a bounded text rendering
+at `/sys/kernel/measured-boot/log` and over serial. The BIOS path has no EFI
+TCG2 protocol and leaves the record absent; absent TPM/log support is non-fatal.
+The kernel rejects an unknown format, a format/pointer mismatch, a log that
+crosses 4 GiB, or a present format with a zero pointer or size.
 
 ## Image checks and validation
 

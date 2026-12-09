@@ -15,15 +15,17 @@
 static vfs_filesystem_t* registered_fs[VFS_MAX_FILESYSTEMS];
 static int fs_count = 0;
 
-/* Simple in-memory filesystem under the path prefixes "/mem" (writable) and
- * "/bin" (populated from the embedded user-program archive at boot). */
+/* Simple in-memory filesystem under "/mem", "/bin", and read-only "/sys". */
 #define MEMFS_MAX_FILES 64
 #define MEMFS_PATH_PREFIX "/mem/"
 #define MEMFS_BIN_PREFIX "/bin/"
+#define MEMFS_SYS_PREFIX "/sys/"
 
 static int memfs_is_path(const char* path) {
     return path && (strncmp(path, MEMFS_PATH_PREFIX, 5) == 0 ||
-                    strncmp(path, MEMFS_BIN_PREFIX, 5) == 0);
+                    strncmp(path, MEMFS_BIN_PREFIX, 5) == 0 ||
+                    strncmp(path, MEMFS_SYS_PREFIX, 5) == 0 ||
+                    strcmp(path, "/sys") == 0);
 }
 
 int vfs_is_memfs_path(const char* path) {
@@ -133,6 +135,7 @@ static vfs_ops_t memfs_ops = {
 typedef struct {
     int in_use;
     int is_memfs;
+    int access_mode;
     uint32_t pos;
     int mem_index; /* index into memfs_files if is_memfs */
     intptr_t btrfs_fd;  /* underlying fd if btrfs, or device path pointer */
@@ -187,7 +190,7 @@ int vfs_mount(const char* path, const char* fstype, const char* device) {
     return -1;
 }
 
-int vfs_open(const char* path) {
+static int vfs_open_internal(const char* path, int access_mode) {
     if (!path) return -1;
     
     serial_printf("[vfs] Opening: %s\n", path);
@@ -196,10 +199,11 @@ int vfs_open(const char* path) {
     extern int devfs_is_device(const char* path);
     if (devfs_is_device(path)) {
         /* Device files: store path pointer in btrfs_fd for later lookup */
-        for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+        for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 2; /* Mark as device */
+                vfs_open_table[fd].access_mode = access_mode;
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = (intptr_t)path;
@@ -217,10 +221,11 @@ int vfs_open(const char* path) {
                     serial_puts("[vfs] open: cannot open directory\n");
                     return -1;
                 }
-                for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+                for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
                     if (!vfs_open_table[fd].in_use) {
                         vfs_open_table[fd].in_use = 1;
                         vfs_open_table[fd].is_memfs = 1;
+                        vfs_open_table[fd].access_mode = access_mode;
                         vfs_open_table[fd].pos = 0;
                         vfs_open_table[fd].mem_index = i;
                         vfs_open_table[fd].btrfs_fd = -1;
@@ -237,18 +242,29 @@ int vfs_open(const char* path) {
     {
         int bfd = btrfs_open(path);
         if (bfd < 0) return -1;
-        for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+        for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 0;
+                vfs_open_table[fd].access_mode = access_mode;
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = bfd;
                 return fd;
             }
         }
+        btrfs_close_file(bfd);
         return -1;
     }
+}
+
+int vfs_open(const char* path) {
+    return vfs_open_internal(path, 2);
+}
+
+int vfs_open_mode(const char* path, int access_mode) {
+    if (access_mode < 0 || access_mode > 2) return -1;
+    return vfs_open_internal(path, access_mode);
 }
 
 int vfs_close(int fd) {
@@ -274,6 +290,7 @@ int vfs_read(int fd, void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
     
     if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        if (vfs_open_table[fd].access_mode == 1) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
             const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
@@ -309,6 +326,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
     if (fd < 0 || !buffer) return -1;
 
     if (fd >= 0 && fd < VFS_MAX_OPEN && vfs_open_table[fd].in_use) {
+        if (vfs_open_table[fd].access_mode == 0) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
             const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
@@ -319,16 +337,21 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
         if (vfs_open_table[fd].is_memfs) {
             memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
             if (f->is_dir) return -1;
-            uint32_t newsize = vfs_open_table[fd].pos + size;
-            if (newsize < vfs_open_table[fd].pos || newsize < size) return -1;
+            if (!(f->mode & 0222U)) return -1;
+            if (size == 0) return 0;
+            uint32_t pos = vfs_open_table[fd].pos;
+            uint32_t write_end = pos + size;
+            if (write_end < pos) return -1;
+            uint32_t newsize = write_end > f->size ? write_end : f->size;
             uint8_t* nd = (uint8_t*)malloc(newsize);
             if (!nd) return -1;
             if (f->data && f->size) memcpy(nd, f->data, f->size);
-            memcpy(nd + vfs_open_table[fd].pos, buffer, size);
+            if (pos > f->size) memset(nd + f->size, 0, pos - f->size);
+            memcpy(nd + pos, buffer, size);
             if (f->data) free(f->data);
             f->data = nd;
             f->size = newsize;
-            vfs_open_table[fd].pos += size;
+            vfs_open_table[fd].pos = write_end;
             return (int)size;
         } else {
             /* Route writes to the Btrfs data path (S3: journaled, checksummed). */
@@ -365,7 +388,8 @@ int vfs_stat(const char* path, vfs_stat_t* stat) {
             }
         }
         if (strcmp(path, "/mem") == 0 || strcmp(path, "/mem/") == 0 ||
-            strcmp(path, "/bin") == 0 || strcmp(path, "/bin/") == 0) {
+            strcmp(path, "/bin") == 0 || strcmp(path, "/bin/") == 0 ||
+            strcmp(path, "/sys") == 0 || strcmp(path, "/sys/") == 0) {
             memset(stat, 0, sizeof(*stat));
             stat->mode = VFS_TYPE_DIR | 0755;
             stat->nlink = 1;
@@ -599,7 +623,7 @@ int vfs_fstat(int fd, vfs_stat_t* stat) {
 
 int vfs_dup(int oldfd) {
     if (oldfd < 0 || oldfd >= VFS_MAX_OPEN || !vfs_open_table[oldfd].in_use) return -1;
-    for (int fd = 0; fd < VFS_MAX_OPEN; fd++) {
+    for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
         if (!vfs_open_table[fd].in_use) {
             vfs_open_table[fd] = vfs_open_table[oldfd];
             vfs_open_table[fd].in_use = 1;

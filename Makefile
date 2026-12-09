@@ -42,6 +42,17 @@ BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
 BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
 STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
+TPM_TEST_BUILD_DIR ?= $(BUILD_DIR)/tpm-test
+MEASURED_BOOT_TEST_BUILD_DIR ?= $(BUILD_DIR)/measured-boot-test
+KVM_TEST_BUILD_DIR ?= $(BUILD_DIR)/kvm-test
+VM_MATRIX_BUILD_DIR ?= $(BUILD_DIR)/vm-matrix
+VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
+VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
+VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
+NET_TEST_BUILD_DIR ?= $(BUILD_DIR)/net-test
+U1_TEST_BUILD_DIR ?= $(BUILD_DIR)/u1-test
+VM_USERLAND_BUILD_DIR ?= $(BUILD_DIR)/vm-userland
+VM_RELEASE_BUILD_DIR ?= $(BUILD_DIR)/vm-release
 KERNEL_DIR := kernel
 BOOT_DIR := bootloader
 SCRIPTS_SH_DIR := scripts/shell
@@ -50,6 +61,7 @@ SCRIPTS_SH_DIR := scripts/shell
 MM_DIR := $(KERNEL_DIR)/mm
 TASK_DIR := $(KERNEL_DIR)/task
 FS_DIR := $(KERNEL_DIR)/fs
+NET_DIR := $(KERNEL_DIR)/net
 DRIVERS_DIR := $(KERNEL_DIR)/drivers
 EXEC_DIR := $(KERNEL_DIR)/exec
 LIB_DIR := $(KERNEL_DIR)/lib
@@ -133,6 +145,63 @@ STORAGE_CRASH_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
 $(error STORAGE_CRASH_TEST must be 0 or 1)
 endif
+U1_TEST ?= 0
+ifneq ($(filter 0 1,$(U1_TEST)),$(U1_TEST))
+$(error U1_TEST must be 0 or 1)
+endif
+U2_TEST ?= 0
+ifneq ($(filter 0 1,$(U2_TEST)),$(U2_TEST))
+$(error U2_TEST must be 0 or 1)
+endif
+VM_STORAGE ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE)),$(VM_STORAGE))
+$(error VM_STORAGE must be 0 or 1)
+endif
+VM_STORAGE_TEST ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE_TEST)),$(VM_STORAGE_TEST))
+$(error VM_STORAGE_TEST must be 0 or 1)
+endif
+VM_STORAGE_READONLY ?= 0
+ifneq ($(filter 0 1,$(VM_STORAGE_READONLY)),$(VM_STORAGE_READONLY))
+$(error VM_STORAGE_READONLY must be 0 or 1)
+endif
+VM_TIME_TEST ?= 0
+ifneq ($(filter 0 1,$(VM_TIME_TEST)),$(VM_TIME_TEST))
+$(error VM_TIME_TEST must be 0 or 1)
+endif
+VM_TIME_TEST_RTC_FAULT ?= 0
+ifneq ($(filter 0 1,$(VM_TIME_TEST_RTC_FAULT)),$(VM_TIME_TEST_RTC_FAULT))
+$(error VM_TIME_TEST_RTC_FAULT must be 0 or 1)
+endif
+NET_TEST ?= 0
+ifneq ($(filter 0 1,$(NET_TEST)),$(NET_TEST))
+$(error NET_TEST must be 0 or 1)
+endif
+TPM_TEST ?= 0
+ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
+$(error TPM_TEST must be 0 or 1)
+endif
+# H2 VM matrix knobs. KVM skips cleanly when the host has no usable /dev/kvm;
+# set KVM_REQUIRE=1 to make that a failure instead.
+KVM_CPU ?= host
+KVM_REQUIRE ?= 0
+ifneq ($(filter 0 1,$(KVM_REQUIRE)),$(KVM_REQUIRE))
+$(error KVM_REQUIRE must be 0 or 1)
+endif
+KVM_REQUIRE_UEFI ?= 0
+ifneq ($(filter 0 1,$(KVM_REQUIRE_UEFI)),$(KVM_REQUIRE_UEFI))
+$(error KVM_REQUIRE_UEFI must be 0 or 1)
+endif
+KVM_TIMEOUT_SECONDS ?= 90
+SWTPM ?= swtpm
+VBOXMANAGE ?=
+VDI_PATH ?=
+VBOX_VM_NAME ?= NovaT_OS-VirtualBox-BIOS
+VM_MATRIX_PROFILES ?= all
+VM_MATRIX_VIRTUALBOX_STORAGE ?= 0
+VM_MATRIX_DOCKER_IMAGE ?= novatos-build:latest
+VM_MATRIX_VBOX_VM_NAME ?= NovaT_OS-VM-Matrix-Runner-VirtualBox-BIOS
+DOCKER ?= docker
 INTERRUPT_STRESS_SECONDS ?= 60
 
 # Compiler flags - add include paths for all subsystems
@@ -164,6 +233,13 @@ CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
 CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
+CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
+CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
+CFLAGS += -DVM_STORAGE_READONLY=$(VM_STORAGE_READONLY)
+CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
+CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
+CFLAGS += -DNET_TEST=$(NET_TEST)
+CFLAGS += -DTPM_TEST=$(TPM_TEST)
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -183,18 +259,22 @@ MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
 	$(MM_DIR)/oom_handler.c $(MM_DIR)/memtest.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
 	$(TASK_DIR)/schedtest.c
-FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
+FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
 	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
 	$(FS_DIR)/btrfs/btrfs_data.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
+NET_SRCS := $(NET_DIR)/net.c $(NET_DIR)/ipv6.c $(NET_DIR)/nettest.c
+BOOT_SRCS := $(KERNEL_DIR)/boot/measured_boot.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
 	$(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
 	$(DRIVERS_DIR)/keymap.c \
 	$(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c $(DRIVERS_DIR)/timer.c \
-	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
+	$(DRIVERS_DIR)/rtc.c $(DRIVERS_DIR)/time.c $(DRIVERS_DIR)/timetest.c \
+	$(DRIVERS_DIR)/e1000.c \
+	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
 EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
@@ -214,7 +294,7 @@ C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB
 	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
 	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
-C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
+C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(NET_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
 endif
 
@@ -239,7 +319,14 @@ USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
 USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
-PACKAGED_USER_PROGS := hello u0test test_mmap
+ifeq ($(U2_TEST),1)
+PACKAGED_USER_PROGS := persist_init editor fileutil
+else
+PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
+endif
+ifeq ($(U1_TEST),1)
+PACKAGED_USER_PROGS += dynhello
+endif
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
 # The normal image embeds hello; the test profiles embed their own program so
@@ -352,6 +439,26 @@ RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $
 RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_TPM_TEST = BUILD_DIR='$(TPM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_MEASURED_BOOT_TEST = BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_KVM_TEST = BUILD_DIR='$(KVM_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_MATRIX = BUILD_DIR='$(VM_MATRIX_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_LIFECYCLE = BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_TIME = BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_NET = BUILD_DIR='$(NET_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_U1 = BUILD_DIR='$(U1_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_VM_USERLAND = BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 
 # Default target (BIOS boot)
@@ -515,6 +622,10 @@ $(BUILD_DIR)/%.o: $(FS_DIR)/btrfs/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/%.o: $(NET_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/%.o: $(DRIVERS_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
@@ -525,6 +636,10 @@ $(BUILD_DIR)/%.o: $(IPC_DIR)/%.c | $(BUILD_DIR)
 	@echo "[CC] ✓ Compiled successfully"
 
 $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.c | $(BUILD_DIR)
+	@echo "[CC] Compiling: $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(KERNEL_DIR)/boot/%.c | $(BUILD_DIR)
 	@echo "[CC] Compiling: $<"
 	@$(CC) $(CFLAGS) -c $< -o $@
 
@@ -716,6 +831,14 @@ storage-crash-test:
 	@TEST_TARGET=storage-crash-test $(RECORD_VERSIONS_STORAGE_CRASH_TEST)
 	@BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' OS_IMG='$(STORAGE_CRASH_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/storage-crash-test.sh
 
+# T1 TPM 2.0 integration. Boots once without a device and then exercises the
+# TIS and CRB transports against fresh swtpm state.
+.PHONY: tpm-test
+tpm-test:
+	@$(MAKE) BUILD_DIR='$(TPM_TEST_BUILD_DIR)' TPM_TEST=1 all
+	@TEST_TARGET=tpm-test $(RECORD_VERSIONS_TPM_TEST)
+	@BUILD_DIR='$(TPM_TEST_BUILD_DIR)' OS_IMG='$(TPM_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/tpm-test.sh
+
 # T0 Secure Boot gate. The build signs the kernel with the project key and
 # compiles the matching public key into the loader; the loader verifies the
 # kernel before handoff. The test boots the signed image, then requires the
@@ -772,7 +895,7 @@ set -e; \
 endef
 
 $(UEFI_APP): $(KERNEL_BIN) $(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h \
+	kernel/boot/boot_contract.h kernel/boot/tcg2_eventlog.h \
 	scripts/python/fix-efi-object-relocs.py scripts/python/finalize-efi-image.py \
 	Makefile | $(BUILD_DIR)
 	@$(call BUILD_UEFI_APP,$@,0)
@@ -790,7 +913,8 @@ UEFI_MAP_FAULT_IMAGES := $(foreach fault,$(UEFI_MAP_FAULTS),$(BUILD_DIR)/os-uefi
 
 $(BUILD_DIR)/os-uefi-mapfault-%.img: $(KERNEL_BIN) $(KERNEL_SIG) \
 	$(TRUSTED_KEY_HEADER) bootloader/uefi_loader.c \
-	kernel/boot/boot_contract.h scripts/python/fix-efi-object-relocs.py \
+	kernel/boot/boot_contract.h kernel/boot/tcg2_eventlog.h \
+	scripts/python/fix-efi-object-relocs.py \
 	scripts/python/finalize-efi-image.py scripts/python/create-uefi-image.py \
 	Makefile | $(BUILD_DIR)
 	@echo "[UEFI] Building map-fault loader variant $*"
@@ -813,6 +937,135 @@ uefi-smoke-test: $(UEFI_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(UEFI_IMG)' QEMU='$(QEMU)' \
 	  OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
 	  bash $(SCRIPTS_SH_DIR)/uefi-smoke-test.sh
+
+.PHONY: measured-boot-test
+measured-boot-test:
+	@$(MAKE) BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' uefi-image
+	@TEST_TARGET=measured-boot-test $(RECORD_VERSIONS_MEASURED_BOOT_TEST)
+	@BUILD_DIR='$(MEASURED_BOOT_TEST_BUILD_DIR)' \
+	  OS_IMG='$(MEASURED_BOOT_TEST_BUILD_DIR)/os-uefi.img' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/measured-boot-test.sh
+
+# H2 KVM profile. Boots the BIOS and UEFI images with QEMU's KVM accelerator
+# when the host exposes a usable /dev/kvm, and records a documented skip when
+# it does not. KVM_REQUIRE=1 turns a missing device into a failure.
+.PHONY: kvm-test
+kvm-test: $(OS_IMG) $(UEFI_IMG)
+	@TEST_TARGET=kvm-test $(RECORD_VERSIONS_KVM_TEST)
+	@BUILD_DIR='$(KVM_TEST_BUILD_DIR)' OS_IMG='$(OS_IMG)' UEFI_IMG='$(UEFI_IMG)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  KVM_CPU='$(KVM_CPU)' KVM_REQUIRE='$(KVM_REQUIRE)' \
+	  KVM_REQUIRE_UEFI='$(KVM_REQUIRE_UEFI)' \
+	  KVM_TIMEOUT_SECONDS='$(KVM_TIMEOUT_SECONDS)' \
+	  bash $(SCRIPTS_SH_DIR)/kvm-test.sh
+
+# H2 VM matrix. Runs every named VM profile this host can host (TCG, swtpm,
+# KVM, VirtualBox), records PASS/FAIL/SKIP per profile, and writes the evidence
+# summary to $(VM_MATRIX_BUILD_DIR)/log/vm-matrix.txt. Profiles that need a
+# missing host facility are skipped, not failed.
+.PHONY: vm-matrix-test
+vm-matrix-test: $(OS_IMG) $(UEFI_IMG)
+	@TEST_TARGET=vm-matrix-test $(RECORD_VERSIONS_VM_MATRIX)
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' UEFI_IMG='$(UEFI_IMG)' \
+	  VM_MATRIX_BUILD_DIR='$(VM_MATRIX_BUILD_DIR)' \
+	  QEMU='$(QEMU)' OVMF='$(OVMF)' SWTPM='$(SWTPM)' \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  VM_MATRIX_VBOX_VM_NAME='$(VM_MATRIX_VBOX_VM_NAME)' \
+	  KVM_CPU='$(KVM_CPU)' KVM_REQUIRE='$(KVM_REQUIRE)' \
+	  KVM_REQUIRE_UEFI='$(KVM_REQUIRE_UEFI)' \
+	  KVM_TIMEOUT_SECONDS='$(KVM_TIMEOUT_SECONDS)' \
+	  VM_MATRIX_PROFILES='$(VM_MATRIX_PROFILES)' \
+	  VM_MATRIX_VIRTUALBOX_STORAGE='$(VM_MATRIX_VIRTUALBOX_STORAGE)' \
+	  VM_MATRIX_DOCKER_IMAGE='$(VM_MATRIX_DOCKER_IMAGE)' DOCKER='$(DOCKER)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-matrix-test.sh
+
+# G11 VM lifecycle: guest-initiated reboot/shutdown on pc and q35, plus
+# framebuffer/storage/TPM-absence fallback checks. No physical-hardware claims.
+.PHONY: vm-lifecycle-test
+vm-lifecycle-test: $(OS_IMG)
+	@TEST_TARGET=vm-lifecycle-test $(RECORD_VERSIONS_VM_LIFECYCLE)
+	@BUILD_DIR='$(VM_LIFECYCLE_BUILD_DIR)' OS_IMG='$(OS_IMG)' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  MAKE='$(MAKE)' bash $(SCRIPTS_SH_DIR)/vm-lifecycle-test.sh
+
+# S5/G12 VM persistent data volume. The OS remains on the boot image; a second
+# raw IDE disk carries NovaT-extended Btrfs and is auto-mounted at /persist.
+.PHONY: vm-storage-test
+vm-storage-test:
+	@$(MAKE) BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' VM_STORAGE=1 VM_STORAGE_TEST=1 \
+	  OS_IMG='$(VM_STORAGE_TEST_BUILD_DIR)/os.img' all
+	@TEST_TARGET=vm-storage-test $(RECORD_VERSIONS_VM_STORAGE)
+	@BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' \
+	  OS_IMG='$(VM_STORAGE_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' \
+	  SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-storage-test.sh
+
+# P5/G13 guest clock: normal image plus an invalid-RTC fault-injection image.
+# Both profiles boot QEMU; the normal image runs on pc and q35.
+.PHONY: vm-time-test
+vm-time-test:
+	@$(MAKE) BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)/guest' VM_TIME_TEST=1 \
+	  OS_IMG='$(VM_TIME_TEST_BUILD_DIR)/guest/os.img' all
+	@$(MAKE) BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)/no-rtc' VM_TIME_TEST=1 \
+	  VM_TIME_TEST_RTC_FAULT=1 \
+	  OS_IMG='$(VM_TIME_TEST_BUILD_DIR)/no-rtc/os.img' all
+	@TEST_TARGET=vm-time-test $(RECORD_VERSIONS_VM_TIME)
+	@BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' \
+	  GUEST_IMG='$(VM_TIME_TEST_BUILD_DIR)/guest/os.img' \
+	  NO_RTC_IMG='$(VM_TIME_TEST_BUILD_DIR)/no-rtc/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-time-test.sh
+
+# G14 VM networking: e1000 on pc and q35 with QEMU user-mode networking. The
+# guest self-test also waits for a host-originated UDP echo via hostfwd.
+.PHONY: vm-network-test
+vm-network-test:
+	@$(MAKE) BUILD_DIR='$(NET_TEST_BUILD_DIR)' NET_TEST=1 \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/os.img' all
+	@$(MAKE) BUILD_DIR='$(NET_TEST_BUILD_DIR)/no-test' NET_TEST=0 \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/no-test/os.img' all
+	@TEST_TARGET=vm-network-test $(RECORD_VERSIONS_NET)
+	@BUILD_DIR='$(NET_TEST_BUILD_DIR)' \
+	  OS_IMG='$(NET_TEST_BUILD_DIR)/os.img' \
+	  NO_TEST_IMG='$(NET_TEST_BUILD_DIR)/no-test/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-network-test.sh
+
+# U1 bootstrap gate: package and launch a self-contained ET_DYN image whose
+# DT_RELA table includes R_X86_64_RELATIVE.
+.PHONY: u1-test
+u1-test:
+	@$(MAKE) BUILD_DIR='$(U1_TEST_BUILD_DIR)' U1_TEST=1 OS_IMG='$(U1_TEST_BUILD_DIR)/os.img' all
+	@TEST_TARGET=u1-test $(RECORD_VERSIONS_U1)
+	@BUILD_DIR='$(U1_TEST_BUILD_DIR)' OS_IMG='$(U1_TEST_BUILD_DIR)/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/u1-test.sh
+
+# U2 console userland gate: shell file management, editor/copy across execs and
+# cold boot, plus recovery-shell checks with missing/rejected persistent media.
+.PHONY: vm-userland-test
+vm-userland-test:
+	@$(MAKE) BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' U2_TEST=1 VM_STORAGE=1 \
+	  VM_STORAGE_TEST=1 OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' all
+	@$(MAKE) BUILD_DIR='$(VM_USERLAND_BUILD_DIR)/readonly' U2_TEST=1 \
+	  VM_STORAGE=1 VM_STORAGE_TEST=1 VM_STORAGE_READONLY=1 \
+	  OS_IMG='$(VM_USERLAND_BUILD_DIR)/readonly/os.img' all
+	@TEST_TARGET=vm-userland-test $(RECORD_VERSIONS_VM_USERLAND)
+	@BUILD_DIR='$(VM_USERLAND_BUILD_DIR)' OS_IMG='$(VM_USERLAND_BUILD_DIR)/os.img' \
+	  READONLY_OS_IMG='$(VM_USERLAND_BUILD_DIR)/readonly/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  bash $(SCRIPTS_SH_DIR)/vm-userland-test.sh
+
+.PHONY: vm-release-test
+vm-release-test:
+	@$(MAKE) BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' VM_STORAGE=1 VM_STORAGE_TEST=1 \
+	  uefi-image
+	@TEST_TARGET=vm-release-test BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' \
+	  $(RECORD_VERSIONS_ENV) bash $(SCRIPTS_SH_DIR)/record-versions.sh
+	@VM_RELEASE_BUILD_DIR='$(VM_RELEASE_BUILD_DIR)' QEMU='$(QEMU)' \
+	  OVMF='$(OVMF)' bash $(SCRIPTS_SH_DIR)/vm-release-test.sh
 
 .PHONY: build-log
 build-log:
@@ -854,13 +1107,18 @@ debug-int: $(OS_IMG)
 # Create a repeatable VirtualBox 7.2.22+ BIOS/PIIX3 profile.
 .PHONY: virtualbox-vm virtualbox-image
 virtualbox-image: $(OS_IMG)
-	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
+	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' \
+	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
 
 virtualbox-vm: virtualbox-image
 
 .PHONY: virtualbox-test
 virtualbox-test: $(OS_IMG)
 	@BUILD_DIR='$(BUILD_DIR)' OS_IMG='$(OS_IMG)' VBOX_START=1 \
+	  VBOXMANAGE='$(VBOXMANAGE)' VDI_PATH='$(VDI_PATH)' \
+	  VBOX_VM_NAME='$(VBOX_VM_NAME)' \
 	  bash $(SCRIPTS_SH_DIR)/virtualbox-profile.sh
 
 .PHONY: virtualbox-storage-test

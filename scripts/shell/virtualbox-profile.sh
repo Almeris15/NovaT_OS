@@ -11,9 +11,9 @@ if [[ "$img_path" != /* ]]; then img_path="$repo_root/$img_path"; fi
 vdi_path="${VDI_PATH:-$build_dir/NovaT_OS-vbox.vdi}"
 if [[ "$vdi_path" != /* ]]; then vdi_path="$repo_root/$vdi_path"; fi
 vm_name="${VBOX_VM_NAME:-NovaT_OS-VirtualBox-BIOS}"
-serial_log="$build_dir/log/virtualbox-serial.log"
-profile_log="$build_dir/log/virtualbox-profile.txt"
-machine_log="$build_dir/log/virtualbox-machine.txt"
+serial_log="${VBOX_SERIAL_LOG:-$build_dir/log/virtualbox-serial.log}"
+profile_log="${VBOX_PROFILE_LOG:-$build_dir/log/virtualbox-profile.txt}"
+machine_log="${VBOX_MACHINE_LOG:-$build_dir/log/virtualbox-machine.txt}"
 vbox_acpi="${VBOX_ACPI:-on}"
 vbox_ioapic="${VBOX_IOAPIC:-on}"
 vbox_hpet="${VBOX_HPET:-on}"
@@ -21,7 +21,17 @@ vbox_pae="${VBOX_PAE:-off}"
 vbox_start="${VBOX_START:-0}"
 timeout_seconds="${VBOX_TEST_TIMEOUT_SECONDS:-60}"
 fixture_path="${VBOX_FIXTURE_PATH:-}"
-host_cpu="${VBOX_HOST_CPU:-record in virtualbox-profile.txt}"
+fixture_media_path="$fixture_path"
+fixture_vdi_path=""
+fixture_verified_path=""
+fixture_is_raw=0
+host_cpu="${VBOX_HOST_CPU:-}"
+
+for log_var in serial_log profile_log machine_log; do
+  if [[ "${!log_var}" != /* ]]; then
+    printf -v "$log_var" '%s/%s' "$repo_root" "${!log_var}"
+  fi
+done
 
 for boolean_name in vbox_acpi vbox_ioapic vbox_hpet vbox_pae; do
   case "${!boolean_name}" in
@@ -106,15 +116,26 @@ vbox_path() {
 }
 
 mkdir -p "$build_dir" "$build_dir/log" 2>/dev/null || true
+for log_path in "$serial_log" "$profile_log" "$machine_log"; do
+  mkdir -p "$(dirname "$log_path")" 2>/dev/null || true
+done
 if [[ ! -w "$build_dir" || ! -w "$build_dir/log" ]]; then
   echo "[virtualbox] Build directory is not writable: $build_dir" >&2
   echo "[virtualbox] Docker builds leave root-owned files behind. Run this" >&2
   echo "[virtualbox] helper with 'wsl -u root', or rebuild with docker --user." >&2
   exit 1
 fi
+if [[ -z "$host_cpu" && -r /proc/cpuinfo ]]; then
+  host_cpu="$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)"
+fi
+if [[ -z "$host_cpu" ]]; then host_cpu="unknown"; fi
 {
   echo "profile=VirtualBox 7.2.22+ BIOS PIIX3"
+  echo "recorded_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "git_commit=$(git -C "$repo_root" -c safe.directory="$repo_root" rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "git_dirty=$(git -C "$repo_root" -c safe.directory="$repo_root" status --porcelain 2>/dev/null | wc -l)"
   echo "virtualbox=$version_output"
+  echo "vboxmanage=$vboxmanage"
   echo "firmware=bios"
   echo "chipset=PIIX3/440FX"
   echo "cpu=1 host_cpu=$host_cpu"
@@ -125,6 +146,7 @@ fi
   echo "pae=$vbox_pae"
   echo "storage=IDE PIIX4 primary master"
   echo "fixture=$fixture_path"
+  echo "fixture_media=$fixture_media_path"
   echo "serial=$serial_log"
   echo "legacy_pit=fallback"
   echo "legacy_ps2=fallback"
@@ -164,16 +186,15 @@ fi
   --uart1 0x3F8 4 \
   --uartmode1 file "$(vbox_path "$serial_log")"
 
-"$vboxmanage" showvminfo "$vm_name" --machinereadable > "$machine_log"
-
 if ! "$vboxmanage" showmediuminfo disk "$(vbox_path "$vdi_path")" >/dev/null 2>&1; then
   :
 fi
 
-if ! grep -q '^storagecontrollername[0-9]*="IDE"' "$machine_log" 2>/dev/null; then
-  "$vboxmanage" storagectl "$vm_name" --name IDE --add ide --controller PIIX4 \
-    >/dev/null 2>&1 || true
-fi
+# Ensure this VM has an IDE controller. The machine-readable snapshot is
+# intentionally captured after attachment below, so do not use an old snapshot
+# (possibly from another VM) to decide whether to create the controller.
+"$vboxmanage" storagectl "$vm_name" --name IDE --add ide --controller PIIX4 \
+  >/dev/null 2>&1 || true
 
 if (( vdi_created )); then
   # A rebuilt image keeps the UUID the VM and media registry already reference,
@@ -193,8 +214,32 @@ fi
   --type hdd --medium "$(vbox_path "$vdi_path")"
 
 if [[ -n "$fixture_path" && -f "$fixture_path" ]]; then
+  case "${fixture_path##*.}" in
+    img|raw|bin)
+      fixture_is_raw=1
+      fixture_vdi_path="${fixture_path}.vdi"
+      fixture_verified_path="${fixture_path}.verified.img"
+      if [[ -f "$fixture_vdi_path" ]]; then
+        # This is the deterministic, generated companion to the raw fixture.
+        # Detach/delete it before recreating from the current fixture bytes.
+        "$vboxmanage" storageattach "$vm_name" --storagectl IDE --port 0 --device 1 \
+          --type hdd --medium none >/dev/null 2>&1 || true
+        "$vboxmanage" closemedium disk "$(vbox_path "$fixture_vdi_path")" --delete \
+          >/dev/null 2>&1 || true
+        rm -f -- "$fixture_vdi_path"
+      fi
+      "$vboxmanage" convertfromraw "$(vbox_path "$fixture_path")" \
+        "$(vbox_path "$fixture_vdi_path")" --format VDI
+      fixture_media_path="$fixture_vdi_path"
+      ;;
+  esac
   "$vboxmanage" storageattach "$vm_name" --storagectl IDE --port 0 --device 1 \
-    --type hdd --medium "$(vbox_path "$fixture_path")" >/dev/null 2>&1 || true
+    --type hdd --medium "$(vbox_path "$fixture_media_path")"
+fi
+
+"$vboxmanage" showvminfo "$vm_name" --machinereadable > "$machine_log"
+if [[ -n "$fixture_path" && -f "$fixture_path" ]]; then
+  echo "fixture_media=$fixture_media_path" >> "$profile_log"
 fi
 
 echo "[virtualbox] Profile created"
@@ -221,6 +266,8 @@ if [[ "$vbox_start" == "1" ]]; then
       if grep -Eiq 'panic|triple fault|fatal exception|===EXC_START===' \
           "$serial_log" 2>/dev/null; then
         "$vboxmanage" controlvm "$vm_name" poweroff >/dev/null 2>&1 || true
+        echo "result=FAIL" >> "$profile_log"
+        echo "failure=fatal marker observed" >> "$profile_log"
         echo "[virtualbox] FAIL: fatal marker observed" >&2
         exit 1
       fi
@@ -228,6 +275,8 @@ if [[ "$vbox_start" == "1" ]]; then
         if grep -Fq "[storagetest] transport=ahci" "$serial_log" 2>/dev/null ||
            ! grep -Fq "[storagetest] transport=ata" "$serial_log" 2>/dev/null; then
           "$vboxmanage" controlvm "$vm_name" poweroff >/dev/null 2>&1 || true
+          echo "result=FAIL" >> "$profile_log"
+          echo "failure=IDE/ATA transport was not selected" >> "$profile_log"
           echo "[virtualbox] FAIL: IDE/ATA transport was not selected" >&2
           exit 1
         fi
@@ -238,6 +287,8 @@ if [[ "$vbox_start" == "1" ]]; then
           "[storagetest] dma write PASS"; do
           if ! grep -Fq "$marker" "$serial_log" 2>/dev/null; then
             "$vboxmanage" controlvm "$vm_name" poweroff >/dev/null 2>&1 || true
+            echo "result=FAIL" >> "$profile_log"
+            echo "failure=missing marker: $marker" >> "$profile_log"
             echo "[virtualbox] FAIL: missing marker '$marker'" >&2
             exit 1
           fi
@@ -245,12 +296,26 @@ if [[ "$vbox_start" == "1" ]]; then
       fi
       "$vboxmanage" controlvm "$vm_name" poweroff >/dev/null 2>&1 || true
       if [[ -n "$fixture_path" ]]; then
-        python3 "$repo_root/scripts/python/create-storage-fixture.py" \
-          --verify "$fixture_path"
+        if (( fixture_is_raw )); then
+          # Verify the guest-written VDI contents, then independently ensure
+          # the source raw fixture remained unchanged.
+          "$vboxmanage" clonemedium disk "$(vbox_path "$fixture_vdi_path")" \
+            "$(vbox_path "$fixture_verified_path")" --format RAW >/dev/null
+          python3 "$repo_root/scripts/python/create-storage-fixture.py" \
+            --verify "$fixture_verified_path"
+          python3 "$repo_root/scripts/python/create-storage-fixture.py" \
+            --verify "$fixture_path"
+        else
+          python3 "$repo_root/scripts/python/create-storage-fixture.py" \
+            --verify "$fixture_path"
+        fi
         echo "[virtualbox] PASS: ATA PIO/DMA and [shell] ready"
       else
         echo "[virtualbox] PASS: $vm_name reached [shell] ready"
       fi
+      echo "result=PASS" >> "$profile_log"
+      echo "serial_log=$serial_log" >> "$profile_log"
+      echo "machine_log=$machine_log" >> "$profile_log"
       exit 0
     fi
     state="$("$vboxmanage" showvminfo "$vm_name" --machinereadable 2>/dev/null |
@@ -261,7 +326,15 @@ if [[ "$vbox_start" == "1" ]]; then
     sleep 0.2
   done
   "$vboxmanage" controlvm "$vm_name" poweroff >/dev/null 2>&1 || true
-  echo "[virtualbox] FAIL: timed out waiting for [shell] ready" >&2
+  echo "result=FAIL" >> "$profile_log"
+  if [[ -n "$fixture_path" ]]; then
+    echo "failure=timed out waiting for shell readiness and storage-test PASS" \
+      >> "$profile_log"
+    echo "[virtualbox] FAIL: timed out waiting for shell readiness and storage-test PASS" >&2
+  else
+    echo "failure=timed out waiting for [shell] ready" >> "$profile_log"
+    echo "[virtualbox] FAIL: timed out waiting for [shell] ready" >&2
+  fi
   tail -n 80 "$serial_log" >&2 || true
   exit 1
 fi

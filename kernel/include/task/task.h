@@ -106,6 +106,11 @@ typedef struct task {
      * kernel-mode caller (the shell) enters it through the scheduler on the
      * next yield; a user-mode caller is redirected on syscall return. */
     int pending_user_entry;
+    /* A shell-originated exec reuses the shell task as a user image. On exit,
+     * restart the kernel shell entry on its existing kernel stack. */
+    int return_to_shell;
+    int pending_kernel_entry;
+    void* shell_page_table;
     
     /* Process group and session for job control */
     uint32_t pgid;             /* Process Group ID */

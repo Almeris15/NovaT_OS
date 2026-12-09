@@ -91,6 +91,9 @@ typedef struct {
 #define SYS_SIGRETURN 61
 /* NovaT extension: exec with an explicit environment array. */
 #define SYS_EXEC_WITH_ARGS_ENV 62
+#define SYS_RENAME 63
+#define SYS_MKDIR  64
+#define SYS_FSYNC  65
 
 /* arch_prctl codes (Linux-compatible for musl TLS) */
 #define ARCH_SET_FS 0x1002
@@ -100,6 +103,13 @@ typedef struct {
 
 /* openat dirfd */
 #define AT_FDCWD -100
+
+/* Supported openat flags (append/nonblocking are not implemented). */
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR   2
+#define O_CREAT  0x40
+#define O_TRUNC  0x200
 
 /* lseek whence */
 #ifndef SEEK_SET

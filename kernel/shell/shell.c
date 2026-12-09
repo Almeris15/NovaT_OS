@@ -3,6 +3,10 @@
 #include <drivers/serial.h>
 #include <drivers/keyboard.h>
 #include <drivers/keymap.h>
+#include <drivers/time.h>
+#include <drivers/timer.h>
+#include <net/net.h>
+#include <net/ipv6.h>
 #include <lib/string.h>
 #include <mm/heap.h>
 #include <fs/vfs.h>
@@ -11,6 +15,7 @@
 #include <arch/x86_64/idt.h>
 #include <mm/paging.h>
 #include <task/task.h>
+#include <stdint.h>
 
 #define SHELL_BUF 256
 #define MAX_PATH 256
@@ -184,8 +189,13 @@ static void cmd_help(void) {
     console_write("  testdev         - Test /dev/ device files\n");
     console_write("  top             - Show running tasks and memory\n");
     console_write("  irqs            - Show interrupt and spurious-IRQ counters\n");
-    console_write("  date            - Show system uptime\n");
+    console_write("  ifconfig        - Show NIC link, MAC, IPv4/IPv6 configuration and counters\n");
+    console_write("  ping <ip>       - Send four ICMP echo requests\n");
+    console_write("  ping6 <ip>      - Send an ICMPv6 echo request\n");
+    console_write("  date            - Show wall clock (UTC) and uptime\n");
     console_write("  keymap [us|fr]  - Show or select the keyboard layout\n");
+    console_write("  reboot          - Reboot this QEMU VM\n");
+    console_write("  shutdown        - Shut down this QEMU VM\n");
 }
 
 static void cmd_clear(void) {
@@ -228,7 +238,7 @@ static void cmd_cat(const char* path) {
         return;
     }
     uint64_t to_read = st.size;
-    if (to_read > 4096) to_read = 4096; /* safety */
+    if (to_read > 65536) to_read = 65536; /* bounded kernel report */
     char* buf = (char*)malloc((size_t)to_read + 1);
     if (!buf) { console_write("cat: oom\n"); return; }
     int n = vfs_read(fd, buf, (uint32_t)to_read);
@@ -287,6 +297,11 @@ static int shell_writable_btrfs_path(const char* path) {
 }
 
 static void cmd_touch(const char* path) {
+#if VM_STORAGE_TEST
+    serial_printf("[shell-test] touch path=%s mounted=%d writable=%d root=%s\n",
+                  path ? path : "(null)", btrfs_fs.mounted,
+                  btrfs_fs.writable, btrfs_fs.mount_path);
+#endif
     if (!path || !path[0]) { console_write("touch: missing path\n"); return; }
     if (strncmp(path, "/mem/", 5) == 0) {
         if (vfs_create_mem(path, 0, 0644) == 0) {
@@ -296,8 +311,17 @@ static void cmd_touch(const char* path) {
         }
         return;
     }
+#if VM_STORAGE_TEST
+    int path_writable = shell_writable_btrfs_path(path);
+    serial_printf("[shell-test] touch path writable=%d\n", path_writable);
+    if (path_writable) {
+        int rc = vfs_create(path, 0644);
+        serial_printf("[shell-test] touch create rc=%d\n", rc);
+        if (rc == 0) {
+#else
     if (shell_writable_btrfs_path(path)) {
         if (vfs_create(path, 0644) == 0) {
+#endif
             console_printf("Created: %s\n", path);
         } else {
             console_printf("touch: failed: %s\n", path);
@@ -353,11 +377,13 @@ static void cmd_echo(int argc, char* argv[]) {
             vfs_unlink(path);
             vfs_create_mem(path, 0, 0644);
         } else {
-            if (!shell_path_exists(path) && vfs_create(path, 0644) != 0) {
-                console_write("echo: cannot create file\n");
-                return;
-            }
-            if (vfs_truncate(path, 0) != 0) {
+            int exists = shell_path_exists(path);
+            if (!exists) {
+                if (vfs_create(path, 0644) != 0) {
+                    console_write("echo: cannot create file\n");
+                    return;
+                }
+            } else if (vfs_truncate(path, 0) != 0) {
                 console_write("echo: cannot truncate file\n");
                 return;
             }
@@ -761,8 +787,87 @@ static void cmd_top(void) {
                    free, tenths_mb / 10u, tenths_mb % 10u);
 }
 
+static void cmd_ifconfig(void) {
+    const net_info_t* nic = net_info();
+    if (!nic->present) {
+        console_write("net0: no supported NIC\n");
+        return;
+    }
+
+    char ip[16], mask[16], gateway[16];
+    net_format_ipv4(nic->ip, ip, sizeof(ip));
+    net_format_ipv4(nic->netmask, mask, sizeof(mask));
+    net_format_ipv4(nic->gateway, gateway, sizeof(gateway));
+
+    console_printf("net0: link %s\n", nic->link_up ? "up" : "down");
+    console_printf("      ether %02x:%02x:%02x:%02x:%02x:%02x\n",
+                   nic->mac[0], nic->mac[1], nic->mac[2], nic->mac[3],
+                   nic->mac[4], nic->mac[5]);
+    console_printf("      inet %s netmask %s gateway %s\n", ip, mask, gateway);
+    char ip6[48], gateway6[48];
+    net6_format_address(net6_address(), ip6, sizeof(ip6));
+    net6_format_address(net6_gateway(), gateway6, sizeof(gateway6));
+    console_printf("      inet6 %s/64 gateway %s\n", ip6, gateway6);
+    console_printf("      RX %llu packets (%llu errors), TX %llu packets (%llu errors)\n",
+                   (unsigned long long)nic->rx_packets,
+                   (unsigned long long)nic->rx_errors,
+                   (unsigned long long)nic->tx_packets,
+                   (unsigned long long)nic->tx_errors);
+    console_printf("      ARP req/resp %llu/%llu ICMP req/resp %llu/%llu UDP %llu\n",
+                   (unsigned long long)nic->arp_requests,
+                   (unsigned long long)nic->arp_replies,
+                   (unsigned long long)nic->icmp_requests,
+                   (unsigned long long)nic->icmp_replies,
+                   (unsigned long long)nic->udp_datagrams);
+}
+
+static void cmd_ping(const char* target) {
+    uint32_t ip;
+    if (!target || net_parse_ipv4(target, &ip) != 0) {
+        console_write("usage: ping a.b.c.d\n");
+        return;
+    }
+    if (!net_present()) {
+        console_write("ping: no supported NIC\n");
+        return;
+    }
+
+    char text[16];
+    net_format_ipv4(ip, text, sizeof(text));
+    console_printf("PING %s (32 bytes)\n", text);
+
+    int received = 0;
+    uint32_t total_ms = 0;
+    for (unsigned seq = 1; seq <= 4; seq++) {
+        uint32_t rtt = 0;
+        if (net_ping(ip, 1000, &rtt) == 0) {
+            received++;
+            total_ms += rtt;
+            console_printf("64 bytes from %s: seq=%u time=%u ms\n",
+                           text, seq, rtt);
+        } else {
+            console_printf("Request timeout for seq=%u\n", seq);
+        }
+    }
+    console_printf("%d packets transmitted, %d received, %d%% loss, avg %u ms\n",
+                   4, received, (4 - received) * 100 / 4,
+                   received ? total_ms / (uint32_t)received : 0);
+}
+
 static void cmd_date(void) {
-    extern uint32_t timer_get_seconds(void);
+    if (time_realtime_valid()) {
+        uint64_t ns = 0;
+        char stamp[32];
+        if (time_realtime_ns(&ns) == 0) {
+            time_format_utc(ns / 1000000000ULL, stamp, sizeof(stamp));
+            console_printf("Date: %s\n", stamp);
+        } else {
+            console_write("Date: unavailable\n");
+        }
+    } else {
+        console_write("Date: unavailable (no valid RTC)\n");
+    }
+
     uint32_t total = timer_get_seconds();
     uint32_t days = total / 86400u;
     uint32_t hours = (total % 86400u) / 3600u;
@@ -829,6 +934,46 @@ static void cmd_bg(int argc, char* argv[]) {
     cmd_jobs();
 }
 
+static void cmd_ping6(const char* target) {
+    uint8_t address[NET6_ADDR_LEN];
+    if (!target || net6_parse_address(target, address) != 0) {
+        console_write("usage: ping6 IPv6-address\n");
+        return;
+    }
+    if (!net6_ready()) {
+        console_write("ping6: no supported NIC\n");
+        return;
+    }
+    char text[48];
+    net6_format_address(address, text, sizeof(text));
+    console_printf("PING6 %s\n", text);
+    uint32_t rtt = 0;
+    if (net6_ping(address, 2000, &rtt) == 0)
+        console_printf("64 bytes from %s: time=%u ms\n", text, rtt);
+    else
+        console_printf("ping6: timeout for %s\n", text);
+}
+
+static void cmd_reboot(void) {
+    serial_puts("[lifecycle] guest reboot requested\n");
+    console_write("Rebooting...\n");
+    __asm__ __volatile__("cli");
+    /* Request a platform reset through the standard 8042 keyboard controller. */
+    __asm__ __volatile__("outb %0, %1" : : "a"((uint8_t)0xFE), "Nd"((uint16_t)0x0064));
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+static void cmd_shutdown(void) {
+    serial_puts("[lifecycle] guest shutdown requested\n");
+    console_write("Shutting down...\n");
+    __asm__ __volatile__("cli");
+    /* QEMU/Bochs system power-off port used by the VM-only lifecycle profile. */
+    __asm__ __volatile__("outw %0, %1" : : "a"((uint16_t)0x2000), "Nd"((uint16_t)0xB004));
+    /* Deterministic QEMU test-device fallback: terminate the VM process. */
+    __asm__ __volatile__("outl %0, %1" : : "a"((uint32_t)0x10), "Nd"((uint16_t)0x00F4));
+    for (;;) __asm__ __volatile__("hlt");
+}
+
 void shell_run(void) {
     char line[SHELL_BUF];
     char* argv[8];
@@ -841,10 +986,24 @@ void shell_run(void) {
         if (len <= 0) continue;
         int argc = tokenize(line, argv, 8);
         if (argc == 0) continue;
+#if VM_STORAGE_TEST
+        serial_printf("[shell-test] command=%s\n", argv[0]);
+#endif
         if (strcmp(argv[0], "help") == 0) { cmd_help(); continue; }
+        if (strcmp(argv[0], "reboot") == 0) { cmd_reboot(); continue; }
+        if (strcmp(argv[0], "shutdown") == 0) { cmd_shutdown(); continue; }
         if (strcmp(argv[0], "clear") == 0) { cmd_clear(); continue; }
         if (strcmp(argv[0], "mem") == 0) { cmd_mem(); continue; }
         if (strcmp(argv[0], "irqs") == 0) { cmd_irqs(); continue; }
+        if (strcmp(argv[0], "ifconfig") == 0) { cmd_ifconfig(); continue; }
+        if (strcmp(argv[0], "ping") == 0) {
+            cmd_ping(argc > 1 ? argv[1] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "ping6") == 0) {
+            cmd_ping6(argc > 1 ? argv[1] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "ps") == 0) { cmd_ps(); continue; }
         if (strcmp(argv[0], "ls") == 0) { cmd_ls(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "pwd") == 0) { cmd_pwd(); continue; }
@@ -863,12 +1022,18 @@ void shell_run(void) {
             cmd_mv(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
             continue;
         }
-        if (strcmp(argv[0], "echo") == 0) { cmd_echo(argc, argv); continue; }
+        if (strcmp(argv[0], "echo") == 0) {
+            cmd_echo(argc, argv);
+            continue;
+        }
         if (strcmp(argv[0], "truncate") == 0) {
             cmd_truncate(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
             continue;
         }
-        if (strcmp(argv[0], "sync") == 0) { cmd_sync(); continue; }
+        if (strcmp(argv[0], "sync") == 0) {
+            cmd_sync();
+            continue;
+        }
         if (strcmp(argv[0], "exec") == 0) { 
             /* Pass all argv starting from index 1 (the program path and its args) */
             if (argc > 1) {

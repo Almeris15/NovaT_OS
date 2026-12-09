@@ -15,7 +15,7 @@ AS = nasm
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
-PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test
+PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test persist_init timecheck
 
 .PHONY: mkdirs
 
@@ -24,7 +24,16 @@ mkdirs:
 
 .PHONY: all clean
 
-all: $(PROGRAMS)
+all: $(PROGRAMS) $(BUILD_DIR)/dynhello
+
+# U1 no-libc ET_DYN smoke executable. Keep it separate from the static
+# user-program rule so the artifact retains PT_DYNAMIC/RELA metadata.
+$(BUILD_DIR)/dynhello: dynhello.c | mkdirs
+	@echo "[CC] Linking dynamic PIE: dynhello.c"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+	  -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: dynhello (ET_DYN)"
 
 # Generic build rule for user programs
 define BUILD_PROGRAM

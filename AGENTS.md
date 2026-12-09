@@ -66,6 +66,30 @@ make btrfs-data-test
 # S4 durability / G6 crash matrix (interruptions, torn header, corruption)
 make storage-crash-test
 
+# T1 TPM 2.0 TIS/CRB, PCR read/extend, RNG, and no-device boot
+make tpm-test
+
+# G11 VM lifecycle: guest reboot/shutdown and optional-device absence
+make vm-lifecycle-test
+
+# VM-only persistent data volume, reboot/cold-boot persistence, and recovery
+make vm-storage-test
+
+# G13 guest clock: RTC wall clock, monotonic time, invalid-RTC fallback
+make vm-time-test
+
+# G14 e1000 networking, gateway reachability, and UDP host echo
+make vm-network-test
+
+# U1 self-contained ET_DYN relocation and memory-protection bootstrap
+make u1-test
+
+# U2 editor/copy and persistent userland smoke test
+make vm-userland-test
+
+# P6/G15 host-managed VM release/install/backup/restore gate
+make vm-release-test
+
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
@@ -134,13 +158,19 @@ make debug        # Launch paused for GDB (port 1234)
 - `make btrfs-data-test` builds with `BTRFS_DATA_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSDATA`) three times: write and `fsync` pattern A then stop at the journal commit point (the host kills QEMU and verifies the on-disk tree still holds A with the journal committed), replay B plus append C and truncate to 10240 bytes then remount and verify, and a final cold boot; the host independently resolves the file, reconstructs its extents, verifies every data checksum, compares the bytes, and checks the allocator generation advanced
 - `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven scenarios over disposable writable fixtures: create/read/update/reboot persistence; a transaction interrupted before the journal COMMITTED header (previous data survives, no replay); one interrupted after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The kernel selects the scenario and boot phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, and allocator generation between boots
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, an AZERTY switch round trip through the HID path, a clean boot, and an untouched fixture
-- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, and `make usb-test` write `build/log/versions.txt` with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, and `make secureboot-test`; each job uploads its logs and provenance
+- `make vm-storage-test` builds with `VM_STORAGE=1 VM_STORAGE_TEST=1` and boots `q35` with a second raw IDE disk mounted at `/persist`; it installs `/persist/init` from `/bin/persist_init` on first boot, requires the ring-3 init marker after guest reboot, cold boot, and a copied backup image, verifies a guest marker write and the host-side Btrfs content, and requires missing, corrupt-superblock, and unsupported-allocator-version volumes to fall back to the shell without modification
+- `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
+- `make vm-network-test` builds with `NET_TEST=1`, boots `pc` and `q35` with e1000/user networking, checks static IPv4/IPv6 configuration, IPv4 UDP loopback, gateway ARP and ICMP, host-forwarded UDP echo to guest port 7, and shell `ifconfig`; network absence must remain non-fatal. IPv6 gateway connectivity is not yet gated.
+- `make u1-test` builds and launches a no-libc ET_DYN PIE with `R_X86_64_RELATIVE`, then checks its marker after exercising `mmap`, `mprotect`, and `munmap`; this is the U1 bootstrap slice, not full `ld.so`/`dlopen` support.
+- `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, and `/bin/persist_init`; it verifies shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary package installation remains uncovered.
+- `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
+- `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, and `make secureboot-test`; each job uploads its logs and provenance
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
-Planned gates that do not exist yet (do not cite them as passing):
-`make measured-boot-test`.
+`make measured-boot-test` exists and is listed in CI. Do not cite it as passing
+without run evidence for the relevant commit.
 
 `make usb-test` verifies controller bring-up, hub topology, root-port
 enumeration/configuration, boot- and report-protocol HID input, BOT/SCSI mass
@@ -209,6 +239,15 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 | `BTRFS_MUTATE_TEST=1` | 0 | Add the S2 metadata-mutation self-test for `make btrfs-mutate-test` |
 | `BTRFS_DATA_TEST=1` | 0 | Add the S3 data-path self-test for `make btrfs-data-test` |
 | `STORAGE_CRASH_TEST=1` | 0 | Add the S4 durability/crash-matrix self-test for `make storage-crash-test` |
+| `VM_STORAGE=1` | 0 | Mount the optional second raw disk at `/persist` and launch `/persist/init` |
+| `VM_STORAGE_TEST=1` | 0 | Add the S5/G12 persistence self-test markers for `make vm-storage-test` |
+| `VM_STORAGE_READONLY=1` | 0 | Mount `/persist` read-only for the G16 read-only-storage test profile |
+| `VM_TIME_TEST=1` | 0 | Add the P5/G13 clock self-test task for `make vm-time-test` |
+| `NET_TEST=1` | 0 | Add the G14 networking self-test task for `make vm-network-test` |
+| `U1_TEST=1` | 0 | Package the U1 ET_DYN relocation smoke program for `make u1-test` |
+| `U2_TEST=1` | 0 | Package editor and file utilities for `make vm-userland-test` |
+| `VM_TIME_TEST_RTC_FAULT=1` | 0 | Simulate an unavailable RTC in the G13 invalid-clock image |
+| `TPM_TEST=1` | 0 | Add TIS/CRB PCR and GetRandom self-tests for `make tpm-test` |
 | `SMOKE_MEMORY` | 128M | Memory size for smoke tests |
 | `UEFI_TEST_STALE_KEY=1` | 0 | Fault-inject the first stale `ExitBootServices` key |
 | `UEFI_TEST_MAP_FAULT` | 0 | Build knob for `make uefi-map-test` loader faults (1 malformed descriptor, 2 uncovered kernel, 3 map mutation before `ExitBootServices`) |
@@ -236,7 +275,18 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   crash matrix: create/read/update/reboot persistence, interruption before and
   after the journal COMMITTED header, torn-header fallback, and safe rejection of
   corrupt superblock, data, and metadata tree blocks. It runs under QEMU/TCG with
-  host-side process kills; physical power loss remains H0/H1 work.
+  host-side process kills; physical power loss remains H0/H1 work. S5/G12
+  (`make vm-storage-test`) adds a VM-only persistent data volume: a second raw
+  IDE disk is mounted at `/persist`, `/persist/init` is installed and launched in
+  ring 3, and data survives guest reboot, cold boot, and a host-side image copy.
+  It rejects missing, corrupt, and allocator-version-mismatched volumes without
+  modifying them. It is not a persistent system root, has no GPT/partition
+  discovery, and its `NVTALLOC`/journal extensions are not generally interoperable
+  Btrfs. See `docs/reference/VM_STORAGE.md`. P5/G13 (`make vm-time-test`) anchors
+  the UTC wall clock once from the CMOS RTC and advances it with the 100 Hz tick;
+  monotonic time always works, and `CLOCK_REALTIME` fails when no valid RTC is
+  available. There is no NTP, timezone, paravirtual clock, RTC write, or
+  physical-machine validation. See `docs/reference/TIME.md`.
 - IRQ0 (PIT on `pc`) and the LAPIC timer (`q35`) drive scheduling at 100 Hz in QEMU,
   with deadline sleep, timer-preemptive fairness, kernel-task switching, and a
   60-second scheduler stress profile covered by `make scheduler-test`. Physical
@@ -247,6 +297,10 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   USB mass-storage device; `make usb-test` verifies report-protocol HID input,
   BOT/SCSI fixture I/O, and storage/keyboard hotplug on `q35`. Physical controllers
   and non-`q35` host controllers are untested. The NVMe source is a PCI probe stub.
+- G14 networking (`make vm-network-test`) verifies the QEMU e1000 only, using
+  polled Ethernet/ARP/IPv4/ICMP/UDP and static IPv4/IPv6 configuration. IPv6
+  NDP/ICMPv6/UDP and `ping6` exist, but IPv6 connectivity is not yet gated.
+  There is no DHCP/DHCPv6, DNS, TCP, socket ABI, or physical NIC validation.
 - Keyboard IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies
   QEMU-injected PS/2 scancodes end-to-end; `make usb-test` verifies QEMU-injected
   USB HID report-protocol keys. Both gates also switch to AZERTY with `keymap fr`
@@ -258,7 +312,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - No dynamic linking; standalone user programs are not packaged into the image and
   file-backed `mmap` is unverified.
 - No verified OOM recovery; some user page faults still panic.
-- Physical machines, KVM, and `swtpm` profiles are untested.
+- Physical machines and KVM profiles are untested; `swtpm` is exercised by `make tpm-test`.
 - CI runs G0–G4 and the platform/interrupt gates under TCG only; `/dev/kvm`,
   `swtpm`, and physical machines are not exercised in CI.
 - The UEFI loader reserves the kernel image plus BSS at 1 MiB and is linked at
@@ -275,6 +329,9 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - `docs/reference/USER_MODE_PROGRAMMING.md` – User mode and syscall ABI
 - `docs/reference/DRIVER_DEVELOPMENT.md` – Driver guide
 - `docs/reference/BTRFS_ONDISK_FORMAT.md` – Btrfs on-disk format
+- `docs/reference/VM_STORAGE.md` – S5/G12 persistent data volume, init path, version gate, and backup/rollback model
+- `docs/reference/TIME.md` – P5/G13 guest clock, RTC anchoring, syscall/shell interface, and time gate
+- `docs/reference/NETWORK.md` – G14 e1000 networking scope, configuration, interfaces, and test gate
 - `docs/reference/DEBUGGING.md` – Debugging notes
 - `docs/reference/MUSL_PORTING.md` – musl porting notes
 - `docs/reference/HARDWARE_MATRIX.md` – Physical-machine support matrix template

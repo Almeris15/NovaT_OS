@@ -39,7 +39,7 @@
 #define ACPI_OEM_TABLE_ID_LEN 8
 
 /* RSDP structure (version 1) */
-typedef struct {
+typedef struct __attribute__((packed)) {
     char     signature[8];      /* "RSD PTR " */
     uint8_t  checksum;
     char     oem_id[6];
@@ -48,7 +48,7 @@ typedef struct {
 } rsdp_v1_t;
 
 /* RSDP structure (version 2) */
-typedef struct {
+typedef struct __attribute__((packed)) {
     char     signature[8];      /* "RSD PTR " */
     uint8_t  checksum;
     char     oem_id[6];

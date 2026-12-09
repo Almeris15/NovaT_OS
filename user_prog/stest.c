@@ -9,6 +9,7 @@
 
 #define SYS_CLOCK_GETTIME 41
 #define SYS_NANOSLEEP     42
+#define CLOCK_MONOTONIC   1
 
 #define WRITE_LITERAL(text) write(1, text, sizeof(text) - 1)
 
@@ -31,13 +32,15 @@ static void print_result(const char* test, int passed) {
 
 static int now_ms(void) {
     struct nts ts = {0, 0};
-    if (syscall(SYS_CLOCK_GETTIME, 0, (uint64_t)&ts, 0, 0, 0) != 0) return -1;
+    if (syscall(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC,
+                (uint64_t)&ts, 0, 0, 0) != 0) return -1;
     return (int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 static int now_ticks(void) {
     struct nts ts = {0, 0};
-    if (syscall(SYS_CLOCK_GETTIME, 0, (uint64_t)&ts, 0, 0, 0) != 0) return -1;
+    if (syscall(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC,
+                (uint64_t)&ts, 0, 0, 0) != 0) return -1;
     return (int)(ts.tv_sec * 100 + ts.tv_nsec / 10000000);
 }
 

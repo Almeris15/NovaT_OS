@@ -19,8 +19,11 @@ has not been verified.
   independent host-side checksum verification; `make storage-crash-test` adds the
   S4/G6 power-loss matrix (interruption before and after the journal commit point,
   torn-header fallback, and safe rejection of corrupt superblock, data, and
-  metadata blocks) on disposable images. Physical storage behavior is not
-  established by the release tests.
+  metadata blocks) on disposable images. `make vm-storage-test` mounts a
+  separate raw data disk at `/persist`, installs and launches `/persist/init`,
+  and verifies persistence across guest reboot, cold boot, and a backup copy;
+  missing, corrupt, and version-mismatched volumes fall back to the shell.
+  Physical storage behavior is not established by the release tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
   Timer-driven scheduling runs in QEMU, but fairness, sleep/wakeup, and general
   kernel-task context switching need further validation.
@@ -30,13 +33,35 @@ has not been verified.
 - xHCI enumerates root-port devices on `q35`, including a hub with a keyboard
   behind it. `make usb-test` verifies report-protocol HID input, keyboard and
   storage hotplug, and a BOT/SCSI read/write/verify cycle on the QEMU fixture.
+- `make vm-network-test` verifies the QEMU e1000 on `pc` and `q35`, static
+  IPv4/IPv6 configuration, IPv4 ARP/ICMP gateway reachability, and a
+  host-forwarded UDP echo service. Static IPv6, NDP, ICMPv6, and UDP handling
+  are implemented; IPv6 gateway connectivity is not yet asserted by the gate.
+  Networking is kernel-only and polled; TCP, DHCP/DHCPv6, DNS, and physical NICs
+  are not covered.
+- `make u1-test` verifies the initial U1 ET_DYN loader path with a no-libc PIE
+  and `R_X86_64_RELATIVE` relocation, plus anonymous `mmap`, `mprotect`, and
+  `munmap`. Dynamic interpreter (`ld.so`), imported libraries, `dlopen`, and
+  file-backed `MAP_SHARED` remain unfinished.
+- `make vm-userland-test` builds a static userland profile with `/bin/editor`
+  and `/bin/fileutil`, saves and copies a text file on a disposable `/persist`
+  volume, cold-boots, and verifies the copied bytes on the host. This G16 slice
+  does not yet verify missing/full/read-only media errors or shell recovery
+  after a user program exits.
+- `make vm-release-test` exercises the host-managed P6/G15 workflow: a
+  SHA-256-manifested UEFI bundle, fresh 128 MiB data disk, install, upgrade,
+  rollback, and complete stopped-VM backup/restore under QEMU q35/OVMF/TCG.
+  Hashes are integrity checks only, not release signatures.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-  `make usb-test`, and `make secureboot-test`; each run records its tool versions
-  and git commit in `build/log/versions.txt`.
+  `make tpm-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`,
+  `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and
+  `make secureboot-test`; each run records its tool
+  versions and git commit in
+  `build/log/versions.txt`.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
 boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
@@ -50,6 +75,7 @@ boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
 - NASM
 - QEMU x86-64 for run and test targets
 - OVMF for `make uefi-smoke-test`
+- `swtpm` for `make tpm-test` (included in the Docker image)
 
 The root Makefile uses host GNU tools by default. `CROSS_COMPILE` and individual
 tool variables can override them. The repository's Dockerfile provides a
@@ -62,7 +88,7 @@ On Ubuntu/Debian:
 
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential nasm qemu-system-x86
+sudo apt-get install build-essential nasm qemu-system-x86 swtpm
 make clean
 make
 ```
@@ -148,11 +174,18 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make platform-test` | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`. |
 | `make usb-test` | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture. |
 | `make storage-crash-test` | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and corrupt superblock/data/tree rejection. |
+| `make tpm-test` | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`. |
+| `make kvm-test` | Probe for usable `/dev/kvm`, then boot BIOS `pc` and OVMF `q35` with `-accel kvm`; unavailable KVM is recorded as a skip (use `KVM_REQUIRE=1` to require it). |
+| `make vm-matrix-test` | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent. |
+| `make vm-lifecycle-test` | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test. |
+| `make vm-storage-test` | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability. |
+| `make vm-userland-test` | G16 partial userland test: packaged static editor saves a file, fileutil copies it after cold boot, and the host verifies copied bytes on a disposable writable Btrfs fixture. |
+| `make vm-time-test` | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled. |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container). |
 | `make versions` | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`. |
 | `make iso` | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path. |
 | `make virtualbox-vm` | Convert `build/os.img` to `build/NovaT_OS-vbox.vdi` and create the VirtualBox BIOS VM (7.2.22+; run on the host, not in Docker). |
-| `make virtualbox-test` | Start that VM headlessly and require `[shell] ready` (host only). |
+| `make virtualbox-test` | Start that VM headlessly and require `[shell] ready`; captures profile, machine-readable settings and COM1 output (host only). |
 | `make run` | Run the BIOS image in the configured QEMU profile. |
 | `make run-serial` | Run QEMU with serial logging to `build/log/serial.log`. |
 | `make debug` | Start QEMU paused for GDB on port 1234. |
@@ -163,6 +196,21 @@ otherwise, logging to `build/log/serial.log`. Set
 `[U0] PASS` output from the packaged binary. Programs outside the curated
 subset (`hello`, `u0test`, `test_mmap`) are built by `make user` but are not
 installed into the boot image.
+
+### VM matrix (H2)
+
+`make vm-matrix-test` runs the QEMU TCG, OVMF, `swtpm`, KVM, and VirtualBox
+profiles supported by the current host. KVM is only reported as passed after
+QEMU initializes the accelerator and the guest reaches `[shell] ready`; an
+exposed but unusable `/dev/kvm` is recorded as a skip. The swtpm rows reuse
+`make tpm-test` and `make measured-boot-test`; Docker is used when the host does
+not have `swtpm` installed. VirtualBox runs on the host via `VBoxManage`, not
+inside Docker.
+
+See [`docs/reference/VM_MATRIX.md`](docs/reference/VM_MATRIX.md) for profile
+commands and VirtualBox 7.2.22+ evidence captured on 2026-12-06. The
+supplemental VirtualBox storage fixture currently does not pass and is not
+claimed as verified.
 
 ### VirtualBox (experimental BIOS testing)
 
@@ -269,8 +317,8 @@ The profile defaults to ACPI, I/O APIC, and HPET enabled. Legacy PIT and PS/2
 keyboard paths remain active as fallbacks. The exact settings are recorded in
 `build/log/virtualbox-profile.txt` and the machine-readable configuration in
 `build/log/virtualbox-machine.txt`.
-Set `VBOX_HOST_CPU` with the physical/host processor name when creating the
-evidence profile, for example `VBOX_HOST_CPU="AMD Ryzen 7 7735HS" make virtualbox-vm`.
+The helper detects the host CPU from `/proc/cpuinfo` when available. Set
+`VBOX_HOST_CPU` to override it.
 
 Run `make virtualbox-test` to start the VM headlessly and require `[shell] ready`
 within 60 seconds. Use `VBOX_IOAPIC=off VBOX_HPET=off make virtualbox-vm` to create
@@ -337,6 +385,18 @@ POSIX or Linux-compatible behavior.
   superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file,
   the extent tree is not updated, and the journal is not a Btrfs log tree.
   Physical power loss remains unverified.
+- The S5/G12 persistent data volume is a second raw IDE disk mounted at
+  `/persist` (`make vm-storage-test`). It installs and launches `/persist/init`,
+  rejects missing, corrupt, and allocator-version-mismatched volumes, and uses a
+  host-managed backup/replacement model. It is not a persistent system root, has
+  no GPT/partition discovery, and does not claim general Btrfs write
+  interoperability. See [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
+- The guest clock (`make vm-time-test`) anchors the wall clock once from the CMOS
+  RTC in UTC and advances it with the 100 Hz tick; monotonic time always works,
+  and `CLOCK_REALTIME` fails when no valid RTC is available. There is no NTP,
+  timezone database, paravirtual clock, or RTC write path, the clock can drift
+  from the host over long runs, and physical-machine RTC behavior is untested.
+  See [docs/reference/TIME.md](docs/reference/TIME.md).
 - ATA PIO/bus-master DMA on `pc` and AHCI on `q35` are verified against a fixture
   image by `make storage-test`; physical disks, ATA/AHCI hotplug, and DMA above
   4 GiB are untested. The xHCI controller enumerates root-port devices, a hub and
@@ -345,7 +405,8 @@ POSIX or Linux-compatible behavior.
   controllers and non-`q35` host controllers are untested. NVMe is a PCI probe stub.
 - Secure Boot is implemented for UEFI: `make secureboot-test` verifies signed kernels,
   rejects invalid signatures, and exercises OVMF firmware-enforced loader enrollment.
-  TPM 2.0 and measured boot remain unimplemented.
+  TPM 2.0 TIS/CRB command support is exercised with `swtpm` by `make tpm-test`;
+  measured boot remains unimplemented and physical TPM firmware is unverified.
 - IRQ1 is unmasked at scheduler start and `make interrupt-test` verifies injected
   PS/2 input; `make usb-test` verifies injected USB HID report-protocol input. Both
   gates switch to AZERTY and back with the shell's `keymap` command. Physical
@@ -373,6 +434,8 @@ POSIX or Linux-compatible behavior.
 - [Syscall ABI](docs/reference/SYSCALL_ABI.md)
 - [Driver development](docs/reference/DRIVER_DEVELOPMENT.md)
 - [Btrfs on-disk format](docs/reference/BTRFS_ONDISK_FORMAT.md)
+- [VM persistent data volume](docs/reference/VM_STORAGE.md)
+- [Guest clock and time](docs/reference/TIME.md)
 - [Debugging](docs/reference/DEBUGGING.md)
 - [Musl porting](docs/reference/MUSL_PORTING.md)
 - [Hardware support matrix](docs/reference/HARDWARE_MATRIX.md)

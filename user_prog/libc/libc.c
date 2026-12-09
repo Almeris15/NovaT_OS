@@ -51,7 +51,7 @@ uint64_t syscall(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a
 }
 
 /* Exit the current process */
-void exit(int code) {
+__attribute__((noreturn)) void exit(int code) {
     _syscall1(SYS_EXIT, (uint64_t)code);
     /* Should not return */
     for (;;) {
@@ -81,7 +81,21 @@ int yield(void) {
 }
 
 int open(const char* path) {
-    return (int)_syscall1(SYS_OPEN, (uint64_t)path);
+    return openat(AT_FDCWD, path, O_RDONLY, 0);
+}
+
+/* All standalone static programs enter through one ABI adapter.  Without an
+ * explicit entry point ld may use the first helper function in a source file,
+ * which appeared to work for single-function examples but crashed programs
+ * such as the editor before main was reached. */
+extern int main(int argc, char** argv, char** envp);
+__attribute__((weak, noreturn)) void _start(int argc, char** argv, char** envp) {
+    exit(main(argc, argv, envp));
+}
+
+int openat(int dirfd, const char* path, int flags, int mode) {
+    return (int)_syscall4(SYS_OPENAT, (uint64_t)dirfd, (uint64_t)path,
+                          (uint64_t)flags, (uint64_t)mode);
 }
 
 int close(int fd) {
@@ -94,6 +108,18 @@ int stat(const char* path, vfs_stat_t* st) {
 
 int unlink(const char* path) {
     return (int)_syscall1(SYS_UNLINK, (uint64_t)path);
+}
+
+int rename(const char* oldpath, const char* newpath) {
+    return (int)_syscall2(SYS_RENAME, (uint64_t)oldpath, (uint64_t)newpath);
+}
+
+int mkdir(const char* path, int mode) {
+    return (int)_syscall2(SYS_MKDIR, (uint64_t)path, (uint64_t)mode);
+}
+
+int fsync(int fd) {
+    return (int)_syscall1(SYS_FSYNC, (uint64_t)fd);
 }
 
 int exec(const char* path) {
