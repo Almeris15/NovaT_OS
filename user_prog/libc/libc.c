@@ -171,6 +171,11 @@ int munmap(void* addr, size_t len) {
     return (int)_syscall2(SYS_MUNMAP, (uint64_t)addr, (uint64_t)len);
 }
 
+int msync(void* addr, size_t len, int flags) {
+    return (int)_syscall3(SYS_MSYNC, (uint64_t)addr, (uint64_t)len,
+                          (uint64_t)flags);
+}
+
 /* ============ Dynamic Linking ============ */
 
 void* dlopen(const char* filename, int flags) {

@@ -139,6 +139,7 @@ typedef struct {
     uint32_t pos;
     int mem_index; /* index into memfs_files if is_memfs */
     intptr_t btrfs_fd;  /* underlying fd if btrfs, or device path pointer */
+    char path[256];      /* path used to open the file (for mmap identity) */
 } vfs_open_t;
 
 #define VFS_MAX_OPEN 64
@@ -207,6 +208,8 @@ static int vfs_open_internal(const char* path, int access_mode) {
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = (intptr_t)path;
+                strlcpy(vfs_open_table[fd].path, path,
+                        sizeof(vfs_open_table[fd].path));
                 return fd;
             }
         }
@@ -229,6 +232,8 @@ static int vfs_open_internal(const char* path, int access_mode) {
                         vfs_open_table[fd].pos = 0;
                         vfs_open_table[fd].mem_index = i;
                         vfs_open_table[fd].btrfs_fd = -1;
+                        strlcpy(vfs_open_table[fd].path, path,
+                                sizeof(vfs_open_table[fd].path));
                         return fd;
                     }
                 }
@@ -250,6 +255,8 @@ static int vfs_open_internal(const char* path, int access_mode) {
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
                 vfs_open_table[fd].btrfs_fd = bfd;
+                strlcpy(vfs_open_table[fd].path, path,
+                        sizeof(vfs_open_table[fd].path));
                 return fd;
             }
         }
@@ -619,6 +626,70 @@ int vfs_fstat(int fd, vfs_stat_t* stat) {
     stat->mode = VFS_TYPE_FILE | 0444;
     stat->nlink = 1;
     return 0;
+}
+
+int vfs_fd_path(int fd, char* out, uint32_t capacity) {
+    if (!out || capacity == 0) return -1;
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
+    if (vfs_open_table[fd].path[0] == '\0') return -1;
+    strlcpy(out, vfs_open_table[fd].path, capacity);
+    return 0;
+}
+
+int vfs_fd_is_writable(int fd) {
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return 0;
+    return vfs_open_table[fd].access_mode != 0;
+}
+
+int vfs_pread(int fd, void* buffer, uint32_t size, uint64_t offset) {
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use ||
+        !buffer) return -1;
+    if (vfs_open_table[fd].is_memfs == 2) return -1;
+    if (vfs_open_table[fd].is_memfs) {
+        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+        if (f->is_dir || offset >= f->size) return 0;
+        uint32_t available = f->size - (uint32_t)offset;
+        uint32_t take = size < available ? size : available;
+        memcpy(buffer, f->data + offset, take);
+        return (int)take;
+    }
+    /* Btrfs fd positions are owned by the shared descriptor. Preserve the
+     * caller-visible offset while reading a mapped page. */
+    uint32_t saved = vfs_open_table[fd].pos;
+    if (btrfs_seek((int)vfs_open_table[fd].btrfs_fd, offset) != 0) return -1;
+    int n = btrfs_read((int)vfs_open_table[fd].btrfs_fd, buffer, size);
+    if (btrfs_seek((int)vfs_open_table[fd].btrfs_fd, saved) != 0) return -1;
+    return n;
+}
+
+int vfs_pwrite(int fd, const void* buffer, uint32_t size, uint64_t offset) {
+    if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use ||
+        !buffer) return -1;
+    if (vfs_open_table[fd].access_mode == 0) return -1;
+    if (vfs_open_table[fd].is_memfs == 2) return -1;
+    if (vfs_open_table[fd].is_memfs) {
+        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
+        if (f->is_dir || !(f->mode & 0222U)) return -1;
+        if (size == 0) return 0;
+        if (offset > 0xFFFFFFFFULL - size) return -1;
+        uint32_t end = (uint32_t)offset + size;
+        uint32_t newsize = end > f->size ? end : f->size;
+        uint8_t* copy = (uint8_t*)malloc(newsize ? newsize : 1);
+        if (!copy) return -1;
+        if (f->size) memcpy(copy, f->data, f->size);
+        if ((uint32_t)offset > f->size)
+            memset(copy + f->size, 0, (uint32_t)offset - f->size);
+        memcpy(copy + offset, buffer, size);
+        if (f->data) free(f->data);
+        f->data = copy;
+        f->size = newsize;
+        return (int)size;
+    }
+    uint32_t saved = vfs_open_table[fd].pos;
+    if (btrfs_seek((int)vfs_open_table[fd].btrfs_fd, offset) != 0) return -1;
+    int n = btrfs_write((int)vfs_open_table[fd].btrfs_fd, buffer, size);
+    if (btrfs_seek((int)vfs_open_table[fd].btrfs_fd, saved) != 0) return -1;
+    return n;
 }
 
 int vfs_dup(int oldfd) {

@@ -1,96 +1,65 @@
 /*
- * NovaT_OS Dynamic Linker (ld.so)
- * Minimal dynamic linker for loading shared libraries
+ * NovaT_OS U1 runtime linker (PT_INTERP target).
+ *
+ * The kernel maps the main PIE and this interpreter, applies the
+ * interpreter's own R_X86_64_RELATIVE relocations, and passes three values in
+ * the auxiliary vector:
+ *   AT_PHDR             runtime address of the main executable's phdrs
+ *   AT_PHNUM/AT_PHENT   phdr count and entry size
+ *   AT_BASE             interpreter load bias
+ *   AT_ENTRY            main executable entry point
+ *   AT_NOVAT_MAIN_BASE  main executable ET_DYN load bias
+ *
+ * This program loads the main executable's DT_NEEDED objects through the
+ * kernel dlopen syscall, relocates the main executable (RELATIVE/64/GLOB_DAT/
+ * JUMP_SLOT), runs its init functions, and jumps to its entry with the original
+ * process stack. No libc is linked; only the syscall ABI is used.
  */
 
-#include "libc.h"
+#include <stdint.h>
+#include <stddef.h>
 
-/* ELF dynamic section structures (mirroring kernel) */
-#define DT_NULL 0
-#define DT_NEEDED 1
-#define DT_PLTRELSZ 2
-#define DT_PLTGOT 3
-#define DT_HASH 4
-#define DT_STRTAB 5
-#define DT_SYMTAB 6
-#define DT_RELA 7
-#define DT_RELASZ 8
-#define DT_RELAENT 9
-#define DT_STRSZ 10
-#define DT_SYMENT 11
-#define DT_INIT 12
-#define DT_FINI 13
-#define DT_SONAME 14
-#define DT_RPATH 15
-#define DT_SYMBOLIC 16
-#define DT_REL 17
-#define DT_RELSZ 18
-#define DT_RELENT 19
-#define DT_PLTREL 20
-#define DT_DEBUG 21
-#define DT_TEXTREL 22
-#define DT_JMPREL 23
-#define DT_BIND_NOW 24
-#define DT_INIT_ARRAY 25
-#define DT_FINI_ARRAY 26
+#define SYS_EXIT  0
+#define SYS_WRITE 1
+#define SYS_DLOPEN 24
+#define SYS_DLSYM  25
+
+#define AT_PHDR 3
+#define AT_PHENT 4
+#define AT_PHNUM 5
+#define AT_ENTRY 9
+#define AT_NOVAT_MAIN_BASE 0x20240001ULL
+
+#define PT_LOAD    1
+#define PT_DYNAMIC 2
+
+#define DT_NULL        0
+#define DT_NEEDED      1
+#define DT_HASH        4
+#define DT_STRTAB      5
+#define DT_SYMTAB      6
+#define DT_RELA        7
+#define DT_RELASZ      8
+#define DT_RELAENT     9
+#define DT_STRSZ       10
+#define DT_SYMENT      11
+#define DT_INIT        12
+#define DT_JMPREL      23
+#define DT_PLTRELSZ    2
+#define DT_INIT_ARRAY  25
 #define DT_INIT_ARRAYSZ 27
-#define DT_FINI_ARRAYSZ 28
-#define DT_RUNPATH 29
-#define DT_FLAGS 30
-#define DT_FLAGS_1 0x6FFFFFFB
-#define DT_VERDEF 0x6FFFFFFC
-#define DT_VERDEFNUM 0x6FFFFFFD
-#define DT_VERNEED 0x6FFFFFFE
-#define DT_VERNEEDNUM 0x6FFFFFFF
 
-typedef struct {
-    int64_t d_tag;
-    union {
-        uint64_t d_val;
-        uint64_t d_ptr;
-    } d_un;
-} Elf64_Dyn;
-
-typedef struct {
-    uint32_t st_name;
-    uint8_t st_info;
-    uint8_t st_other;
-    uint16_t st_shndx;
-    uint64_t st_value;
-    uint64_t st_size;
-} Elf64_Sym;
-
-typedef struct {
-    uint64_t r_offset;
-    uint64_t r_info;
-    int64_t r_addend;
-} Elf64_Rela;
-
-#define R_X86_64_NONE 0
-#define R_X86_64_64 1
-#define R_X86_64_RELATIVE 8
+#define R_X86_64_NONE      0
+#define R_X86_64_64        1
+#define R_X86_64_GLOB_DAT  6
 #define R_X86_64_JUMP_SLOT 7
-#define R_X86_64_GLOB_DAT 6
-#define R_X86_64_COPY 5
-
-#define ELF64_R_SYM(info) ((info) >> 32)
-#define ELF64_R_TYPE(info) ((info) & 0xFFFFFFFF)
+#define R_X86_64_RELATIVE  8
 
 #define STB_LOCAL 0
-#define STB_GLOBAL 1
-#define STB_WEAK 2
+#define STB_WEAK  2
 
-#define STT_NOTYPE 0
-#define STT_OBJECT 1
-#define STT_FUNC 2
-
-#define ELF64_ST_BIND(info) ((info) >> 4)
-#define ELF64_ST_TYPE(info) ((info) & 0xF)
-
-/* Program header types */
-#define PT_LOAD 1
-#define PT_DYNAMIC 2
-#define PT_INTERP 3
+#define RTLD_NOW 2
+#define MAX_NEEDED 8
 
 typedef struct {
     uint32_t p_type;
@@ -101,330 +70,256 @@ typedef struct {
     uint64_t p_filesz;
     uint64_t p_memsz;
     uint64_t p_align;
-} Elf64_Phdr;
+} elf64_phdr_t;
 
-/* Loaded library */
-typedef struct Library {
-    char* name;
-    void* base_addr;
-    size_t size;
-    Elf64_Dyn* dynamic;
-    Elf64_Sym* symtab;
-    char* strtab;
-    Elf64_Rela* rela;
-    size_t relasz;
-    Elf64_Rela* jmprel;
-    size_t pltrelsz;
-    uint64_t* got;
-    struct Library* next;
-} Library;
+typedef struct {
+    int64_t d_tag;
+    union {
+        uint64_t d_val;
+        uint64_t d_ptr;
+    } d_un;
+} elf64_dyn_t;
 
-static Library* loaded_libs = NULL;
-static Library* main_exec = NULL;
+typedef struct {
+    uint32_t st_name;
+    uint8_t st_info;
+    uint8_t st_other;
+    uint16_t st_shndx;
+    uint64_t st_value;
+    uint64_t st_size;
+} elf64_sym_t;
 
-/* Hash function for symbol lookup (ELF hash) */
-static uint32_t elf_hash(const char* name) {
-    uint32_t h = 0, g;
-    while (*name) {
-        h = (h << 4) + *name++;
-        g = h & 0xf0000000;
-        if (g) h ^= g >> 24;
-        h &= ~g;
-    }
-    return h;
+typedef struct {
+    uint64_t r_offset;
+    uint64_t r_info;
+    int64_t r_addend;
+} elf64_rela_t;
+
+typedef struct {
+    uint64_t a_type;
+    uint64_t a_val;
+} auxv_t;
+
+uint64_t ldso_stack;
+
+static long sys2(long number, long a1, long a2) {
+    long result;
+    __asm__ __volatile__("syscall"
+                         : "=a"(result)
+                         : "a"(number), "D"(a1), "S"(a2)
+                         : "rcx", "r11", "memory");
+    return result;
 }
 
-/* Find library by name */
-static Library* find_library(const char* name) {
-    for (Library* lib = loaded_libs; lib; lib = lib->next) {
-        if (strcmp(lib->name, name) == 0) return lib;
+static long sys3(long number, long a1, long a2, long a3) {
+    long result;
+    __asm__ __volatile__("syscall"
+                         : "=a"(result)
+                         : "a"(number), "D"(a1), "S"(a2), "d"(a3)
+                         : "rcx", "r11", "memory");
+    return result;
+}
+
+static unsigned long text_len(const char* text) {
+    unsigned long length = 0;
+    while (text[length]) length++;
+    return length;
+}
+
+static __attribute__((noreturn)) void ldso_fail(const char* text) {
+    sys3(SYS_WRITE, 2, (long)text, (long)text_len(text));
+    sys2(SYS_EXIT, 127, 0);
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+static void ldso_log(const char* text) {
+    sys3(SYS_WRITE, 1, (long)text, (long)text_len(text));
+}
+
+static const char* dyn_name(const char* strtab, uint64_t strsz,
+                            uint64_t offset) {
+    if (!strtab || offset >= strsz) return NULL;
+    const char* name = strtab + offset;
+    for (uint64_t i = offset; i < strsz; i++) {
+        if (strtab[i] == '\0') return name;
     }
     return NULL;
 }
 
-/* Look up symbol in a library */
-static void* lookup_symbol_in_lib(Library* lib, const char* name) {
-    if (!lib || !lib->symtab || !lib->strtab) return NULL;
-    
-    /* Simple linear search */
-    size_t max_syms = lib->relasz / sizeof(Elf64_Sym);
-    for (size_t i = 1; i < max_syms; i++) {
-        Elf64_Sym* s = &lib->symtab[i];
-        if (s->st_name == 0) continue;
-        if (s->st_name >= lib->relasz) continue;
-        if (ELF64_ST_TYPE(s->st_info) != STT_FUNC && 
-            ELF64_ST_TYPE(s->st_info) != STT_OBJECT) continue;
-        if (ELF64_ST_BIND(s->st_info) == STB_LOCAL) continue;
-        
-        if (strcmp(lib->strtab + s->st_name, name) == 0) {
-            return (void*)((uint64_t)lib->base_addr + s->st_value);
-        }
-    }
-    return NULL;
-}
-
-/* Look up symbol in all loaded libraries */
-static void* lookup_symbol(const char* name) {
-    /* Search main executable first */
-    if (main_exec) {
-        void* sym = lookup_symbol_in_lib(main_exec, name);
-        if (sym) return sym;
-    }
-    
-    /* Then search libraries in load order */
-    for (Library* lib = loaded_libs; lib; lib = lib->next) {
-        void* sym = lookup_symbol_in_lib(lib, name);
-        if (sym) return sym;
-    }
-    
-    return NULL;
-}
-
-/* Apply relocations for a library */
-static int apply_relocations(Library* lib, Elf64_Rela* rela, size_t count) {
-    if (!lib || !rela || count == 0) return 0;
-    
-    for (size_t i = 0; i < count; i++) {
-        Elf64_Rela* r = &rela[i];
-        uint32_t type = ELF64_R_TYPE(r->r_info);
-        uint32_t sym = ELF64_R_SYM(r->r_info);
-        
-        uint64_t* where = (uint64_t*)((uint64_t)lib->base_addr + r->r_offset);
-        uint64_t sym_val = 0;
-        
-        if (sym != 0) {
-            const char* sym_name = lib->strtab + lib->symtab[sym].st_name;
-            void* sym_addr = lookup_symbol(sym_name);
-            if (sym_addr) {
-                sym_val = (uint64_t)sym_addr;
+static void relocate_main(uint64_t bias, elf64_sym_t* symtab,
+                          uint64_t symbol_count, char* strtab,
+                          uint64_t strsz, elf64_rela_t* rela, uint64_t relasz,
+                          elf64_rela_t* jmprel, uint64_t pltrelsz) {
+    for (int table = 0; table < 2; table++) {
+        elf64_rela_t* entries = table == 0 ? rela : jmprel;
+        uint64_t bytes = table == 0 ? relasz : pltrelsz;
+        if (!entries || bytes == 0) continue;
+        if (bytes % sizeof(elf64_rela_t) != 0) ldso_fail("[ld.so] bad RELA size\n");
+        uint64_t count = bytes / sizeof(elf64_rela_t);
+        for (uint64_t i = 0; i < count; i++) {
+            uint64_t type = entries[i].r_info & 0xFFFFFFFFULL;
+            uint64_t symidx = entries[i].r_info >> 32;
+            uint64_t* where = (uint64_t*)(bias + entries[i].r_offset);
+            uint64_t value = 0;
+            if (type == R_X86_64_NONE) continue;
+            if (type == R_X86_64_RELATIVE) {
+                value = bias + (uint64_t)entries[i].r_addend;
+            } else if (type == R_X86_64_64 || type == R_X86_64_GLOB_DAT ||
+                       type == R_X86_64_JUMP_SLOT) {
+                if (symidx != 0) {
+                    if (!symtab || symidx >= symbol_count) {
+                        ldso_fail("[ld.so] bad symbol index\n");
+                    }
+                    elf64_sym_t* sym = &symtab[symidx];
+                    if (sym->st_shndx == 0) {
+                        const char* name = dyn_name(strtab, strsz, sym->st_name);
+                        if (!name) ldso_fail("[ld.so] bad symbol name\n");
+                        long resolved = sys2(SYS_DLSYM, 0, (long)name);
+                        if (resolved == 0) {
+                            if ((sym->st_info >> 4) != STB_WEAK)
+                                ldso_fail("[ld.so] unresolved symbol\n");
+                            value = 0;
+                        } else {
+                            value = (uint64_t)resolved;
+                        }
+                    } else {
+                        value = bias + sym->st_value;
+                    }
+                }
+                if (type == R_X86_64_64)
+                    value += (uint64_t)entries[i].r_addend;
+            } else {
+                ldso_fail("[ld.so] unsupported relocation\n");
             }
-        }
-        
-        switch (type) {
-            case R_X86_64_NONE:
-                break;
-            case R_X86_64_64:
-                *where = sym_val + r->r_addend;
-                break;
-            case R_X86_64_RELATIVE:
-                *where = (uint64_t)lib->base_addr + r->r_addend;
-                break;
-            case R_X86_64_JUMP_SLOT:
-            case R_X86_64_GLOB_DAT:
-                *where = sym_val;
-                break;
-            case R_X86_64_COPY:
-                break;
-            default:
-                break;
+            *where = value;
         }
     }
-    return 0;
 }
 
-/* Parse dynamic section */
-static int parse_dynamic(Library* lib, Elf64_Dyn* dyn) {
-    if (!dyn) return -1;
-    
-    for (Elf64_Dyn* d = dyn; d->d_tag != DT_NULL; d++) {
-        switch (d->d_tag) {
-            case DT_STRTAB:
-                lib->strtab = (char*)d->d_un.d_ptr;
-                break;
-            case DT_STRSZ:
-                lib->relasz = d->d_un.d_val; /* Reuse for strsz */
-                break;
-            case DT_SYMTAB:
-                lib->symtab = (Elf64_Sym*)d->d_un.d_ptr;
-                break;
-            case DT_SYMENT:
-                break;
-            case DT_RELA:
-                lib->rela = (Elf64_Rela*)d->d_un.d_ptr;
-                break;
-            case DT_RELASZ:
-                lib->relasz = d->d_un.d_val;
-                break;
-            case DT_RELAENT:
-                break;
-            case DT_JMPREL:
-                lib->jmprel = (Elf64_Rela*)d->d_un.d_ptr;
-                break;
-            case DT_PLTRELSZ:
-                lib->pltrelsz = d->d_un.d_val;
-                break;
-            case DT_PLTGOT:
-                lib->got = (uint64_t*)d->d_un.d_ptr;
-                break;
-            case DT_INIT_ARRAY:
-            case DT_FINI_ARRAY:
-            case DT_INIT_ARRAYSZ:
-            case DT_FINI_ARRAYSZ:
-                break;
-        }
-    }
-    return 0;
-}
+__attribute__((noreturn)) void ldso_main(void) {
+    uint64_t* sp = (uint64_t*)ldso_stack;
+    uint64_t argc = sp[0];
+    uint64_t* argv = &sp[1];
+    uint64_t* envp = argv + argc + 1;
+    while (*envp) envp++;
+    auxv_t* auxv = (auxv_t*)(envp + 1);
 
-/* Load a shared library */
-static Library* load_library(const char* name) {
-    /* Check if already loaded */
-    Library* existing = find_library(name);
-    if (existing) return existing;
-    
-    int fd = open(name);
-    if (fd < 0) {
-        /* Try standard paths */
-        const char* paths[] = {"/lib/", "/usr/lib/", "/usr/local/lib/", ""};
-        char path[256];
-        for (int i = 0; paths[i][0]; i++) {
-            strcpy(path, paths[i]);
-            strcat(path, name);
-            fd = open(path);
-            if (fd >= 0) break;
+    uint64_t phdr_addr = 0;
+    uint64_t phnum = 0;
+    uint64_t phent = 0;
+    uint64_t main_entry = 0;
+    uint64_t main_bias = 0;
+    for (auxv_t* a = auxv; a->a_type != 0; a++) {
+        switch (a->a_type) {
+        case AT_PHDR: phdr_addr = a->a_val; break;
+        case AT_PHNUM: phnum = a->a_val; break;
+        case AT_PHENT: phent = a->a_val; break;
+        case AT_ENTRY: main_entry = a->a_val; break;
+        case AT_NOVAT_MAIN_BASE: main_bias = a->a_val; break;
+        default: break;
         }
     }
-    
-    if (fd < 0) {
-        serial_printf("[ld.so] Cannot open library: %s\n", name);
-        return NULL;
+    if (!phdr_addr || !phnum || phent < sizeof(elf64_phdr_t) ||
+        !main_entry || !main_bias) {
+        ldso_fail("[ld.so] missing auxv metadata\n");
     }
-    
-    /* Read ELF header */
-    Elf64_Phdr phdrs[32];
-    vfs_stat_t st;
-    stat(name, &st);
-    uint8_t* file_data = malloc(st.size);
-    if (!file_data) {
-        close(fd);
-        return NULL;
-    }
-    read(fd, file_data, st.size);
-    close(fd);
-    
-    /* Parse ELF header */
-    if (*(uint32_t*)file_data != 0x464c457f) {
-        free(file_data);
-        return NULL;
-    }
-    
-    /* Find PT_LOAD and PT_DYNAMIC segments */
-    void* base = NULL;
-    Elf64_Dyn* dynamic = NULL;
-    
-    /* Simple load: map at fixed address for now */
-    base = mmap(NULL, st.size, PROT_READ | PROT_WRITE | PROT_EXEC, 
-                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) {
-        free(file_data);
-        return NULL;
-    }
-    
-    /* Copy file data to mapped memory */
-    memcpy(base, file_data, st.size);
-    free(file_data);
-    
-    /* Parse program headers */
-    Elf64_Phdr* phdr = (Elf64_Phdr*)((uint64_t)base + ((uint64_t*)base)[2]); /* e_phoff */
-    int phnum = ((uint16_t*)base)[30]; /* e_phnum */
-    
-    for (int i = 0; i < phnum; i++) {
-        if (phdr[i].p_type == PT_DYNAMIC) {
-            dynamic = (Elf64_Dyn*)((uint64_t)base + phdr[i].p_vaddr);
+
+    elf64_phdr_t* phdr = (elf64_phdr_t*)phdr_addr;
+    elf64_dyn_t* dynamic = NULL;
+    for (uint64_t i = 0; i < phnum; i++) {
+        elf64_phdr_t* ph = (elf64_phdr_t*)((uint8_t*)phdr + i * phent);
+        if (ph->p_type == PT_DYNAMIC) {
+            dynamic = (elf64_dyn_t*)(main_bias + ph->p_vaddr);
             break;
         }
     }
-    
-    /* Create library structure */
-    Library* lib = malloc(sizeof(Library));
-    if (!lib) {
-        munmap(base, st.size);
-        return NULL;
-    }
-    
-    lib->name = strdup(name);
-    lib->base_addr = base;
-    lib->size = st.size;
-    lib->dynamic = dynamic;
-    lib->next = loaded_libs;
-    loaded_libs = lib;
-    
-    /* Parse dynamic section */
-    parse_dynamic(lib, dynamic);
-    
-    /* Apply relocations */
-    if (lib->rela && lib->relasz > 0) {
-        apply_relocations(lib, lib->rela, lib->relasz / sizeof(Elf64_Rela));
-    }
-    if (lib->jmprel && lib->pltrelsz > 0) {
-        apply_relocations(lib, lib->jmprel, lib->pltrelsz / sizeof(Elf64_Rela));
-    }
-    
-    serial_printf("[ld.so] Loaded library: %s at %p\n", name, base);
-    
-    return lib;
-}
+    if (!dynamic) ldso_fail("[ld.so] main has no PT_DYNAMIC\n");
 
-/* Public API: dlopen */
-void* dlopen(const char* filename, int flags) {
-    (void)flags;
-    Library* lib = load_library(filename);
-    return (void*)lib;
-}
+    elf64_sym_t* symtab = NULL;
+    uint64_t symbol_count = 0;
+    char* strtab = NULL;
+    uint64_t strsz = 0;
+    elf64_rela_t* rela = NULL;
+    uint64_t relasz = 0;
+    elf64_rela_t* jmprel = NULL;
+    uint64_t pltrelsz = 0;
+    uint64_t init_fn = 0;
+    uint64_t init_array = 0;
+    uint64_t init_arraysz = 0;
+    uint64_t needed[MAX_NEEDED];
+    int needed_count = 0;
 
-/* Public API: dlsym */
-void* dlsym(void* handle, const char* symbol) {
-    if (!handle || !symbol) return NULL;
-    
-    Library* lib = (Library*)handle;
-    return lookup_symbol_in_lib(lib, symbol);
-}
-
-/* Public API: dlclose */
-int dlclose(void* handle) {
-    if (!handle) return -1;
-    
-    Library* lib = (Library*)handle;
-    
-    /* Unmap memory */
-    if (lib->base_addr) {
-        munmap(lib->base_addr, lib->size);
-    }
-    
-    /* Remove from list */
-    if (loaded_libs == lib) {
-        loaded_libs = lib->next;
-    } else {
-        for (Library* l = loaded_libs; l; l = l->next) {
-            if (l->next == lib) {
-                l->next = lib->next;
-                break;
-            }
+    for (elf64_dyn_t* d = dynamic; d->d_tag != DT_NULL; d++) {
+        switch (d->d_tag) {
+        case DT_NEEDED:
+            if (needed_count >= MAX_NEEDED)
+                ldso_fail("[ld.so] too many DT_NEEDED entries\n");
+            needed[needed_count++] = d->d_un.d_val;
+            break;
+        case DT_STRTAB: strtab = (char*)(main_bias + d->d_un.d_ptr); break;
+        case DT_STRSZ: strsz = d->d_un.d_val; break;
+        case DT_HASH:
+        {
+            uint32_t* hash = (uint32_t*)(main_bias + d->d_un.d_ptr);
+            symbol_count = hash[1];
+            break;
+        }
+        case DT_SYMTAB: symtab = (elf64_sym_t*)(main_bias + d->d_un.d_ptr); break;
+        case DT_RELA: rela = (elf64_rela_t*)(main_bias + d->d_un.d_ptr); break;
+        case DT_RELASZ: relasz = d->d_un.d_val; break;
+        case DT_JMPREL: jmprel = (elf64_rela_t*)(main_bias + d->d_un.d_ptr); break;
+        case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
+        case DT_INIT: init_fn = main_bias + d->d_un.d_ptr; break;
+        case DT_INIT_ARRAY: init_array = main_bias + d->d_un.d_ptr; break;
+        case DT_INIT_ARRAYSZ: init_arraysz = d->d_un.d_val; break;
+        default: break;
         }
     }
-    
-    if (lib->name) free(lib->name);
-    free(lib);
-    
-    return 0;
+
+    for (int i = 0; i < needed_count; i++) {
+        const char* name = dyn_name(strtab, strsz, needed[i]);
+        if (!name) ldso_fail("[ld.so] bad DT_NEEDED name\n");
+        long handle = sys2(SYS_DLOPEN, (long)name, RTLD_NOW);
+        if (handle <= 0) ldso_fail("[ld.so] DT_NEEDED load failed\n");
+    }
+
+    relocate_main(main_bias, symtab, symbol_count, strtab, strsz, rela,
+                  relasz, jmprel, pltrelsz);
+
+    if (init_fn) {
+        void (*fn)(void) = (void (*)(void))init_fn;
+        fn();
+    }
+    if (init_array && init_arraysz >= sizeof(uint64_t)) {
+        uint64_t count = init_arraysz / sizeof(uint64_t);
+        uint64_t* array = (uint64_t*)init_array;
+        for (uint64_t i = 0; i < count; i++) {
+            if (!array[i]) continue;
+            void (*fn)(void) = (void (*)(void))array[i];
+            fn();
+        }
+    }
+
+    ldso_log("[ld.so] linked\n");
+    __asm__ __volatile__(
+        "mov %0, %%rsp\n\t"
+        "sub $8, %%rsp\n\t"
+        "xor %%rbp, %%rbp\n\t"
+        "jmp *%1\n"
+        :
+        : "r"(ldso_stack), "r"(main_entry)
+        : "memory");
+    for (;;) __asm__ __volatile__("hlt");
 }
 
-/* Entry point - called by kernel when PT_INTERP is used */
-void _start(void) {
-    serial_puts("[ld.so] Dynamic linker starting\n");
-    
-    /* In a real implementation:
-     * 1. Parse auxv from stack
-     * 2. Find main executable's dynamic section
-     * 3. Load needed libraries (DT_NEEDED)
-     * 4. Apply relocations for main executable
-     * 5. Call init functions
-     * 6. Jump to main executable entry point
-     */
-    
-    serial_puts("[ld.so] Not fully implemented - jumping to main\n");
-    
-    /* This would normally jump to the main executable */
-    /* For now, just exit */
-    exit(0);
-}
+__asm__(
+    ".global _start\n"
+    ".type _start,@function\n"
+    "_start:\n"
+    "mov %rsp, ldso_stack(%rip)\n"
+    "andq $-16, %rsp\n"
+    "call ldso_main\n"
+    "1:\n"
+    "hlt\n"
+    "jmp 1b\n"
+    ".size _start, .-_start\n");

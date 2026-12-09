@@ -64,6 +64,9 @@ int vmm_prepare_user_write(page_table_t* pt, uint64_t addr, uint64_t len);
 
 /* Change user page permissions without replacing its frame or CoW metadata. */
 int vmm_protect_user_page(page_table_t* pt, uint64_t vaddr, uint64_t flags);
+/* Clear the owned bit on a mapped user page so unmapping one alias does not
+ * release a frame shared with another mapping. */
+int vmm_mark_page_shared(page_table_t* pt, uint64_t vaddr);
 
 /* Switch to a page table (load CR3) */
 void vmm_switch_page_table(page_table_t* pt);

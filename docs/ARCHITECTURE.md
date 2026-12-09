@@ -1411,7 +1411,9 @@ See [STATUS_MATRIX.md](./STATUS_MATRIX.md#what-the-tests-do-not-establish) for t
 
 See [ROADMAP.md](./ROADMAP.md#security-testing-matrix) for active and planned
 security gates, and [STATUS_MATRIX.md](./STATUS_MATRIX.md) for the evidence and
-current verified/unverified boundary.
+current verified/unverified boundary. The T3 decision records the supported
+guest's security boundary, explicit non-protections, and out-of-scope features
+in [reference/SECURITY_MODEL.md](./reference/SECURITY_MODEL.md).
 
 **Security principles:** Fail-safe defaults, principle of least privilege, explicit resource tracking, and graceful degradation. CI runs a defined subset of the QEMU/TCG gates; active local and host-dependent gates are not all CI jobs. Use the roadmap for gate coverage and the status matrix for current evidence.
 
@@ -1467,6 +1469,7 @@ See [ROADMAP.md](./ROADMAP.md#change-advisory-and-rollback-process) for change m
 
 | Date | Changes |
 | ---------- | ------- |
+| 2026-12-09 | Linked the T3 decision ([reference/SECURITY_MODEL.md](./reference/SECURITY_MODEL.md)) from the security section: offline, single-user, trusted-console model; ring 0/ring 3 isolation is a robustness boundary; host, console, disks, OVMF state, and TPM are outside the guest boundary; no identity, permission enforcement, secret storage, or attestation is claimed. |
 | 2026-12-08 | Synced the boot flow and subsystem descriptions with G12/G13/G14: optional `/persist` data-volume mount and init launch, RTC-backed time, and the polled e1000 network stack; corrected current Btrfs, USB, and packaged-user-program coverage claims and listed the active local VM gates. |
 | 2026-12-08 | Documented the P5/G13 guest clock: CMOS RTC wall-clock anchoring, tick-based monotonic time, `CLOCK_REALTIME` failure without an RTC, the `date`/`timecheck` interface, and the `make vm-time-test` gate; added the boot step, `vmtime` task, and source-map entries. |
 | 2026-12-06 | Documented the T1 TPM TIS/CRB driver, UEFI T2 measured-boot flow and G8b/G9 gates; corrected the boot sequence, source map, and UEFI/physical verification boundaries. |

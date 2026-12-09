@@ -86,10 +86,25 @@ Numbers are stable once released. The complete list lives in
 | 27–33 | Capabilities and IPC |
 | 34–61 | Native numbers used by the musl adapter (`brk`, `arch_prctl`, `openat`, `lseek`, `fstat`, `clock_gettime`, `nanosleep`, signals, `futex`, `clone`, and related calls) |
 | 62 | `SYS_EXEC_WITH_ARGS_ENV`, a NovaT extension |
+| 63–66 | File operations and synchronization (`rename`, `mkdir`, `fsync`, `msync`) |
+
+File-backed `mmap` currently supports `MAP_SHARED` only. Mappings share frames
+by file path and page offset; `msync` and `munmap` write writable pages back.
+File-backed `MAP_PRIVATE` is not implemented.
 
 `SYS_EXEC_WITH_ARGS_ENV` takes `path`, `argc`, `argv`, `envc`, `envp` in
 `RDI`, `RSI`, `RDX`, `R10`, `R8`. `SYS_EXEC` and `SYS_EXEC_WITH_ARGS` are the
 short forms with no environment (and, for `SYS_EXEC`, no arguments).
+
+### Credentials and file modes
+
+The ABI exposes `SYS_GETUID`, `SYS_GETEUID`, `SYS_GETGID`, and `SYS_GETEGID`,
+and `vfs_stat_t` carries `mode`, `uid`, and `gid` fields. They are not a
+security boundary today: every task reports `0`, VFS opens do not check owner or
+mode, `SYS_ACCESS` ignores its mode argument, and only memfs applies a coarse
+write-bit check. The T3 model is a single-user, trusted console; programs must
+not use these values for authorization. See
+[SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 ## Initial process image
 
@@ -100,8 +115,9 @@ the top of the user stack, near `0x7FFF0000`:
 rsp -> argc
        argv[0..argc-1], NULL
        envp[0..envc-1], NULL
-       auxv entries (AT_PHDR, AT_PHENT, AT_PHNUM, AT_ENTRY,
-                     AT_UID, AT_EUID, AT_GID, AT_EGID, AT_SECURE, AT_NULL)
+        auxv entries (AT_PHDR, AT_PHENT, AT_PHNUM, AT_ENTRY, AT_BASE,
+                      AT_NOVAT_MAIN_BASE, AT_UID, AT_EUID, AT_GID, AT_EGID,
+                      AT_SECURE, AT_NULL)
        argv/envp strings
 ```
 

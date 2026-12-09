@@ -8,7 +8,10 @@ This document defines the first personal-use VM release as a host-managed,
 single-user QEMU guest. It is designed to work with NovaT's current optional
 `/persist` data volume and recovery shell. It does not define an in-guest
 installer, system-root filesystem, general Btrfs format, or physical-machine
-release.
+release. The assumed guest boundary is the offline, single-user, trusted-console
+model in [SECURITY_MODEL.md](SECURITY_MODEL.md): host/QEMU compromise, console
+access, and offline access to the disk images are outside the guest's
+protection.
 
 ## Selected VM profile and disk layout
 

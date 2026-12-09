@@ -1,4 +1,5 @@
 #include <exec/elf.h>
+#include <exec/dynlink.h>
 #include <fs/btrfs.h>
 #include <fs/vfs.h>
 #include <drivers/serial.h>
@@ -71,6 +72,50 @@ static int elf_read_memfs_image(const char* path, uint8_t** out, size_t* out_siz
         total += (uint32_t)n;
     }
     vfs_close(fd);
+    if (total != st.size) {
+        serial_printf("[elf] Short read for %s\n", path);
+        free(image);
+        return -1;
+    }
+    *out = image;
+    *out_size = (size_t)st.size;
+    return 0;
+}
+
+/* Read a whole ELF image from memfs or Btrfs. Keeping one reader keeps the
+ * PT_INTERP path, dlopen, and exec loader consistent. */
+int elf_read_image(const char* path, uint8_t** out, size_t* out_size) {
+    if (!path || !out || !out_size) return -1;
+    *out = NULL;
+    *out_size = 0;
+    if (vfs_is_memfs_path(path)) {
+        return elf_read_memfs_image(path, out, out_size);
+    }
+
+    btrfs_inode_item_t st;
+    if (btrfs_stat(path, &st) != 0 || st.size < sizeof(elf64_hdr_t) ||
+        st.size > 16ULL * 1024 * 1024) {
+        serial_printf("[elf] Invalid or oversized image %s\n", path);
+        return -1;
+    }
+    uint8_t* image = (uint8_t*)malloc((uint32_t)st.size);
+    if (!image) {
+        serial_puts("[elf] OOM reading image\n");
+        return -1;
+    }
+    int fd = btrfs_open(path);
+    if (fd < 0) {
+        serial_printf("[elf] Cannot open %s\n", path);
+        free(image);
+        return -1;
+    }
+    uint32_t total = 0;
+    while (total < st.size) {
+        int n = btrfs_read(fd, image + total, (uint32_t)(st.size - total));
+        if (n <= 0) break;
+        total += (uint32_t)n;
+    }
+    btrfs_close_file(fd);
     if (total != st.size) {
         serial_printf("[elf] Short read for %s\n", path);
         free(image);
@@ -374,258 +419,16 @@ static int elf_dynamic_info(const elf64_hdr_t* hdr, const uint8_t* image,
     return 0;
 }
 
-/* Minimal ELF loader: parse header, load PT_LOAD segments, set entry point */
+/* Minimal ELF loader: read the image and delegate to the common loader so
+ * the memfs, Btrfs, and PT_INTERP paths share validation and mapping. */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out) {
-    if (!task || !entry_out) {
-        return -1;
-    }
-
-    /* Programs installed in the in-memory /bin (or /mem) filesystem are
-     * loaded from their archive image instead of a Btrfs path. */
-    if (vfs_is_memfs_path(path)) {
-        uint8_t* image = NULL;
-        size_t image_size = 0;
-        if (elf_read_memfs_image(path, &image, &image_size) != 0) return -1;
-        int rc = elf_load_from_memory(image, image_size, task, entry_out);
-        free(image);
-        return rc;
-    }
-
-    /* Open ELF file and read header */
-    btrfs_inode_item_t file_stat;
-    if (btrfs_stat(path, &file_stat) != 0 || file_stat.size < sizeof(elf64_hdr_t)) {
-        serial_printf("[elf] Cannot stat valid ELF file %s\n", path);
-        return -1;
-    }
-    int fd = btrfs_open(path);
-    if (fd < 0) {
-        serial_printf("[elf] Cannot open %s\n", path);
-        return -1;
-    }
-    if (btrfs_seek(fd, 0) != 0) {
-        serial_printf("[elf] Seek failed for %s\n", path);
-        goto fail;
-    }
-    elf64_hdr_t hdr;
-    int ret = btrfs_read(fd, &hdr, sizeof(elf64_hdr_t));
-    if (ret < (int)sizeof(elf64_hdr_t)) {
-        serial_printf("[elf] Failed to read ELF header from %s\n", path);
-        goto fail;
-    }
-
-    /* Validate ELF magic */
-    if (*(uint32_t*)hdr.e_ident != ELF_MAGIC) {
-        serial_printf("[elf] Invalid ELF magic in %s\n", path);
-        goto fail;
-    }
-
-    /* Check for 64-bit little-endian executable */
-    if (hdr.e_ident[4] != ELF_CLASS_64 || hdr.e_ident[5] != ELF_DATA_LE) {
-        serial_printf("[elf] ELF must be 64-bit little-endian\n");
-        goto fail;
-    }
-
-    if (hdr.e_type != ET_EXEC && hdr.e_type != ET_DYN) {
-        serial_printf("[elf] ELF must be executable (ET_EXEC) or PIE (ET_DYN), got %d\n",
-                      hdr.e_type);
-        goto fail;
-    }
-
-    if (hdr.e_machine != EM_X86_64) {
-        serial_printf("[elf] ELF must be x86-64\n");
-        goto fail;
-    }
-
-    /* PIE (ET_DYN, e.g. musl static-pie / -pie) loads with a fixed bias.
-     * Phase 1: no ASLR, deterministic base for debuggability. */
-    uint64_t load_bias = (hdr.e_type == ET_DYN) ? ELF_PIE_BASE : 0;
-    if (hdr.e_entry >= ELF_USER_ADDRESS_LIMIT - load_bias) {
-        serial_puts("[elf] Entry point is outside user address space\n");
-        goto fail;
-    }
-
-    if (!hdr.e_phnum || hdr.e_phentsize < sizeof(elf64_phdr_t)) {
-        serial_puts("[elf] Invalid program header table bounds or entry size\n");
-        goto fail;
-    }
-    if (hdr.e_phoff > file_stat.size ||
-        hdr.e_phnum > (file_stat.size - hdr.e_phoff) / hdr.e_phentsize) {
-        serial_puts("[elf] Program header table exceeds file bounds\n");
-        goto fail;
-    }
-    uint64_t entry = hdr.e_entry + load_bias;
-
-    serial_printf("[elf] Loading %s: entry=0x%lx (%s, bias=0x%lx), %d program headers\n",
-                  path, entry,
-                  hdr.e_type == ET_DYN ? "PIE" : "EXEC",
-                  load_bias, hdr.e_phnum);
-
-    /* Ensure task is in user mode with a page table */
-    if (task->ring != 3 || !task->page_table) {
-        serial_printf("[elf] Task must be in user mode with page table\n");
-        goto fail;
-    }
-
-    /* Track highest mapped address for brk init + AT_PHDR auxv */
-    uint64_t load_end = 0;
-    uint64_t phdr_vaddr = 0;
-    int entry_is_executable = 0;
-
-    /* Load PT_LOAD segments (plus musl-relevant notes) */
-    for (uint32_t i = 0; i < hdr.e_phnum; i++) {
-        /* Read program header directly from file */
-        uint64_t phdr_off = hdr.e_phoff + (i * hdr.e_phentsize);
-        if (btrfs_seek(fd, phdr_off) != 0) {
-            serial_printf("[elf] Seek to PHDR failed at off=%lu\n", phdr_off);
-            goto fail;
-        }
-        elf64_phdr_t phdr;
-        if (btrfs_read(fd, &phdr, sizeof(elf64_phdr_t)) < (int)sizeof(elf64_phdr_t)) {
-            serial_puts("[elf] Failed to read program header\n");
-            goto fail;
-        }
-
-        if (phdr.p_type == PT_INTERP) {
-            /* Dynamic binary: record interpreter path for ld.so.
-             * Phase 1: static musl works; dynamic needs user_prog/ldso. */
-            char interp[128];
-            memset(interp, 0, sizeof(interp));
-            uint64_t n = phdr.p_filesz < sizeof(interp) - 1 ? phdr.p_filesz : sizeof(interp) - 1;
-            if (btrfs_seek(fd, phdr.p_offset) == 0 &&
-                btrfs_read(fd, interp, (uint32_t)n) == (int)n) {
-                serial_printf("[elf] PT_INTERP: %s (dynamic linking required)\n", interp);
-            } else {
-                serial_puts("[elf] PT_INTERP present (unreadable path)\n");
-            }
-            continue;
-        }
-
-        if (phdr.p_type == PT_TLS) {
-            /* musl uses TLS (FS base via arch_prctl). Phase 1: log; the
-             * runtime sets FS via sys_arch_prctl after _start. */
-            serial_printf("[elf] PT_TLS: vaddr=0x%lx, filesz=%lu, memsz=%lu\n",
-                          phdr.p_vaddr + load_bias, phdr.p_filesz, phdr.p_memsz);
-            continue;
-        }
-
-        if (phdr.p_type == PT_GNU_STACK) {
-            serial_puts("[elf] PT_GNU_STACK noted\n");
-            continue;
-        }
-
-        if (phdr.p_type != PT_LOAD) {
-            continue; /* Skip other non-loadable segments */
-        }
-        /* Sanity: filesz should not exceed memsz */
-        if (phdr.p_filesz > phdr.p_memsz) {
-            serial_puts("[elf] Program header filesz > memsz\n");
-            goto fail;
-        }
-        if ((phdr.p_flags & 3) == 3) {
-            serial_puts("[elf] Rejecting writable+executable segment (W^X)\n");
-            goto fail;
-        }
-        if (phdr.p_filesz > file_stat.size || phdr.p_offset > file_stat.size - phdr.p_filesz ||
-            phdr.p_filesz > 0x7FFFFFFFULL) {
-            serial_puts("[elf] PT_LOAD file range exceeds file bounds\n");
-            goto fail;
-        }
-
-        if (phdr.p_vaddr >= ELF_USER_ADDRESS_LIMIT - load_bias) {
-            serial_puts("[elf] PT_LOAD address overflows user address space\n");
-            goto fail;
-        }
-        uint64_t seg_vaddr = phdr.p_vaddr + load_bias;
-        if (!elf_user_segment_range_valid(seg_vaddr, phdr.p_memsz)) {
-            serial_puts("[elf] PT_LOAD range overlaps kernel or leaves user space\n");
-            goto fail;
-        }
-        if ((phdr.p_flags & 1) && phdr.p_memsz != 0 &&
-            entry >= seg_vaddr && entry - seg_vaddr < phdr.p_memsz) {
-            entry_is_executable = 1;
-        }
-        serial_printf("[elf] Loading segment %d: vaddr=0x%lx, filesz=%lu, memsz=%lu\n",
-                      i, seg_vaddr, phdr.p_filesz, phdr.p_memsz);
-
-        /* Map pages for segment */
-        uint64_t flags = PTE_PRESENT | PTE_USER | ((phdr.p_flags & 2) ? PTE_WRITE : 0);
-        /* Enforce DEP: mark non-executable segments with NX */
-        if ((phdr.p_flags & 1) == 0) { /* PF_X not set */
-            flags |= PAGE_NX;
-        }
-        uint64_t vstart = seg_vaddr & ~0xFFFULL;
-        uint64_t vend = (seg_vaddr + phdr.p_memsz + 0xFFFULL) & ~0xFFFULL;
-        for (uint64_t va = vstart; va < vend; va += 4096ULL) {
-            if (vmm_is_user_accessible((page_table_t*)task->page_table, va)) {
-                serial_puts("[elf] PT_LOAD segments overlap an existing user page\n");
-                goto fail;
-            }
-            uint64_t paddr = paging_alloc_frame();
-            if (!paddr) { serial_puts("[elf] OOM mapping segment\n"); goto fail; }
-            if (vmm_map_page((page_table_t*)task->page_table, va, paddr, flags) != 0) {
-                if (paging_free_frame(paddr) != 0) {
-                    serial_puts("[elf] Failed to release unmapped segment frame\n");
-                }
-                serial_puts("[elf] vmm_map_page failed\n"); goto fail;
-            }
-            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
-        }
-
-        /* Load file data */
-        if (phdr.p_filesz > 0) {
-            if (btrfs_seek(fd, phdr.p_offset) != 0) {
-                serial_puts("[elf] Seek to segment offset failed\n"); goto fail;
-            }
-            uint8_t* seg = (uint8_t*)malloc((size_t)phdr.p_filesz);
-            if (!seg) { serial_puts("[elf] OOM for segment buffer\n"); goto fail; }
-            int n = btrfs_read(fd, seg, (uint32_t)phdr.p_filesz);
-            if (n < (int)phdr.p_filesz) { free(seg); serial_puts("[elf] Segment read short\n"); goto fail; }
-            if (copy_to_address_space((page_table_t*)task->page_table,
-                                      seg_vaddr, seg, (size_t)phdr.p_filesz) != 0) {
-                free(seg);
-                serial_puts("[elf] Failed to copy segment into address space\n");
-                goto fail;
-            }
-            free(seg);
-        }
-        /* BSS is already zero due to memset above */
-
-        uint64_t seg_end = seg_vaddr + phdr.p_memsz;
-        if (seg_end > load_end) load_end = seg_end;
-        if (phdr.p_offset <= hdr.e_phoff && hdr.e_phoff < phdr.p_offset + phdr.p_filesz) {
-            phdr_vaddr = seg_vaddr + (hdr.e_phoff - phdr.p_offset);
-        }
-    }
-
-    if (!entry_is_executable) {
-        serial_puts("[elf] Entry point is not in an executable PT_LOAD segment\n");
-        goto fail;
-    }
-
-    /* Init musl brk: first page-aligned address after loaded image. */
-    {
-        uint64_t brk = (load_end + 4095) & ~4095ULL;
-        if (brk < 0x800000ULL) brk = 0x800000ULL; /* keep clear of 0x400000 image */
-        task->brk_base = brk;
-        task->brk_current = brk;
-        task->fs_base = 0;
-        task->tid_address = NULL;
-    }
-
-    /* Stash PHDR location for AUXV setup in elf_load_with_args. */
-    task->context.r10 = phdr_vaddr;       /* temp carrier: AT_PHDR */
-    task->context.r11 = hdr.e_phnum;      /* temp carrier: AT_PHNUM */
-    task->context.r12 = hdr.e_phentsize;  /* temp carrier: AT_PHENT */
-
-    *entry_out = entry;
-    task_set_entry(task, (void (*)(void))entry);
-    serial_printf("[elf] ELF load complete; entry point set to 0x%lx\n", entry);
-    btrfs_close_file(fd);
-    return 0;
-
-fail:
-    btrfs_close_file(fd);
-    return -1;
+    if (!path || !task || !entry_out) return -1;
+    uint8_t* image = NULL;
+    size_t image_size = 0;
+    if (elf_read_image(path, &image, &image_size) != 0) return -1;
+    int rc = elf_load_from_memory(image, image_size, task, entry_out);
+    free(image);
+    return rc;
 }
 
 /* ============================================================
@@ -671,6 +474,34 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
     if (!elf_program_header_table_valid(hdr, size)) {
         serial_puts("[elf] Invalid program header table bounds or entry size\n");
         return -1;
+    }
+
+    /* Locate PT_INTERP before mapping anything. A dynamic executable must
+     * never run before its interpreter has relocated it. */
+    char interp_path[128];
+    interp_path[0] = '\0';
+    int dynamic_interp = 0;
+    for (uint32_t i = 0; i < hdr->e_phnum; i++) {
+        uint64_t phdr_off = hdr->e_phoff + (uint64_t)i * hdr->e_phentsize;
+        if (phdr_off + sizeof(elf64_phdr_t) > size) {
+            serial_puts("[elf] Program header beyond buffer\n");
+            return -1;
+        }
+        const elf64_phdr_t* ph = (const elf64_phdr_t*)(buf + phdr_off);
+        if (ph->p_type != PT_INTERP) continue;
+        if (ph->p_filesz == 0 || ph->p_filesz >= sizeof(interp_path) ||
+            ph->p_offset > size || ph->p_filesz > size - ph->p_offset) {
+            serial_puts("[elf] Invalid PT_INTERP range\n");
+            return -1;
+        }
+        memcpy(interp_path, buf + ph->p_offset, (size_t)ph->p_filesz);
+        interp_path[ph->p_filesz] = '\0';
+        if (interp_path[0] != '/') {
+            serial_puts("[elf] PT_INTERP must be an absolute path\n");
+            return -1;
+        }
+        dynamic_interp = 1;
+        break;
     }
 
     /* PIE (ET_DYN) loads with a fixed bias */
@@ -806,13 +637,39 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
         }
     }
 
-    /* Relocate the intentionally supported self-contained ET_DYN subset.
-     * Symbol imports and DT_NEEDED libraries are handled by the U1 runtime
-     * linker; this kernel bootstrap applies only architecture-relative RELA
-     * entries, which are sufficient for no-dependency PIE images. */
-    if (elf_apply_pie_relative_relocations(
-            hdr, buf, size, (page_table_t*)task->page_table, load_bias) != 0) {
-        return -1;
+    /* A self-contained ET_DYN gets its architecture-relative RELA entries
+     * applied here. A dynamic image defers every relocation (including
+     * DT_NEEDED and PLT entries) to the PT_INTERP, which runs in user space
+     * and uses dlopen/dlsym. */
+    uint64_t main_entry = entry;
+    uint64_t start_entry = entry;
+    if (dynamic_interp) {
+        if (dynlink_register_main(task, load_bias, buf, size) != 0) {
+            serial_puts("[elf] Failed to register dynamic executable\n");
+            return -1;
+        }
+        uint64_t interp_entry = 0;
+        uint64_t interp_base = 0;
+        if (dynlink_map_interpreter(task, interp_path, &interp_entry,
+                                    &interp_base) != 0) {
+            serial_printf("[elf] Failed to map PT_INTERP %s\n", interp_path);
+            return -1;
+        }
+        start_entry = interp_entry;
+        task->context.r13 = interp_base;  /* AT_BASE */
+        task->context.r14 = main_entry;   /* AT_ENTRY */
+        task->context.r15 = load_bias;    /* AT_NOVAT_MAIN_BASE */
+        serial_printf("[elf] dynamic image: main=0x%lx interp=%s base=0x%lx entry=0x%lx\n",
+                      main_entry, interp_path, interp_base, interp_entry);
+    } else {
+        if (elf_apply_pie_relative_relocations(
+                hdr, buf, size, (page_table_t*)task->page_table,
+                load_bias) != 0) {
+            return -1;
+        }
+        task->context.r13 = 0;
+        task->context.r14 = main_entry;
+        task->context.r15 = 0;
     }
 
     if (!entry_is_executable) {
@@ -835,11 +692,11 @@ int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* 
     task->context.r11 = hdr->e_phnum;     /* temp carrier: AT_PHNUM */
     task->context.r12 = hdr->e_phentsize; /* temp carrier: AT_PHENT */
 
-    *entry_out = entry;
-    task_set_entry(task, (void (*)(void))entry);
+    *entry_out = start_entry;
+    task_set_entry(task, (void (*)(void))start_entry);
     serial_puts("[elf] ELF load from memory complete; entry set to 0x");
     for (int i = 60; i >= 0; i -= 4) {
-        uint8_t nib = (uint8_t)((entry >> i) & 0xF);
+        uint8_t nib = (uint8_t)((start_entry >> i) & 0xF);
         serial_putc(nib < 10 ? '0' + nib : 'a' + nib - 10);
     }
     serial_puts("\n");
@@ -1076,7 +933,7 @@ static int elf_setup_stack_args(task_t* task, uint64_t entry, int argc,
     }
 
     const uint64_t stack_base = 0x7FFF0000ULL;
-    const uint64_t auxv_bytes = 10 * 16;
+    const uint64_t auxv_bytes = 12 * 16;
     uint64_t total = 8 + argv_bytes + envp_bytes + auxv_bytes + strings_size;
     total = (total + 15) & ~15ULL; /* keep rsp 16-byte aligned for musl movaps */
 
@@ -1178,16 +1035,22 @@ static int elf_setup_stack_args(task_t* task, uint64_t entry, int argc,
         return -1;
     }
 
-    /* auxv: minimal Linux-compatible set for musl */
+    /* auxv: minimal Linux-compatible set for musl plus the interpreter and
+     * main-executable bias used by the U1 runtime linker. */
     uint64_t phdr = task->context.r10;
     uint64_t phnum = task->context.r11;
     uint64_t phent = task->context.r12;
+    uint64_t interp_base = task->context.r13;
+    uint64_t main_entry = task->context.r14 ? task->context.r14 : entry;
+    uint64_t main_bias = task->context.r15;
     int ai = 0;
-    elf_auxv_t auxv[10];
+    elf_auxv_t auxv[12];
     auxv[ai].a_type = AT_PHDR;   auxv[ai++].a_val = phdr;
     auxv[ai].a_type = AT_PHENT;  auxv[ai++].a_val = phent;
     auxv[ai].a_type = AT_PHNUM;  auxv[ai++].a_val = phnum;
-    auxv[ai].a_type = AT_ENTRY;  auxv[ai++].a_val = entry;
+    auxv[ai].a_type = AT_ENTRY;  auxv[ai++].a_val = main_entry;
+    auxv[ai].a_type = AT_BASE;   auxv[ai++].a_val = interp_base;
+    auxv[ai].a_type = AT_NOVAT_MAIN_BASE; auxv[ai++].a_val = main_bias;
     auxv[ai].a_type = AT_UID;    auxv[ai++].a_val = task->uid;
     auxv[ai].a_type = AT_EUID;   auxv[ai++].a_val = task->uid;
     auxv[ai].a_type = AT_GID;    auxv[ai++].a_val = task->gid;
@@ -1203,6 +1066,9 @@ static int elf_setup_stack_args(task_t* task, uint64_t entry, int argc,
     task->context.r10 = 0;
     task->context.r11 = 0;
     task->context.r12 = 0;
+    task->context.r13 = 0;
+    task->context.r14 = 0;
+    task->context.r15 = 0;
 
     /* Legacy register ABI plus the Linux-style stack image. */
     task_set_args(task, argc, argv_array);

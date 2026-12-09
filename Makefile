@@ -277,7 +277,7 @@ DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c
 	$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c $(DRIVERS_DIR)/nvme.c $(DRIVERS_DIR)/storagetest.c \
 	$(DRIVERS_DIR)/xhci.c $(DRIVERS_DIR)/usbhid.c $(DRIVERS_DIR)/usbmsc.c \
 	$(DRIVERS_DIR)/usbtest.c
-EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
+EXEC_SRCS := $(EXEC_DIR)/elf.c $(EXEC_DIR)/dynlink.c $(EXEC_DIR)/usermode.c $(EXEC_DIR)/prog_archive.c
 LIB_SRCS := $(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/panic.c $(LIB_DIR)/string.c \
 	$(LIB_DIR)/libc.c
 INIT_SRCS := $(INIT_DIR)/kernel.c
@@ -319,24 +319,23 @@ USER_ARCHIVE_O := $(BUILD_DIR)/user_prog_archive.o
 USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
-ifeq ($(U2_TEST),1)
+ifeq ($(U1_TEST),1)
+PACKAGED_USER_PROGS := dynhello dynprog dltest shmtest ld.so libtest.so
+else ifeq ($(U2_TEST),1)
 PACKAGED_USER_PROGS := persist_init editor fileutil
 else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 endif
-ifeq ($(U1_TEST),1)
-PACKAGED_USER_PROGS += dynhello
-endif
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
-# The normal image embeds hello; the test profiles embed their own program so
-# the kernel has no unused user image.
+# The normal image loads /bin/hello from the embedded program archive. Memory
+# and scheduler profiles embed their dedicated fault-injection program.
 ifeq ($(MEMORY_TEST),1)
 EMBED_OBJECTS := $(MTEST_EMBED_O)
 else ifeq ($(SCHEDULER_TEST),1)
 EMBED_OBJECTS := $(STEST_EMBED_O)
 else
-EMBED_OBJECTS := $(HELLO_EMBED_O)
+EMBED_OBJECTS :=
 endif
 
 ifeq ($(MINIMAL),1)
@@ -383,7 +382,8 @@ $(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
 
 $(USER_ARCHIVE_BIN): $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
 	@echo "[USER] Building packaged static user programs"
-	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' all
+	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' \
+	  U1_TEST='$(U1_TEST)' all
 	@set -e; \
 	 set --; \
 	 for prog in $(PACKAGED_USER_PROGS); do \

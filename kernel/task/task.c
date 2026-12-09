@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <drivers/serial.h>
 #include <task/task.h>
+#include <exec/dynlink.h>
 #include <arch/x86_64/syscall.h>
 #include <arch/x86_64/pic.h>
 #include <arch/x86_64/tss.h>
@@ -133,6 +134,7 @@ void task_delete(uint32_t pid) {
         if (prev) prev->next = task->next;
     }
     if (task_tail == task) task_tail = prev;
+    dynlink_forget_task(task);
     if (task->page_table) {
         vmm_destroy_page_table((page_table_t*)task->page_table);
         task->page_table = NULL;

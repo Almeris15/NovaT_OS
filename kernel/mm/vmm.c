@@ -574,6 +574,15 @@ int vmm_protect_user_page(page_table_t* pt, uint64_t vaddr, uint64_t flags) {
     return 0;
 }
 
+int vmm_mark_page_shared(page_table_t* pt, uint64_t vaddr) {
+    if (!pt || (vaddr & 0xFFFULL)) return -1;
+    uint64_t* leaf = vmm_user_leaf_entry(pt, vaddr, 0);
+    if (!leaf || !(*leaf & PTE_PRESENT)) return -1;
+    *leaf &= ~PTE_OWNED;
+    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
+    return 0;
+}
+
 /* Split a 2MB huge page at vaddr into 512 4KB pages in the given page table.
  * The bootloader may identity-map low addresses as huge pages without
  * PTE_USER, which blocks user-mode access after iretq to ring 3.

@@ -56,6 +56,7 @@ typedef struct {
 #define AT_PHDR 3
 #define AT_PHENT 4
 #define AT_PHNUM 5
+#define AT_BASE 7
 #define AT_ENTRY 9
 #define AT_UID 11
 #define AT_EUID 12

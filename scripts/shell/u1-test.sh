@@ -76,6 +76,44 @@ send_command() {
 }
 
 wait_marker '[shell] ready'
-send_command 'exec /bin/dynhello'
-wait_marker '[U1] dynamic PIE relocation PASS'
-echo "[u1-test] PASS: ET_DYN relative relocation executed"
+
+# Wait for a marker that appears after a known serial-log byte offset. This
+# keeps repeated "nova:" prompts from satisfying a later wait.
+wait_after() {
+  local marker="$1" start="$2" deadline=$((SECONDS + 120))
+  while (( SECONDS < deadline )); do
+    if tail -c +$((start + 1)) "$serial_log" 2>/dev/null | grep -Fq "$marker"; then
+      return 0
+    fi
+    if ! kill -0 "$qemu_pid" 2>/dev/null; then
+      echo "[u1-test] QEMU exited waiting for $marker" >&2
+      tail -n 80 "$serial_log" >&2 || true
+      exit 1
+    fi
+    sleep 0.1
+  done
+  echo "[u1-test] timed out waiting for $marker" >&2
+  tail -n 100 "$serial_log" >&2 || true
+  exit 1
+}
+
+run_program() {
+  local path="$1" marker="$2" label="$3"
+  local offset
+  offset=$(stat -c%s "$serial_log")
+  send_command "exec $path"
+  wait_after "$marker" "$offset"
+  wait_after 'nova:' "$offset"
+  echo "[u1-test] PASS: $label"
+}
+
+wait_after 'nova:' 0
+run_program '/bin/dynhello' '[U1] dynamic PIE relocation PASS' \
+  'ET_DYN relative relocation executed'
+run_program '/bin/dynprog' '[U1] DT_NEEDED via ld.so PASS' \
+  'PT_INTERP + DT_NEEDED through ld.so'
+run_program '/bin/dltest' '[U1] dlopen/dlsym/dlclose PASS' \
+  'dlopen/dlsym/dlclose'
+run_program '/bin/shmtest' '[U1] file-backed MAP_SHARED PASS' \
+  'file-backed MAP_SHARED'
+echo "[u1-test] PASS: U1 dynamic linking gate complete"

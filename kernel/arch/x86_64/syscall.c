@@ -7,6 +7,7 @@
 #include <fs/btrfs.h>
 #include <fs/devfs.h>
 #include <exec/elf.h>
+#include <exec/dynlink.h>
 #include <mm/vmm.h>
 #include <mm/heap.h>
 #include <lib/string.h>
@@ -228,6 +229,9 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         
         case SYS_MUNMAP:
             return sys_munmap((void*)arg1, arg2);
+
+        case SYS_MSYNC:
+            return sys_msync((void*)arg1, arg2, (int)arg3);
         
         case SYS_SETSID:
             return sys_setsid();
@@ -565,6 +569,9 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
                            int envc, const char** envp) {
     task_t* t = task_current();
     if (!t) return -1;
+    /* A new image replaces the task's dynamic-linker registry. The old page
+     * table may survive for the shell, but its dynamic objects do not. */
+    dynlink_forget_task(t);
     uint64_t flags = exec_enter_critical();
     /* A rejected image must leave the caller runnable: task_set_usermode
      * replaces the address space before the ELF is validated, so keep the old
@@ -722,9 +729,122 @@ int sys_pipe(int* fds) {
     return 0;
 }
 
-/* mmap implementation - simplified for anonymous mappings (MAP_ANONYMOUS) */
-void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset) {
-    if (!(flags & MAP_ANONYMOUS) || fd != -1 || offset != 0) return MAP_FAILED;
+/* ============ File-backed MAP_SHARED support ============ */
+
+#define MMAP_FILE_PAGES 64
+
+typedef struct {
+    int in_use;
+    char path[SYSCALL_PATH_MAX];
+    uint64_t file_offset;
+    uint64_t paddr;
+    int refcount;
+    int writable;
+} mmap_file_page_t;
+
+static mmap_file_page_t mmap_file_pages[MMAP_FILE_PAGES];
+
+static mmap_file_page_t* mmap_file_find(const char* path,
+                                        uint64_t file_offset) {
+    for (int i = 0; i < MMAP_FILE_PAGES; i++) {
+        mmap_file_page_t* page = &mmap_file_pages[i];
+        if (page->in_use && page->file_offset == file_offset &&
+            strcmp(page->path, path) == 0) return page;
+    }
+    return NULL;
+}
+
+static mmap_file_page_t* mmap_file_add(const char* path, uint64_t file_offset,
+                                       uint64_t paddr, int writable) {
+    for (int i = 0; i < MMAP_FILE_PAGES; i++) {
+        mmap_file_page_t* page = &mmap_file_pages[i];
+        if (page->in_use) continue;
+        memset(page, 0, sizeof(*page));
+        page->in_use = 1;
+        strlcpy(page->path, path, sizeof(page->path));
+        page->file_offset = file_offset;
+        page->paddr = paddr;
+        page->refcount = 1;
+        page->writable = writable;
+        return page;
+    }
+    return NULL;
+}
+
+static int mmap_flush_page(mmap_file_page_t* page) {
+    if (!page || !page->in_use || !page->writable) return 0;
+    int fd = vfs_open_mode(page->path, 2);
+    if (fd < 0) {
+        serial_printf("[mmap] cannot reopen %s to flush\n", page->path);
+        return -1;
+    }
+    int written = vfs_pwrite(fd, (const void*)(page->paddr + KERNEL_BASE),
+                             4096, page->file_offset);
+    vfs_close(fd);
+    if (written != 4096) {
+        serial_printf("[mmap] short flush for %s at 0x%lx\n",
+                      page->path, page->file_offset);
+        return -1;
+    }
+    return 0;
+}
+
+static void mmap_release_file_page(mmap_file_page_t* page) {
+    if (!page || !page->in_use) return;
+    if (page->refcount > 1) {
+        page->refcount--;
+        return;
+    }
+    mmap_flush_page(page);
+    if (paging_free_frame(page->paddr) != 0) {
+        serial_puts("[mmap] failed to release shared file frame\n");
+    }
+    memset(page, 0, sizeof(*page));
+}
+
+/* Unmap path used by munmap and rollback: if the page aliases a shared file
+ * frame, drop that reference (flushing when it was writable) before the page
+ * table entry disappears. */
+static void mmap_release_page_at(page_table_t* pt, uint64_t vaddr) {
+    uint64_t phys = vmm_get_physical(pt, vaddr) & 0x000FFFFFFFFFF000ULL;
+    if (!phys) return;
+    for (int i = 0; i < MMAP_FILE_PAGES; i++) {
+        if (mmap_file_pages[i].in_use &&
+            mmap_file_pages[i].paddr == phys) {
+            mmap_release_file_page(&mmap_file_pages[i]);
+            return;
+        }
+    }
+}
+
+static int mmap_find_free_vaddr(page_table_t* pt, uint64_t page_len,
+                                uint64_t* out) {
+    static uint64_t mmap_hint = 0x000040000000; /* 4GB */
+    uint64_t candidate = (mmap_hint + 4095) & ~4095ULL;
+    for (;;) {
+        if (candidate >= 0x0000800000000000ULL ||
+            page_len > 0x0000800000000000ULL - candidate) return -1;
+        int available = 1;
+        for (uint64_t offset = 0; offset < page_len; offset += 4096) {
+            if (vmm_get_physical(pt, candidate + offset) != 0) {
+                candidate += offset + 4096;
+                available = 0;
+                break;
+            }
+        }
+        if (available) break;
+    }
+    *out = candidate;
+    mmap_hint = candidate + page_len;
+    return 0;
+}
+
+/* mmap: anonymous mappings allocate zeroed frames; file-backed MAP_SHARED
+ * mappings share one physical frame per (path, page offset) and write changes
+ * back on msync/munmap. Executable and writable at once stays rejected. */
+void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
+               int64_t offset) {
+    const int file_backed = (flags & MAP_ANONYMOUS) == 0;
 
     /* Enforce user W^X: a writable page must not also be executable. */
     if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) {
@@ -734,15 +854,35 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t of
 
     if (len == 0 || len > UINT64_MAX - 4095 ||
         ((flags & MAP_FIXED) && !addr)) return MAP_FAILED;
-    
+
     /* Align length to page size */
     uint64_t page_len = (len + 4095) & ~4095ULL;
     if (page_len == 0) return MAP_FAILED;
 
+    char file_path[SYSCALL_PATH_MAX];
+    uint64_t file_size = 0;
+    if (file_backed) {
+        if (!(flags & MAP_SHARED) || (flags & MAP_PRIVATE) ||
+            fd < 0 || offset < 0 || (offset & 4095) != 0) {
+            serial_puts("[mmap] only file-backed MAP_SHARED is supported\n");
+            return MAP_FAILED;
+        }
+        if ((prot & PROT_WRITE) && !vfs_fd_is_writable(fd)) {
+            serial_puts("[mmap] writable mapping needs a writable fd\n");
+            return MAP_FAILED;
+        }
+        vfs_stat_t st;
+        if (vfs_fd_path(fd, file_path, sizeof(file_path)) != 0 ||
+            vfs_fstat(fd, &st) != 0) return MAP_FAILED;
+        file_size = st.size;
+    } else if (fd != -1 || offset != 0) {
+        return MAP_FAILED;
+    }
+
     task_t* current = task_current();
     if (!current || !current->page_table) return MAP_FAILED;
     page_table_t* pt = (page_table_t*)current->page_table;
-    
+
     /* Determine virtual address */
     uint64_t vaddr;
     if (addr && (flags & MAP_FIXED)) {
@@ -755,84 +895,147 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t of
         for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
             if (vmm_get_physical(pt, v) != 0) return MAP_FAILED;
         }
-    } else {
-        /* Find free virtual address space in user region (simple bump allocator) */
-        /* Start searching from a reasonable user-space address */
-        static uint64_t mmap_hint = 0x000040000000; /* 4GB */
-        uint64_t candidate = (mmap_hint + 4095) & ~4095ULL;
-        for (;;) {
-            if (candidate >= 0x0000800000000000ULL ||
-                page_len > 0x0000800000000000ULL - candidate) {
-                return MAP_FAILED;
-            }
-            int available = 1;
-            for (uint64_t offset = 0; offset < page_len; offset += 4096) {
-                if (vmm_get_physical(pt, candidate + offset) != 0) {
-                    candidate += offset + 4096;
-                    available = 0;
-                    break;
-                }
-            }
-            if (available) break;
-        }
-        vaddr = candidate;
-        mmap_hint = vaddr + page_len;
+    } else if (mmap_find_free_vaddr(pt, page_len, &vaddr) != 0) {
+        return MAP_FAILED;
     }
-    
+
     /* Determine page protection flags */
     uint64_t pte_flags = PTE_PRESENT | PTE_USER;
     if (prot & PROT_WRITE) pte_flags |= PTE_WRITE;
-    if (!(prot & PROT_EXEC)) pte_flags |= (1ULL << 63); /* NX bit */
-    
-    /* Allocate and map pages */
-    for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
-        uint64_t paddr = paging_alloc_frame();
-        if (!paddr) {
-            /* Rollback on failure */
-            for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
-                vmm_unmap_page(pt, rollback);
+    if (!(prot & PROT_EXEC)) pte_flags |= PAGE_NX;
+
+    uint64_t v = vaddr;
+    for (; v < vaddr + page_len; v += 4096) {
+        uint64_t paddr = 0;
+        mmap_file_page_t* file_page = NULL;
+        int new_file_page = 0;
+
+        if (file_backed) {
+            uint64_t file_offset = (uint64_t)offset + (v - vaddr);
+            file_page = mmap_file_find(file_path, file_offset);
+            if (file_page) {
+                paddr = file_page->paddr;
+                file_page->refcount++;
+                if (prot & PROT_WRITE) file_page->writable = 1;
+            } else {
+                paddr = paging_alloc_frame();
+                if (!paddr) goto rollback;
+                memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+                if (file_offset < file_size) {
+                    uint64_t want = file_size - file_offset;
+                    if (want > 4096) want = 4096;
+                    int n = vfs_pread(fd, (void*)(paddr + KERNEL_BASE),
+                                      (uint32_t)want, file_offset);
+                    if (n != (int)want) {
+                        paging_free_frame(paddr);
+                        goto rollback;
+                    }
+                }
+                file_page = mmap_file_add(file_path, file_offset, paddr,
+                                          (prot & PROT_WRITE) != 0);
+                if (!file_page) {
+                    paging_free_frame(paddr);
+                    goto rollback;
+                }
+                new_file_page = 1;
             }
-            return MAP_FAILED;
+        } else {
+            paddr = paging_alloc_frame();
+            if (!paddr) goto rollback;
+            memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
+
         if (vmm_map_page(pt, v, paddr, pte_flags) != 0) {
-            if (paging_free_frame(paddr) != 0) {
+            if (file_backed) {
+                if (new_file_page) {
+                    mmap_release_file_page(mmap_file_find(
+                        file_path, (uint64_t)offset + (v - vaddr)));
+                } else {
+                    mmap_release_file_page(file_page);
+                }
+            } else if (paging_free_frame(paddr) != 0) {
                 serial_puts("[syscall] Failed to release unmapped mmap frame\n");
             }
-            /* Rollback */
-            for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
-                vmm_unmap_page(pt, rollback);
-            }
-            return MAP_FAILED;
+            goto rollback;
         }
-        memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+        if (file_backed &&
+            vmm_mark_page_shared(pt, v) != 0) {
+            /* The page is mapped but is not registered as shared; drop it
+             * before rolling back so no owned frame is leaked. */
+            mmap_release_page_at(pt, v);
+            vmm_unmap_page(pt, v);
+            v += 4096;
+            goto rollback;
+        }
     }
-    
+
     return (void*)vaddr;
+
+rollback:
+    for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
+        if (file_backed) mmap_release_page_at(pt, rollback);
+        vmm_unmap_page(pt, rollback);
+    }
+    return MAP_FAILED;
 }
 
 int sys_munmap(void* addr, uint64_t len) {
     if (!addr || len == 0) return -1;
-    
+
     uint64_t vaddr = (uint64_t)addr;
     if (vaddr >= 0x0000800000000000ULL ||
         len > 0x0000800000000000ULL - vaddr ||
         len > UINT64_MAX - vaddr - 4095) return -1;
-    
+
     /* Align to page boundaries */
     uint64_t start = vaddr & ~4095ULL;
     uint64_t end = (vaddr + len + 4095) & ~4095ULL;
-    
+
     task_t* current = task_current();
     if (!current || !current->page_table) return -1;
-    
+
     page_table_t* pt = (page_table_t*)current->page_table;
-    
+
     for (uint64_t v = start; v < end; v += 4096) {
         if (vmm_is_user_accessible(pt, v)) {
+            mmap_release_page_at(pt, v);
             vmm_unmap_page(pt, v);
         }
     }
-    
+
+    return 0;
+}
+
+/* Write back dirty MAP_SHARED pages in the range. The filesystem commits
+ * synchronously, so a successful flush is durable when the fd write returns. */
+int sys_msync(void* addr, uint64_t len, int flags) {
+    (void)flags;
+    if (!addr || len == 0) return -1;
+
+    uint64_t vaddr = (uint64_t)addr;
+    if (vaddr >= 0x0000800000000000ULL ||
+        len > 0x0000800000000000ULL - vaddr ||
+        len > UINT64_MAX - vaddr - 4095) return -1;
+
+    uint64_t start = vaddr & ~4095ULL;
+    uint64_t end = (vaddr + len + 4095) & ~4095ULL;
+
+    task_t* current = task_current();
+    if (!current || !current->page_table) return -1;
+    page_table_t* pt = (page_table_t*)current->page_table;
+
+    for (uint64_t v = start; v < end; v += 4096) {
+        uint64_t phys = vmm_get_physical(pt, v) & 0x000FFFFFFFFFF000ULL;
+        if (!phys) continue;
+        for (int i = 0; i < MMAP_FILE_PAGES; i++) {
+            if (mmap_file_pages[i].in_use &&
+                mmap_file_pages[i].paddr == phys) {
+                if (mmap_flush_page(&mmap_file_pages[i]) != 0) return -1;
+                break;
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -970,27 +1173,24 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
 }
 
 void* sys_dlopen(const char* filename, int flags) {
-    (void)flags;
     if (!filename) return NULL;
-    
-    serial_printf("[syscall] dlopen: %s\n", filename);
-    
-    /* For now, return NULL (not fully implemented) */
-    return NULL;
+    char path[SYSCALL_PATH_MAX];
+    strlcpy(path, filename, sizeof(path));
+    serial_printf("[syscall] dlopen: %s\n", path);
+    return dynlink_open(task_current(), path, flags);
 }
 
 void* sys_dlsym(void* handle, const char* symbol) {
-    if (!handle || !symbol) return NULL;
-    
-    serial_printf("[syscall] dlsym: handle=%p, symbol=%s\n", handle, symbol);
-    
-    return dlsym(handle, symbol);
+    if (!symbol) return NULL;
+    char name[SYSCALL_PATH_MAX];
+    strlcpy(name, symbol, sizeof(name));
+    serial_printf("[syscall] dlsym: handle=%p, symbol=%s\n", handle, name);
+    return dynlink_sym(task_current(), handle, name);
 }
 
 int sys_dlclose(void* handle) {
-    (void)handle;
     serial_puts("[syscall] dlclose\n");
-    return 0;
+    return dynlink_close(task_current(), handle);
 }
 
 /* ============ Capability IPC Syscalls ============ */

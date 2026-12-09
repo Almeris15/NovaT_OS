@@ -94,6 +94,8 @@ typedef struct {
 #define SYS_RENAME 63
 #define SYS_MKDIR  64
 #define SYS_FSYNC  65
+/* File-backed shared mappings: flush a range of a MAP_SHARED mapping. */
+#define SYS_MSYNC  66
 
 /* arch_prctl codes (Linux-compatible for musl TLS) */
 #define ARCH_SET_FS 0x1002
@@ -158,6 +160,7 @@ int sys_signal(int signum, void* handler, void* trampoline);
 int sys_pipe(int* fds);
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset);
 int sys_munmap(void* addr, uint64_t len);
+int sys_msync(void* addr, uint64_t len, int flags);
 
 /* Job control syscalls */
 uint32_t sys_setsid(void);

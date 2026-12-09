@@ -15,6 +15,7 @@ AS = nasm
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
+U1_TEST ?= 0
 PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test persist_init timecheck
 
 .PHONY: mkdirs
@@ -24,7 +25,12 @@ mkdirs:
 
 .PHONY: all clean
 
-all: $(PROGRAMS) $(BUILD_DIR)/dynhello
+all: $(PROGRAMS)
+
+ifeq ($(U1_TEST),1)
+all: $(BUILD_DIR)/dynhello $(BUILD_DIR)/libtest.so $(BUILD_DIR)/ld.so \
+     $(BUILD_DIR)/dynprog $(BUILD_DIR)/dltest $(BUILD_DIR)/shmtest
+endif
 
 # U1 no-libc ET_DYN smoke executable. Keep it separate from the static
 # user-program rule so the artifact retains PT_DYNAMIC/RELA metadata.
@@ -34,6 +40,47 @@ $(BUILD_DIR)/dynhello: dynhello.c | mkdirs
 	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
 	  -Wl,-z,noexecstack -o $@ $<
 	@echo "Built: dynhello (ET_DYN)"
+
+# U1 shared object (SysV DT_HASH so the kernel symbol registry can read it).
+$(BUILD_DIR)/libtest.so: libtest.c | mkdirs
+	@echo "[CC] Linking shared object: libtest.so"
+	@$(CC) -fno-builtin -ffreestanding -fPIC -fno-stack-protector \
+	  -mno-red-zone -nostdlib -shared -Wl,--hash-style=sysv \
+	  -Wl,-soname,libtest.so -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: libtest.so (ET_DYN)"
+
+# U1 runtime linker mapped by the kernel through PT_INTERP at ELF_INTERP_BASE.
+$(BUILD_DIR)/ld.so: ldso/ldso.c | mkdirs
+	@echo "[CC] Linking runtime linker: ld.so"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -Os -nostdlib -pie -Wl,-e,_start \
+	  -Wl,--hash-style=sysv -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: ld.so (ET_DYN interpreter)"
+
+# U1 dynamically linked executable: PT_INTERP=/bin/ld.so, DT_NEEDED=libtest.so.
+$(BUILD_DIR)/dynprog: dynprog.c $(BUILD_DIR)/libtest.so | mkdirs
+	@echo "[CC] Linking dynamic executable: dynprog"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start \
+	  -Wl,--dynamic-linker=/bin/ld.so -Wl,--hash-style=sysv \
+	  -Wl,-z,noexecstack -L$(BUILD_DIR) -Wl,--no-as-needed -ltest \
+	  -o $@ $<
+	@echo "Built: dynprog (PT_INTERP + DT_NEEDED)"
+
+# U1 dlopen/dlsym/dlclose and file-backed MAP_SHARED tests are no-libc PIEs.
+$(BUILD_DIR)/dltest: dltest.c | mkdirs
+	@echo "[CC] Linking dlopen test: dltest"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+	  -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: dltest (ET_DYN)"
+
+$(BUILD_DIR)/shmtest: shmtest.c | mkdirs
+	@echo "[CC] Linking shared-mmap test: shmtest"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+	  -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: shmtest (ET_DYN)"
 
 # Generic build rule for user programs
 define BUILD_PROGRAM

@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-09
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -88,7 +88,9 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
   UEFI measured boot is gated with `make measured-boot-test` (T2); physical TPM and
-  firmware validation remains unverified
+  firmware validation remains unverified. T3 records an offline, single-user,
+  trusted-console model: no user identity, permission enforcement, secret
+  storage, or protection from the host is claimed
 
 NovaT_OS is an experimental x86-64 operating system written in C. Its committed goal
 is a VM-focused system with repeatable named virtual-machine profiles, a usable
@@ -146,9 +148,10 @@ test installation, upgrade, backup, restore, and rollback. U2/G16 then validates
 file tools and the user-program workflow against that same layout. G12 is
 implemented, but it does not supply the persistent system root required by the
 personal-use outcome. G15 can define its disk layout before G16 implementation
-begins, so the two tracks may overlap after that decision. T3 should document
-whether the guest assumes a trusted, single-user console or needs stronger
-runtime isolation before the release makes security claims. A networked VM
+begins, so the two tracks may overlap after that decision. T3 records the
+selected offline, single-user, trusted-console model; stronger runtime isolation
+is not claimed and requires a T3 revision before the release makes new security
+claims. A networked VM
 should also meet the selected G14 scope; G14 is an optional extension and is not
 a prerequisite for the offline VM baseline. A GUI, dynamic linking, and
 physical-machine support remain outside that initial target.
@@ -853,26 +856,32 @@ delivery. `make u0-test` additionally rejects a zero-length ELF (the shell must
 keep running) and launches the same binary by bare name (`exec u0test alpha beta
 bare`) to cover `PATH` resolution.
 
-### U1 — Dynamic linking (active)
+### U1 — Dynamic linking (complete)
 
-**State:** In progress. The kernel now applies checked `R_X86_64_RELATIVE`
-RELA relocations for self-contained ET_DYN images loaded from the embedded
-archive. `make u1-test` launches a no-libc PIE and exercises `mmap`,
-`mprotect`, and `munmap`. This is a bootstrap slice, not completed dynamic
-linking: the interpreter and symbol/library loading remain unfinished.
+**State:** Implemented for the checked x86-64 ELF subset listed below.
+`make u1-test` verifies a self-contained ET_DYN, a `PT_INTERP` executable with
+`DT_NEEDED` through `/bin/ld.so`, runtime `dlopen`/`dlsym`/`dlclose`, and
+file-backed shared mappings with `msync` and writeback on unmap. Static remains
+the default build and release model. This does not claim general ELF/glibc
+compatibility.
 
 - [x] Load ET_DYN at a fixed user load bias and apply bounded
   `R_X86_64_RELATIVE` RELA entries for a self-contained PIE.
 - [x] Exercise anonymous `mmap`, `mprotect`, and `munmap` from the PIE gate.
-- [ ] Resolve dynamic symbols and `DT_NEEDED` shared libraries, including
-  supported x86-64 relocation types.
-- [ ] Implement file-backed `MAP_SHARED` semantics and test shared mappings.
-- [ ] Integrate `PT_INTERP` with `ld.so`, and implement/test `dlopen`, `dlsym`,
-  and `dlclose`.
+- [x] Resolve dynamic symbols and `DT_NEEDED` shared libraries, including
+  checked `R_X86_64_RELATIVE`, `R_X86_64_64`, `R_X86_64_GLOB_DAT`, and
+  `R_X86_64_JUMP_SLOT` RELA relocations. SysV `DT_HASH` is required; REL,
+  TLS, `TEXTREL`, and unsupported relocation types are rejected.
+- [x] Implement file-backed `MAP_SHARED` semantics and test shared mappings.
+  Shared frames are keyed by file path and page offset; `msync` and `munmap`
+  write mappings back. `MAP_PRIVATE` file mappings are not implemented.
+- [x] Integrate `PT_INTERP` with `/bin/ld.so`, and implement/test `dlopen`,
+  `dlsym`, and `dlclose`.
 
-**Acceptance:** A dynamically linked hello runs through `ld.so`, a `dlopen`
-test resolves and calls a symbol from a shared object, and the shared-mapping
-tests pass; static remains the default and release model.
+**Acceptance:** `make u1-test` requires a dynamically linked program to run
+through `ld.so`, a `dlopen` test to resolve and call symbols from a shared
+object, and shared-mapping tests to pass; static remains the default and
+release model.
 
 ### U2 — Usable console userland
 
@@ -1029,25 +1038,35 @@ the UEFI/OVMF QEMU profile. Physical firmware and TPM behavior remain unverified
 
 ### T3 — VM security boundary decision
 
-**State:** Planned decision; no multi-user or secrets-management model is committed.
-Secure Boot and measured boot establish boot integrity, but they do not define
-runtime user identity, file access control, or protection of guest secrets.
+**State:** Decided 2026-12-09. The supported release is an offline, single-user
+VM with a trusted console. Ring 0/ring 3 isolation, NX/W^X, SMEP, per-task page
+tables, and validated user copies are robustness boundaries, not multi-user
+separation. The host, console, disk images, OVMF variable store, and TPM state
+are outside the guest's protection boundary. All tasks run with stubbed
+`uid`/`gid` 0, VFS mode bits do not provide an ownership model, no secret store
+exists, and no attestation or anti-rollback is implemented. The threat table,
+assumptions, and proposed gates are in
+[`reference/SECURITY_MODEL.md`](reference/SECURITY_MODEL.md).
 
-- [ ] Decide whether the supported VM is intentionally single-user/trusted-console
-  or requires isolation between users and processes.
-- [ ] Document the threat model, including who controls the VM host, virtual disks,
-  snapshots, console, and TPM state; do not imply guest secrets are protected from
-  a hostile hypervisor.
-- [ ] Decide the minimum requirements for user identities, file permissions,
+- [x] Decide whether the supported VM is intentionally single-user/trusted-console
+  or requires isolation between users and processes: selected single-user,
+  trusted console, offline.
+- [x] Document the threat model, including who controls the VM host, virtual disks,
+  snapshots, console, and TPM state. The model states that guest data is not
+  protected from a hostile hypervisor or host.
+- [x] Decide the minimum requirements for user identities, file permissions,
   privileged operations, secret storage, and recovery before implementing those
-  features.
-- [ ] If requirements exceed the current single-user model, propose named
-  implementation and test gates; do not add security mechanisms without a
-  defined threat and acceptance test.
+  features. Each is out of scope with entry criteria in
+  [`reference/SECURITY_MODEL.md`](reference/SECURITY_MODEL.md).
+- [x] Propose named implementation and test gates for anything that exceeds the
+  model: G17 (identity and file permissions), G18 (secret storage and encryption
+  at rest), and G19 (signed release manifests), none scheduled.
 
-**Acceptance:** A reviewed VM security model explicitly states what the guest
-protects, what it trusts, and which user/permission/secrets features are in or
-out of scope. This is a design decision, not a claim that those controls exist.
+**Acceptance:** The recorded model explicitly states what the guest protects,
+what it trusts, and which user/permission/secrets features are in or out of
+scope. This is a design decision, not a claim that those controls exist, and no
+runtime gate is added because no runtime control is claimed. Evidence:
+[`reference/SECURITY_MODEL.md`](reference/SECURITY_MODEL.md).
 
 ### Deferred Features Tracking
 
@@ -1062,6 +1081,9 @@ Features deferred beyond current release scope, each with entry criteria:
 | D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
 | D-GUI | Desktop GUI | R3 feasibility decision | Post-scope-decision | No toolkit/window/input model chosen; not a current release goal |
 | D-AUD | Basic audio playback | Explicit VM audio-device and user need decision | Deferred | Audio is not needed for the shell-centered VM baseline |
+| D-SEC | Multi-user identity and file permissions | Named need for more than one trust domain or remote console; T3 revision | Not scheduled | G17 proposed in `SECURITY_MODEL.md`; current `uid`/`gid` are stubs and VFS modes are not an ownership model |
+| D-SEC | Secret storage and encryption at rest | Defined secrecy goal that distinguishes offline media from a live hostile host; T3 revision | Not scheduled | G18 proposed; vetted entropy source and TPM sealing first |
+| D-REL | Signed release manifests | Distribution beyond a locally built or trusted bundle | P6 follow-up | G19 proposed; offline key provisioning and rotation first |
 
 Deferred items remain outside the release gates unless promoted through explicit decision log entry.
 
@@ -1175,6 +1197,7 @@ of truth for what is implemented and tested.
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-09 | Completed T3: the supported release is an offline, single-user VM with a trusted console. Ring 0/ring 3 isolation, NX/W^X, SMEP, per-task page tables, and validated user copies are robustness boundaries, not multi-user separation. The host, console, disk images, OVMF variable store, and TPM state are outside the guest's boundary; all tasks have stubbed `uid`/`gid` 0; VFS mode bits do not provide an ownership model; no secret store, encryption at rest, attestation, anti-rollback, or release-publisher authentication is claimed. `docs/reference/SECURITY_MODEL.md` records the threat table, operating assumptions, out-of-scope list, and proposed gates G17 (identity/permissions), G18 (secret storage/encryption), and G19 (signed manifests); none is scheduled, and any revision trigger requires a T3 update before implementation. |
 | 2026-12-08 | Clarified the personal-use release path: G12 is completed persistent-data-volume groundwork, not a persistent system root; G15 must define the supported boot/system and data-volume layout plus complete backup/restore coverage; G16 validates userland against that chosen layout. The initial target is an offline single-user VM; the selected G14 network profile is an optional extension. Physical-machine support remains separate, and T3 must document the runtime trust model before making security claims. |
 | 2026-12-08 | Completed P5/G13 with `make vm-time-test`: the CMOS RTC is read once at boot (torn-read retry, BCD/binary and 12/24-hour decode, FADT century register) and anchored as UTC, then advanced by the existing 100 Hz tick. `CLOCK_REALTIME` returns -1 without a valid anchor while `CLOCK_MONOTONIC`/`RAW`/`BOOTTIME` always advance; the shell `date` prints both, and the packaged `/bin/timecheck` re-checks the ABI in ring 3. The gate boots `pc` and `q35` plus a `VM_TIME_TEST_RTC_FAULT=1` image that must log an unavailable RTC, keep monotonic time, reach the shell, and skip the wall-clock checks. There is no NTP, timezone, paravirtual clock, or RTC write path, and the wall clock can drift over long runs. |
 | 2026-12-08 | Selected G14's Intel 82540EM e1000, static `10.0.2.15/24` and `fec0::15/64`, plus kernel-only ARP/IPv4/ICMP/UDP and NDP/IPv6/ICMPv6/UDP. The gate verifies IPv4 hostfwd traffic and IPv6 configuration; QEMU SLIRP IPv6 connectivity is not yet asserted. No TCP, DHCP/DHCPv6, DNS, user socket ABI, or physical-hardware claim. |
@@ -1217,6 +1240,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-09 | Decided T3 and added `docs/reference/SECURITY_MODEL.md`: the supported release is an offline, single-user VM with a trusted console. The document records the decision, assets, trust boundaries, what the guest does and does not protect, operating assumptions, explicitly out-of-scope features, and proposed gates G17–G19. Updated the T3 checklist/acceptance, personal-use guidance, security indicator, deferred-feature tracking, and status matrix. No runtime control or gate claim is added. |
 | 2026-12-08 | Completed the personal-use G15 workflow: release manifests now include source/build provenance and the required NVTALLOC format, and install/upgrade/rollback validate the data-volume marker before changing the boot image. Added an incompatible-format rejection case to `make vm-release-test`; G16 is active with partial userland coverage. |
 | 2026-12-08 | Prepared G15/P6 implementation baseline in `docs/reference/VM_RELEASE.md`: selected q35/OVMF/TCG, separate replaceable FAT16 UEFI boot image and raw `/persist` data disk, SHA-256 manifest, stopped-VM upgrade/rollback, and complete backup/restore including OVMF state/configuration. Marked the 128 MiB data geometry and signed-manifest key process as unverified/open implementation work; G15 remains planned. |
 | 2026-12-08 | Recorded completion of G12 as a persistent `/persist` data volume rather than a persistent system root, completion of G13, and selection and activation of the G14 e1000 network profile. G15/G16 remain planned. |

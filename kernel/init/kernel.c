@@ -104,16 +104,15 @@ static void vm_storage_persistence_selftest(void) {
 /* Forward declaration for the bootstrap that creates tasks and starts scheduler */
 void scheduler_bootstrap(void);
 
-/* Embedded user program selected by the Makefile profile. */
+/* Embedded user program selected by the Makefile profile. The normal image
+ * loads /bin/hello from the embedded program archive instead of embedding a
+ * second copy, which keeps the BIOS-staged kernel below its 512 KiB window. */
 #if MEMORY_TEST
 extern char _mtest_embed_start[];
 extern char _mtest_embed_end[];
 #elif SCHEDULER_TEST
 extern char _stest_embed_start[];
 extern char _stest_embed_end[];
-#else
-extern char _hello_embed_start[];
-extern char _hello_embed_end[];
 #endif
 #include <shell/shell.h>
 #include <task/signal.h>
@@ -662,6 +661,7 @@ void kmain_init(const boot_params_t* boot_params) {
     /* scheduler_bootstrap() does not return once the first task runs. */
 }
 
+#if MEMORY_TEST || SCHEDULER_TEST || USERMODE_TEST || VM_STORAGE
 static task_t* load_user_task(const char* name, const void* image,
                               size_t image_size, int priority) {
     task_t* task = task_create(name);
@@ -709,7 +709,9 @@ static task_t* load_user_task(const char* name, const void* image,
     serial_printf("[kernel] %s user program loaded (ring 3)\n", name);
     return task;
 }
+#endif
 
+#if MEMORY_TEST || SCHEDULER_TEST
 static task_t* load_embedded_user_task(const char* name,
                                        const char* image_start,
                                        const char* image_end,
@@ -717,6 +719,52 @@ static task_t* load_embedded_user_task(const char* name,
     return load_user_task(name, image_start,
                           (size_t)(image_end - image_start), priority);
 }
+#endif
+
+/* Load a program registered by user_archive_init() from memfs. This avoids
+ * embedding a second copy of hello in the kernel image. */
+#if USERMODE_TEST
+static task_t* load_archived_user_task(const char* name, int priority) {
+    char path[64];
+    static const char prefix[] = "/bin/";
+    size_t name_len = strlen(name);
+    if (name_len + sizeof(prefix) > sizeof(path)) return NULL;
+    memcpy(path, prefix, sizeof(prefix) - 1);
+    memcpy(path + sizeof(prefix) - 1, name, name_len + 1);
+
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0 || st.size == 0 ||
+        st.size > 16ULL * 1024 * 1024) {
+        serial_printf("[kernel] packaged program unavailable: %s\n", path);
+        return NULL;
+    }
+    uint8_t* image = (uint8_t*)malloc((uint32_t)st.size);
+    if (!image) {
+        serial_printf("[kernel] OOM reading packaged %s\n", name);
+        return NULL;
+    }
+    int fd = vfs_open(path);
+    if (fd < 0) {
+        free(image);
+        return NULL;
+    }
+    uint32_t total = 0;
+    while (total < st.size) {
+        int n = vfs_read(fd, image + total, (uint32_t)(st.size - total));
+        if (n <= 0) break;
+        total += (uint32_t)n;
+    }
+    vfs_close(fd);
+    if (total != st.size) {
+        serial_printf("[kernel] short read for packaged %s\n", name);
+        free(image);
+        return NULL;
+    }
+    task_t* task = load_user_task(name, image, (size_t)st.size, priority);
+    free(image);
+    return task;
+}
+#endif
 
 void scheduler_bootstrap(void) {
     signal_init();
@@ -790,17 +838,10 @@ void scheduler_bootstrap(void) {
     task_t* user_task = load_embedded_user_task("stest", _stest_embed_start,
                                                 _stest_embed_end, 40);
 #elif USERMODE_TEST
-    task_t* user_task = load_embedded_user_task("hello", _hello_embed_start,
-                                                _hello_embed_end, 40);
+    task_t* user_task = load_archived_user_task("hello", 40);
 #else
+    /* The normal boot starts the shell; /bin/hello stays available for exec. */
     task_t* user_task = NULL;
-#if VM_STORAGE
-    if (!persist_task)
-#endif
-    {
-        user_task = load_embedded_user_task("hello", _hello_embed_start,
-                                            _hello_embed_end, 5);
-    }
 #endif
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");

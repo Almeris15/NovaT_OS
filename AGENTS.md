@@ -81,7 +81,7 @@ make vm-time-test
 # G14 e1000 networking, gateway reachability, and UDP host echo
 make vm-network-test
 
-# U1 self-contained ET_DYN relocation and memory-protection bootstrap
+# U1 dynamic linking, shared libraries, and shared-mapping gate
 make u1-test
 
 # U2 editor/copy and persistent userland smoke test
@@ -161,7 +161,7 @@ make debug        # Launch paused for GDB (port 1234)
 - `make vm-storage-test` builds with `VM_STORAGE=1 VM_STORAGE_TEST=1` and boots `q35` with a second raw IDE disk mounted at `/persist`; it installs `/persist/init` from `/bin/persist_init` on first boot, requires the ring-3 init marker after guest reboot, cold boot, and a copied backup image, verifies a guest marker write and the host-side Btrfs content, and requires missing, corrupt-superblock, and unsupported-allocator-version volumes to fall back to the shell without modification
 - `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
 - `make vm-network-test` builds with `NET_TEST=1`, boots `pc` and `q35` with e1000/user networking, checks static IPv4/IPv6 configuration, IPv4 UDP loopback, gateway ARP and ICMP, host-forwarded UDP echo to guest port 7, and shell `ifconfig`; network absence must remain non-fatal. IPv6 gateway connectivity is not yet gated.
-- `make u1-test` builds and launches a no-libc ET_DYN PIE with `R_X86_64_RELATIVE`, then checks its marker after exercising `mmap`, `mprotect`, and `munmap`; this is the U1 bootstrap slice, not full `ld.so`/`dlopen` support.
+- `make u1-test` checks a self-contained ET_DYN, a `PT_INTERP=/bin/ld.so` program with `DT_NEEDED`, `dlopen`/`dlsym`/`dlclose`, and file-backed `MAP_SHARED` aliases and writeback. The supported RELA set is `R_X86_64_RELATIVE`, `R_X86_64_64`, `R_X86_64_GLOB_DAT`, and `R_X86_64_JUMP_SLOT`; SysV `DT_HASH` is required. REL, TLS, `TEXTREL`, unsupported relocations, and file-backed `MAP_PRIVATE` are not supported. Static remains the default/release model.
 - `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, and `/bin/persist_init`; it verifies shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary package installation remains uncovered.
 - `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
 - `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
@@ -307,10 +307,15 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   and back to US through injected keys. Only US QWERTY and French AZERTY are
   implemented; physical keyboards are untested.
 - Secure Boot signing and OVMF enrollment are verified by `make secureboot-test`;
-  there is no TPM driver or measured boot, and physical firmware enrollment is
-  untested.
-- No dynamic linking; standalone user programs are not packaged into the image and
-  file-backed `mmap` is unverified.
+  TPM 2.0 PCR/RNG and UEFI measured boot are gated by `make tpm-test` and
+  `make measured-boot-test`; physical firmware and TPM validation remain
+  unverified. The T3 model is an offline, single-user, trusted-console VM with
+  no user identity, permission enforcement, secret storage, or protection from
+  the host (`docs/reference/SECURITY_MODEL.md`).
+- Dynamic linking is a minimal checked ELF subset, not general glibc compatibility;
+  standalone user programs are not generally packaged into the release image.
+  File-backed `MAP_SHARED` is tested by `make u1-test`; file-backed `MAP_PRIVATE`
+  remains unsupported.
 - No verified OOM recovery; some user page faults still panic.
 - Physical machines and KVM profiles are untested; `swtpm` is exercised by `make tpm-test`.
 - CI runs G0–G4 and the platform/interrupt gates under TCG only; `/dev/kvm`,
@@ -332,6 +337,7 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 - `docs/reference/VM_STORAGE.md` – S5/G12 persistent data volume, init path, version gate, and backup/rollback model
 - `docs/reference/TIME.md` – P5/G13 guest clock, RTC anchoring, syscall/shell interface, and time gate
 - `docs/reference/NETWORK.md` – G14 e1000 networking scope, configuration, interfaces, and test gate
+- `docs/reference/SECURITY_MODEL.md` – T3 VM security model, trust boundaries, out-of-scope controls, and proposed gates
 - `docs/reference/DEBUGGING.md` – Debugging notes
 - `docs/reference/MUSL_PORTING.md` – musl porting notes
 - `docs/reference/HARDWARE_MATRIX.md` – Physical-machine support matrix template

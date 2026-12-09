@@ -55,6 +55,7 @@ typedef uint32_t pid_t;
 #define SYS_RENAME 63
 #define SYS_MKDIR 64
 #define SYS_FSYNC 65
+#define SYS_MSYNC 66
 
 typedef int64_t off_t;
 #define PROT_NONE   0x0
@@ -210,6 +211,9 @@ int pipe(int fds[2]);
 /* Memory mapping */
 void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset);
 int munmap(void* addr, size_t len);
+int msync(void* addr, size_t len, int flags);
+#define MS_ASYNC 1
+#define MS_SYNC  4
 
 /* Dynamic linking */
 void* dlopen(const char* filename, int flags);
