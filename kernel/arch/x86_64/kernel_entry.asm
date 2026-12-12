@@ -159,12 +159,12 @@ setup_gdt_tss:
     and r11, 0xFF
     shl r11, 56
     or r10, r11
-    mov [gdt_tss_low], r10
+    mov [abs gdt_tss_low], r10
 
     ; High 8 bytes of descriptor = base[32..63]
     mov r11, rax
     shr r11, 32
-    mov [gdt_tss_high], r11
+    mov [abs gdt_tss_high], r11
 
 
     ; Load GDT using existing helper (reloads CS and data segs)

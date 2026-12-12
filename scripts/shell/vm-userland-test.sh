@@ -178,6 +178,31 @@ wait_count '[shell] ready' 9
 send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
 wait_for 'Copied '
 wait_count '[shell] ready' 10
+send_text 'exec /bin/fileutil ls'
+wait_for '[fileutil] ls /persist'
+wait_for 'directory entries'
+wait_count '[shell] ready' 11
+send_text 'exec /bin/fileutil copy /dev/fail-read /persist/u2-fail-read.txt'
+wait_for '[devfs] injected read fault: /dev/fail-read'
+wait_for 'Error: read failed'
+wait_count '[shell] ready' 12
+send_text 'exec /bin/fileutil copy /persist/u2.txt /dev/fail-write'
+wait_for '[devfs] injected write fault: /dev/fail-write'
+wait_for 'Error: Write failed'
+wait_count '[shell] ready' 13
+send_text 'exec /bin/fileutil copy /persist /persist/u2-dir.txt'
+wait_for 'Error: Cannot open source /persist'
+wait_count '[shell] ready' 14
+send_text 'exec /bin/fileutil truncate /persist/u2-missing.txt'
+wait_for 'Error: Cannot truncate /persist/u2-missing.txt'
+wait_count '[shell] ready' 15
+send_text 'exec /bin/fault'
+wait_for '[fault] dereferencing unmapped user address'
+wait_for '[vmm] User fault outside stack region'
+wait_count '[shell] ready' 16
+send_text 'exec /bin/fileutil size /persist/u2.txt'
+wait_for '/persist/u2.txt: 20 bytes'
+wait_count '[shell] ready' 17
 
 stop_vm
 
@@ -270,4 +295,4 @@ send_text q
 wait_count '[shell] ready' 2
 stop_vm
 
-echo "[vm-userland] PASS: file management, persistence, full/read-only write rejection, missing/corrupt-volume recovery"
+echo "[vm-userland] PASS: userland listing, file management, persistence, injected device I/O faults, user-fault shell recovery, full/read-only write rejection, missing/corrupt-volume recovery"

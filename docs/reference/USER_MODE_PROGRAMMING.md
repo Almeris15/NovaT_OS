@@ -92,8 +92,8 @@ make run          # Run in QEMU
 
 `make -C user_prog` builds static ELF files in `user_prog/build/`; it does not
 install them in a guest image. The root build packages a curated subset under
-`/bin` to stay within the BIOS loader's kernel-size limit. For a test image with
-the editor and file utility, use:
+`/bin` because the BIOS loader stages the kernel in the 512 KiB window below
+`0xA0000`. For a test image with the editor and file utility, use:
 
 ```bash
 make vm-userland-test
@@ -111,18 +111,78 @@ s /persist/notes.txt
 q
 ```
 
-The G16 gate verifies editor save, file copy, and cold-boot persistence. Other
-static programs are built separately and must be included in the curated
-`PACKAGED_USER_PROGS` list to appear in `/bin`; the archive's BIOS size limit
-still applies. The current `exec` path replaces the shell task, so after the
-editor exits, reboot to return to the shell before launching another program:
+The G16 gate verifies editor save, file copy, directory listing, move/remove,
+cold-boot persistence, and injected device I/O failures. `exec` returns to the
+shell when the user program exits, so several programs can be launched in one
+session:
 
 ```text
+exec /bin/fileutil ls /persist
 exec /bin/fileutil copy /persist/notes.txt /persist/backup.txt
 ```
 
-Restoring an interactive shell after program exit remains U2 work. Dynamic
-linking is not required for this workflow.
+Dynamic linking is not required for this workflow.
+
+### Packaging an arbitrary static program
+
+Any static program built against `user_prog/libc` can be placed in `/bin` for a
+source build. Three steps:
+
+1. Write `user_prog/mytool.c` with the usual `libc.h` entry point:
+
+   ```c
+   #include "libc.h"
+
+   int main(int argc, char** argv) {
+       printf("mytool: %d argument(s)\n", argc);
+       if (argc > 1) printf("first: %s\n", argv[1]);
+       return 0;
+   }
+   ```
+
+2. Add the name to the archive build with `PACKAGED_USER_PROGS_EXTRA`; the
+   root Makefile forwards it to `user_prog/Makefile` as `EXTRA_PROGRAMS`:
+
+   ```bash
+   # UEFI image: the normal /bin set plus /bin/mytool
+   make PACKAGED_USER_PROGS_EXTRA="mytool" uefi-image
+
+   # BIOS image: the default set already nearly fills the 512 KiB staging
+   # window, so start from a smaller base set.
+   make PACKAGED_USER_PROGS="u0test" PACKAGED_USER_PROGS_EXTRA="mytool"
+   ```
+
+3. Boot and run it:
+
+   ```text
+   exec /bin/mytool alpha beta
+   ```
+
+   To keep a profile's own `/bin` set (for example the U2 editor/fileutil
+   profile) and add the program, set both variables; the extra list is appended
+   to whatever base list is selected:
+
+   ```bash
+   make U2_TEST=1 VM_STORAGE=1 VM_STORAGE_TEST=1 \
+        PACKAGED_USER_PROGS="persist_init editor fileutil" \
+        PACKAGED_USER_PROGS_EXTRA="mytool"
+   ```
+
+   To build and inspect one program without producing an image:
+
+   ```bash
+   make -C user_prog EXTRA_PROGRAMS=mytool mytool
+   # user_prog/build/mytool
+   ```
+
+The archive stores whole ELF images in the kernel image, so every extra or
+larger program consumes BIOS staging space; the BIOS image fails to build or
+boot once the 512 KiB limit is exceeded. The UEFI image has a larger budget but
+still embeds the same archive. Release bundles produced by `make vm-release-test`
+ship the image (with its packaged `/bin`), not the toolchain, so programs added
+this way must be packaged before the bundle is created. General on-guest package
+installation (copying an external binary into a running system) is not
+implemented.
 
 ---
 

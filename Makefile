@@ -240,6 +240,10 @@ CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
 CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
 CFLAGS += -DNET_TEST=$(NET_TEST)
 CFLAGS += -DTPM_TEST=$(TPM_TEST)
+CFLAGS += -DU2_TEST=$(U2_TEST)
+ifeq ($(MINIMAL),1)
+CFLAGS += -DMINIMAL=1
+endif
 
 LDFLAGS := $(LDFLAGS_KERNEL)
 
@@ -248,7 +252,7 @@ LDFLAGS := $(LDFLAGS_KERNEL)
 MINIMAL ?= 0
 EXTRA_MINIMAL_SOURCES ?=
 ifeq ($(MINIMAL),1)
-ASM_SOURCES := $(ARCH_DIR)/kernel_entry.asm $(ARCH_DIR)/gdt.asm $(ARCH_DIR)/idt.asm
+ASM_SOURCES := $(ARCH_DIR)/kernel_entry.asm $(ARCH_DIR)/gdt.asm $(ARCH_DIR)/idt.asm $(ARCH_DIR)/syscall.asm
 else
 ASM_SOURCES := $(ARCH_DIR)/kernel_entry.asm $(ARCH_DIR)/gdt.asm $(ARCH_DIR)/idt.asm $(ARCH_DIR)/syscall.asm
 endif
@@ -288,11 +292,35 @@ IPC_SRCS := $(IPC_DIR)/capability.c
 DEBUG_SRCS := $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c
 
 ifeq ($(MINIMAL),1)
-# Minimal kernel sources: essential entry, basic drivers and core subsystems
-	C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
-		$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
-		$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
-		$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+# Minimal kernel sources. This profile keeps the boot, paging/heap, interrupt,
+# timer, storage, VFS and syscall plumbing needed by kernel.c but drops USB,
+# networking, the Btrfs/devfs/user-archive bring-up, and every fault-injection
+# self-test. -DMINIMAL=1 enables the matching #ifndef MINIMAL guards in
+# kernel.c. The profile stops after the front page (see kmain_init) because it
+# links the non-interactive shell stub.
+	C_SOURCES := \
+		$(INIT_DIR)/kernel.c $(INIT_DIR)/panic.c \
+		$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c \
+		$(ARCH_DIR)/tss.c $(ARCH_DIR)/syscall.c \
+		$(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
+		$(MM_DIR)/oom_handler.c \
+		$(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c \
+		$(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c $(TASK_DIR)/schedtest.c \
+		$(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
+		$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c \
+		$(FS_DIR)/btrfs/btrfs_trans.c $(FS_DIR)/btrfs/btrfs_alloc.c \
+		$(FS_DIR)/btrfs/btrfs_mutate.c $(FS_DIR)/btrfs/btrfs_data.c \
+		$(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c \
+		$(DRIVERS_DIR)/block_cache.c $(DRIVERS_DIR)/console.c \
+		$(DRIVERS_DIR)/framebuffer.c $(DRIVERS_DIR)/keyboard.c \
+		$(DRIVERS_DIR)/keymap.c $(DRIVERS_DIR)/pci.c $(DRIVERS_DIR)/serial.c \
+		$(DRIVERS_DIR)/timer.c $(DRIVERS_DIR)/rtc.c $(DRIVERS_DIR)/time.c \
+		$(DRIVERS_DIR)/acpi.c $(DRIVERS_DIR)/tpm.c \
+		$(EXEC_DIR)/elf.c $(EXEC_DIR)/dynlink.c $(EXEC_DIR)/usermode.c \
+		$(LIB_DIR)/crypto.c $(LIB_DIR)/debug.c $(LIB_DIR)/string.c \
+		$(LIB_DIR)/libc.c \
+		$(IPC_DIR)/capability.c $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c \
+		$(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
 C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(NET_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
@@ -322,7 +350,7 @@ USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 ifeq ($(U1_TEST),1)
 PACKAGED_USER_PROGS := dynhello dynprog dltest shmtest u1fork ld.so libtest.so libdep.so
 else ifeq ($(U2_TEST),1)
-PACKAGED_USER_PROGS := persist_init editor fileutil
+PACKAGED_USER_PROGS := persist_init editor fileutil fault
 else ifeq ($(MEMORY_TEST),1)
 # Keep the fault-injection image below the BIOS loader's 512 KiB staging limit.
 # The memory test runs embedded mtest directly; only retain the tiny packaged
@@ -331,6 +359,15 @@ PACKAGED_USER_PROGS := u0test
 else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 endif
+# Additional static programs requested on the command line:
+#   make PACKAGED_USER_PROGS_EXTRA="mytool" ...
+# Each name must have a matching user_prog/<name>.c source. The root build also
+# forwards the list to user_prog/Makefile as EXTRA_PROGRAMS so arbitrary
+# programs are compiled into the same archive build directory.
+PACKAGED_USER_PROGS_EXTRA ?=
+# Keep the base set and the extras separate so a command-line
+# PACKAGED_USER_PROGS override still receives the extra programs.
+PACKAGED_USER_PROGS_ALL := $(PACKAGED_USER_PROGS) $(PACKAGED_USER_PROGS_EXTRA)
 PACKAGED_USER_BUILD_DIR := $(abspath $(BUILD_DIR))/user-progs
 
 # The normal image loads /bin/hello from the embedded program archive. Memory
@@ -388,10 +425,11 @@ $(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
 $(USER_ARCHIVE_BIN): Makefile $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
 	@echo "[USER] Building packaged static user programs"
 	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' \
-	  U1_TEST='$(U1_TEST)' USERMODE_TEST='$(USERMODE_TEST)' all
+	  U1_TEST='$(U1_TEST)' USERMODE_TEST='$(USERMODE_TEST)' \
+	  EXTRA_PROGRAMS='$(PACKAGED_USER_PROGS_EXTRA)' all
 	@set -e; \
 	 set --; \
-	 for prog in $(PACKAGED_USER_PROGS); do \
+	 for prog in $(PACKAGED_USER_PROGS_ALL); do \
 	   file='$(PACKAGED_USER_BUILD_DIR)/'$$prog; \
 	   test -f "$$file" || { echo "[USER] Missing packaged binary: $$prog" >&2; exit 1; }; \
 	   set -- "$$@" -f "$$prog=$$file"; \

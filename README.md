@@ -43,11 +43,12 @@ has not been verified.
   `/bin/ld.so` with a `DT_NEEDED` shared object, `dlopen`/`dlsym`/`dlclose`,
   and file-backed `MAP_SHARED` aliases and writeback. It covers a minimal
   checked x86-64 RELA subset; static remains the default and release model.
-- `make vm-userland-test` builds a static userland profile with `/bin/editor`
-  and `/bin/fileutil`, saves and copies a text file on a disposable `/persist`
-  volume, cold-boots, and verifies the copied bytes on the host. This G16 slice
-  does not yet verify missing/full/read-only media errors or shell recovery
-  after a user program exits.
+- `make vm-userland-test` builds a static userland profile with `/bin/editor`,
+  `/bin/fileutil`, and `/bin/fault`, saves and copies a text file on a disposable
+  `/persist` volume, cold-boots, and verifies the copied bytes on the host. The
+  G16 gate also covers metadata directory listing, injected device I/O faults,
+  full/read-only write rejection, shell recovery after a faulting image, and
+  missing/rejected-volume recovery.
 - `make vm-release-test` exercises the host-managed P6/G15 workflow: a
   SHA-256-manifested UEFI bundle, fresh 128 MiB data disk, install, upgrade,
   rollback, and complete stopped-VM backup/restore under QEMU q35/OVMF/TCG.
@@ -179,7 +180,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                               |
 | `make vm-lifecycle-test`    | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test.                                                                                                                           |
 | `make vm-storage-test`      | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability. |
-| `make vm-userland-test`     | G16 partial userland test: packaged static editor saves a file, fileutil copies it after cold boot, and the host verifies copied bytes on a disposable writable Btrfs fixture.                                                                                                                                         |
+| `make vm-userland-test`     | G16 userland test: packaged static editor saves a file, fileutil lists/copies/moves/removes it, device I/O faults are injected, the shell returns after each program (including a faulting image), and copied bytes survive a cold boot on a disposable writable Btrfs fixture.                                  |
 | `make vm-time-test`         | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled.                                                                                             |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container).                                                                                                                                                                                                                                     |
 | `make versions`             | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`.                                                                                                                                                                                                                                          |

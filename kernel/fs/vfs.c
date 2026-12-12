@@ -399,6 +399,16 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
 
 int vfs_stat(const char* path, vfs_stat_t* stat) {
     if (!path || !stat) return -1;
+    /* Device nodes report character-device metadata so callers (including
+     * openat's O_CREAT probe) can distinguish an existing device from a
+     * missing file. */
+    extern int devfs_is_device(const char* path);
+    if (devfs_is_device(path)) {
+        memset(stat, 0, sizeof(*stat));
+        stat->mode = VFS_TYPE_CHAR | 0666;
+        stat->nlink = 1;
+        return 0;
+    }
     if (memfs_is_path(path)) {
         for (int i = 0; i < MEMFS_MAX_FILES; i++) {
             if (memfs_files[i].in_use && strcmp(memfs_files[i].path, path) == 0) {

@@ -8,6 +8,10 @@
 #include <drivers/keyboard.h>
 #include <drivers/framebuffer.h>
 
+#ifndef U2_TEST
+#define U2_TEST 0
+#endif
+
 static devfs_entry_t devfs_devices[DEVFS_MAX_DEVS];
 
 /* ============================================================
@@ -186,6 +190,13 @@ void devfs_init(void) {
     devfs_register("tty2", DEV_TTY, 2);
     devfs_register("tty3", DEV_TTY, 3);
     devfs_register("fb", DEV_FB, 0);
+
+#if U2_TEST
+    /* U2/G16 fault injection: faithful device I/O errors for the userland file
+     * utilities. The nodes only exist in the vm-userland test profile. */
+    devfs_register("fail-read", DEV_FAULT_READ, 0);
+    devfs_register("fail-write", DEV_FAULT_WRITE, 0);
+#endif
 }
 
 int devfs_register(const char* name, devfs_type_t type, int minor) {
@@ -269,7 +280,11 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
         case DEV_FB:
             /* Framebuffer read not implemented */
             return -1;
-        
+
+        case DEV_FAULT_READ:
+            serial_printf("[devfs] injected read fault: %s\n", path);
+            return -1;
+
         default:
             return -1;
     }
@@ -324,7 +339,11 @@ int devfs_write(const char* path, const void* buffer, uint32_t size) {
         case DEV_FB:
             /* Framebuffer write - requires width/height/pitch/bpp */
             return devfs_fb_write(buf, size, 0, 0, 0, 0);
-        
+
+        case DEV_FAULT_WRITE:
+            serial_printf("[devfs] injected write fault: %s\n", path);
+            return -1;
+
         default:
             return -1;
     }

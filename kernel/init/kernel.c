@@ -643,6 +643,17 @@ void kmain_init(const boot_params_t* boot_params) {
         }
     }
 
+#ifdef MINIMAL
+    /* The MINIMAL profile links the non-interactive shell stub and leaves out
+     * USB, networking, and the Btrfs/devfs/user-archive bring-up. Keep the
+     * front page visible and stop before starting the task scheduler. */
+    serial_puts("[init] minimal profile ready; halting after front page\n");
+    console_write("Minimal build ready. Normal build provides the shell.\n");
+    for (;;) {
+        __asm__ __volatile__("cli; hlt");
+    }
+#endif
+
     /* Defer unmasking PIC until scheduler_bootstrap has installed
      * all necessary IRQ handlers and task stacks are ready. Keeping
      * PIC masked here avoids interrupts during the diagnostic dumps. */

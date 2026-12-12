@@ -94,10 +94,36 @@ static int cmd_list(const char* path) {
         printf("Error: Cannot list %s\n", path);
         return 1;
     }
+    printf("[fileutil] ls %s\n", path);
+    int files = 0, dirs = 0;
     for (int i = 0; i < count; i++) {
-        printf("%s%s\n", entries[i].name,
-               (entries[i].type & 0xF000) == 0x4000 ? "/" : "");
+        char full[MAXLINE];
+        char* end = full;
+        size_t plen = strlen(path);
+        if (plen >= sizeof(full) - 2) continue;
+        memcpy(full, path, plen);
+        end += plen;
+        if (plen == 0 || path[plen - 1] != '/') *end++ = '/';
+        size_t nlen = strlen(entries[i].name);
+        if (nlen > (size_t)(full + sizeof(full) - 1 - end)) continue;
+        memcpy(end, entries[i].name, nlen + 1);
+
+        int is_dir = (entries[i].type & 0xF000) == 0x4000;
+        int size = -1;
+        vfs_stat_t st;
+        if (stat(full, &st) == 0) {
+            is_dir = (st.mode & 0xF000) == 0x4000;
+            size = (int)st.size;
+        }
+        if (is_dir) {
+            dirs++;
+            printf("  d %d %s/\n", size, entries[i].name);
+        } else {
+            files++;
+            printf("  - %d %s\n", size, entries[i].name);
+        }
     }
+    printf("[fileutil] %d file(s), %d directory entries\n", files, dirs);
     return 0;
 }
 
@@ -170,7 +196,7 @@ int main(int argc, char* argv[]) {
         printf("  Commands:\n");
         printf("    size <file>      - Show file size\n");
         printf("    copy <src> <dst> - Copy file\n");
-        printf("    ls <dir>         - List a directory\n");
+        printf("    ls [dir]         - List a directory (default /persist)\n");
         printf("    mv <src> <dst>   - Move or rename a file\n");
         printf("    rm <file>        - Remove a file\n");
         printf("    truncate <file>  - Truncate a file to zero bytes\n");
@@ -204,11 +230,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (strcmp(argv[1], "ls") == 0) {
-        if (argc < 3) {
-            printf("Usage: fileutil ls <dir>\n");
-            return 1;
-        }
-        return cmd_list(argv[2]);
+        return cmd_list(argc < 3 ? "/persist" : argv[2]);
     }
 
     if (strcmp(argv[1], "mv") == 0) {

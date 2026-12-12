@@ -1646,7 +1646,9 @@ int sys_openat(int dirfd, const char* path, int flags, int mode) {
     }
     int fd = vfs_open_mode(path, access);
     if (fd < 0) return -1;
-    if ((flags & 0x200) && vfs_truncate(path, 0) != 0) {
+    /* O_TRUNC is a no-op on character devices (e.g. /dev/null); it must not be
+     * routed into the block-filesystem truncate path. */
+    if ((flags & 0x200) && !devfs_is_device(path) && vfs_truncate(path, 0) != 0) {
         vfs_close(fd);
         return -1;
     }

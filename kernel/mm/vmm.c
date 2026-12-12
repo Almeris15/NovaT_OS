@@ -7,6 +7,7 @@
 #include <drivers/serial.h>
 #include <task/task.h>
 #include <task/signal.h>
+#include <arch/x86_64/syscall.h>
 #include <arch/x86_64/cpuid.h>
 #include <arch/x86_64/msr.h>
 #include <lib/string.h>
@@ -673,13 +674,13 @@ static void terminate_user_memory_fault(int signal, const char* reason) {
     }
 
     serial_puts(reason);
-    task->exit_code = 128 + signal;
-    task_set_state(task, TASK_EXITING);
-    if (task->parent) task_unblock(task->parent);
-
-    /* Switch off the faulting task before returning through its bad frame. */
-    __asm__ __volatile__("int $0x20" ::: "memory");
-    PANIC("No runnable task after user memory fault");
+    /* Use the normal exit path. A shell-launched image has return_to_shell
+     * set, so this releases the dead address space and resumes the kernel
+     * shell instead of leaving the only task stuck in TASK_EXITING (which
+     * would halt the CPU). A forked child is marked exiting and reaped by
+     * its parent with exit_code = 128 + signal. */
+    sys_exit(128 + signal);
+    PANIC("User memory fault did not terminate the task");
 }
 
 void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {

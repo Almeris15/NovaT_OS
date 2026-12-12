@@ -17,10 +17,12 @@ LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
 U1_TEST ?= 0
 USERMODE_TEST ?= 0
+# Extra static programs to build (space-separated names matching <name>.c).
+EXTRA_PROGRAMS ?=
 ifeq ($(USERMODE_TEST),1)
 USER_CFLAGS += -DNOVAT_USERMODE_TEST
 endif
-PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test persist_init timecheck
+PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor fault test_mmap test_dlopen test_demand_paging u0test persist_init timecheck $(EXTRA_PROGRAMS)
 
 .PHONY: mkdirs
 

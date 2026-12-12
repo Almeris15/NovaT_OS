@@ -89,7 +89,7 @@ syscall_entry:
     ; syscall clears IF in RFLAGS (saved in r11), so re-enable interrupts
     or r11, 0x200               ; Enable IF=1 so timer IRQs are recognized
     push qword 0x23             ; SS (user data segment)
-    push qword [user_rsp]       ; RSP (user stack pointer)
+    push qword [abs user_rsp]   ; RSP (user stack pointer)
     push r11                    ; RFLAGS (with IF=1)
     push qword 0x1B             ; CS (user code segment)
     push rcx                    ; RIP (user return address)

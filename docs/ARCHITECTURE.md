@@ -1190,7 +1190,7 @@ typedef struct {
 | ---------- | --------- | -------- |
 | `CROSS_COMPILE` | (empty) | Toolchain prefix override |
 | `DEBUG=1` | 0 | `-Og -g` instead of `-O2` |
-| `MINIMAL=1` | 0 | Minimal kernel (no FS, no user mode) |
+| `MINIMAL=1` | 0 | Reduced kernel that stops after the front page |
 | `EXTRA_MINIMAL_SOURCES` | "" | Extra C files for the minimal build |
 | `VMM_DEBUG=1` | 0 | Declared in `toolchain.mk`, but the root Makefile replaces `CFLAGS` afterward, so this define is not currently passed to kernel compilation |
 | `USERMODE_TEST=1` | 0 | Boot embedded `hello` in ring 3 (used by `make test`) |

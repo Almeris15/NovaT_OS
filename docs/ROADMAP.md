@@ -885,14 +885,17 @@ release model.
 
 ### U2 — Usable console userland
 
-**State:** In progress. The shell provides `ls`, `cat`, `stat`, `touch`, `mkdir`,
-`mv`, `rm`, and `exec`; static userland now has functioning file creation and
-truncation through `openat`, an editor and copy utility, plus standard input from
-the console TTY. The `make vm-userland-test` G16 slice verifies editor
-create/open/edit/save, fileutil copy, shell return and built-in
+**State:** Complete for the personal-use VM profile. The shell provides `ls`,
+`cat`, `stat`, `touch`, `mkdir`, `mv`, `rm`, and `exec`; static userland has
+functioning file creation and truncation through `openat`, an editor, and a
+`fileutil` utility with metadata directory listing, copy, move, remove, and
+truncate. The `make vm-userland-test` G16 slice verifies editor
+create/open/edit/save, fileutil copy and listing, shell return and built-in
 file listing/move/remove, cold-boot persistence on a disposable Btrfs volume,
-safe write rejection on exhausted/read-only storage, and recovery-shell
-behavior when the volume is missing or rejected.
+injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, safe write
+rejection on exhausted/read-only storage, recovery of the shell after a
+faulting shell-launched image, and recovery-shell behavior when the volume is
+missing or rejected.
 
 - [x] Add a small line-oriented editor and file-copy utility.
 - [x] Document the static build/package/launch flow; static linking remains
@@ -907,19 +910,24 @@ behavior when the volume is missing or rejected.
   shell recovery and unchanged file contents.
 - [x] Add userland listing/move/remove as user programs; `fileutil ls`, `mv`,
   and `rm` are exercised by `make vm-userland-test`.
-- [ ] Cover broader full/read-only media error cases for copy and truncate, plus
-  real device I/O failures. G16 currently checks copy/truncate rejection on full
-  and read-only volumes and a missing-device-path open failure; device I/O fault
-  injection is still outstanding.
+- [x] Cover broader full/read-only media error cases for copy and truncate, plus
+  real device I/O failures: the gate now injects `/dev/fail-read` and
+  `/dev/fail-write` read/write errors, rejects a directory as a copy source and
+  a missing truncate target, and keeps checking full/read-only volume writes.
 - [x] Return to the kernel shell after a shell-launched user program exits;
   `make vm-userland-test` exercises editor save, copy, shell return, and
-  cold-boot persistence in one workflow.
-- [ ] Add an interactive userland directory-listing interface and complete
-  documented package/install examples for arbitrary user programs.
+  cold-boot persistence in one workflow. A shell-launched image that takes an
+  invalid user page fault also returns to the shell instead of halting.
+- [x] Add an interactive userland directory-listing interface and complete
+  documented package/install examples for arbitrary user programs. `fileutil ls`
+  now prints type and size metadata (defaulting to `/persist`), and
+  `docs/reference/USER_MODE_PROGRAMMING.md` documents the
+  `PACKAGED_USER_PROGS_EXTRA`/`EXTRA_PROGRAMS` workflow with a worked example.
 
 **Acceptance:** A user can operate the shell, create/edit/copy/move/remove files,
-and build/package/run a documented static user program without a GUI. The
-current G16 test is partial; dynamic linking remains separate U1 scope.
+and build/package/run a documented static user program without a GUI. Met by
+`make vm-userland-test`; dynamic linking remains separate U1 scope and general
+on-guest package installation is not implemented.
 
 ## H — Hardware compatibility
 

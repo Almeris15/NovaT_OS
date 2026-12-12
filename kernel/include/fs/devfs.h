@@ -18,6 +18,8 @@ typedef enum {
     DEV_URANDOM,   /* /dev/urandom - return non-blocking PRNG bytes */
     DEV_TTY,       /* /dev/ttyN - terminal device */
     DEV_FB,        /* /dev/fb - framebuffer device */
+    DEV_FAULT_READ,  /* /dev/fail-read - test-only injected read failure */
+    DEV_FAULT_WRITE, /* /dev/fail-write - test-only injected write failure */
 } devfs_type_t;
 
 typedef struct {
