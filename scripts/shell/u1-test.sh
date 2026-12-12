@@ -116,4 +116,6 @@ run_program '/bin/dltest' '[U1] dlopen/dlsym/dlclose PASS' \
   'dlopen/dlsym/dlclose'
 run_program '/bin/shmtest' '[U1] file-backed MAP_SHARED PASS' \
   'file-backed MAP_SHARED'
+run_program '/bin/u1fork' '[U1] fork + MAP_SHARED PASS' \
+  'fork/shared-mapping reference accounting'
 echo "[u1-test] PASS: U1 dynamic linking gate complete"

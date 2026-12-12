@@ -77,16 +77,16 @@ deadline=$((SECONDS + timeout_seconds))
 
 # Required markers that must ALL appear for smoke-test to pass
 declare -a required_markers=(
-  '[shell] ready'
-  '[fb] console ready'
-  '[signal] Initializing signal subsystem'
-  '[cow] Copy-on-Write subsystem initialized'
-  '[INFO ] [KGDB] GDB stub initialized'
-  '[init] devfs_init done'
-  '[init] memfs_register_vfs'
-  '[init] btrfs_init done'
-  '[init] vfs_init done'
-  '[init] syscall_init done'
+  '[SHELL] ready'
+  '[FB] console ready'
+  '[SIGNAL] Initializing signal subsystem'
+  '[COW] Copy-on-Write subsystem initialized'
+  '[KGDB] GDB stub initialized'
+  '[INIT] devfs_init done'
+  '[INIT] memfs_register_vfs'
+  '[INIT] btrfs_init done'
+  '[INIT] vfs_init done'
+  '[INIT] syscall_init done'
 )
 required_markers+=('[userbin] archive ready count=')
 declare -a failure_markers=()
@@ -97,7 +97,7 @@ if [[ "$want_u0" == 1 ]]; then
   required_markers+=('[U0] env USER=root PASSED')
   required_markers+=('[U0] PASS')
   # A rejected ELF must leave the kernel and the shell alive.
-  required_markers+=('[elf] Invalid program size for /mem/broken')
+  required_markers+=('[ELF] Invalid program size for /mem/broken')
   required_markers+=('exec: failed to load program')
   if [[ "$require_u0" == 1 && "$require_usermode" != 1 ]]; then
     # `make u0-test` launches the packaged binary by bare name so the gate
@@ -115,9 +115,16 @@ if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('[FORK] Child exit status verified')
   required_markers+=('[FORK] CoW test PASSED: parent data unchanged')
   required_markers+=('[FORK] Address-space teardown stress PASSED')
+  required_markers+=('[FORK] Orphan child reaping exercised')
+  required_markers+=('[VFS] fstat unlink stability PASSED')
+  required_markers+=('[TASK] reaped orphan')
   required_markers+=('[PAGING] Guard page rejection PASSED')
   required_markers+=('[MMAP] Six-argument mapping and release PASSED')
-  required_markers+=('[vmm] CoW fault handled')
+  if [[ "$require_usermode" == 1 ]]; then
+    required_markers+=('[MMAP] Repeated teardown frame accounting PASSED')
+    required_markers+=('[MMAP] Partial munmap range PASSED')
+  fi
+  required_markers+=('[VMM] CoW fault handled')
   required_markers+=('[PAGING] Demand paging test PASSED')
   required_markers+=('[PAGING] Persistence test PASSED')
   required_markers+=('[PIPE] Child wrote payload')
@@ -125,8 +132,8 @@ if [[ "$require_usermode" == 1 ]]; then
   required_markers+=('[SIGNAL] Handler ran at CPL3')
   required_markers+=('[SIGNAL] Self-delivery PASSED')
   required_markers+=('[TEST] All user-mode tests PASSED')
-  required_markers+=('[vmm] Demand-paged user stack page')
-  required_markers+=('[syscall] Task')
+  required_markers+=('[VMM] Demand-paged user stack page')
+  required_markers+=('[SYSCALL] Task')
   failure_markers+=('[FORK] fork() failed')
   failure_markers+=('[FORK] Child exit status FAILED')
   failure_markers+=('[FORK] CoW test FAILED')
@@ -191,7 +198,7 @@ inject_u0_launch() {
 
 check_marker() {
   local marker="$1"
-  if grep -Fq "$marker" "$serial_log"; then
+  if grep -Fiq "$marker" "$serial_log" 2>/dev/null; then
     # Only record once
     for s in "${seen_markers[@]}"; do
       [[ "$s" == "$marker" ]] && return 0

@@ -88,6 +88,8 @@ int vfs_unlink(const char* path);
 
 /* Read directory entries */
 int vfs_readdir(const char* path);
+int vfs_readdir_entries(const char* path, vfs_dirent_t* entries,
+                        uint32_t capacity);
 
 /* Create an empty file */
 int vfs_create(const char* path, uint32_t mode);

@@ -335,6 +335,8 @@ int btrfs_stat(const char* path, btrfs_inode_item_t* stat);
 
 /* List directory */
 int btrfs_readdir(const char* path);
+int btrfs_readdir_entries(const char* path, void* entries,
+                          uint32_t capacity, uint32_t entry_size);
 
 /* Create a file (S2: metadata persisted through the redo journal) */
 int btrfs_create(const char* path, uint32_t mode);

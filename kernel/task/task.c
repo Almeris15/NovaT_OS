@@ -117,6 +117,19 @@ void task_unblock(task_t* task) {
     task->state = TASK_READY;
 }
 
+/* Children cannot keep pointing at a deleted parent: the scheduler reaps
+ * parentless exited tasks, and a child would otherwise unblock a freed task
+ * when it exits. Called after the parent left the task list. */
+void task_orphan_children(task_t* task) {
+    for (task_t* t = task_head; t; t = t->next) {
+        if (t->parent == task) {
+            t->parent = NULL;
+            t->sibling_next = NULL;
+        }
+    }
+    task->first_child = NULL;
+}
+
 /* Delete a task */
 void task_delete(uint32_t pid) {
     task_t* task = task_get(pid);
@@ -134,8 +147,12 @@ void task_delete(uint32_t pid) {
         if (prev) prev->next = task->next;
     }
     if (task_tail == task) task_tail = prev;
+    task_orphan_children(task);
     dynlink_forget_task(task);
     if (task->page_table) {
+        /* Drop file-backed shared-mapping references before the page table
+         * (and any frames it still maps) is released. */
+        sys_mmap_forget_task(task);
         vmm_destroy_page_table((page_table_t*)task->page_table);
         task->page_table = NULL;
     }
@@ -308,14 +325,29 @@ void scheduler_start(task_t* first_task) {
 static task_t* pending_reap = NULL;
 
 static void task_reap_pending(void) {
-    if (!pending_reap || pending_reap == current_task) return;
-    if (pending_reap->state != TASK_EXITING) {
-        pending_reap = NULL;
-        return;
+    if (pending_reap && pending_reap != current_task) {
+        if (pending_reap->state == TASK_EXITING) {
+            task_t* dead = pending_reap;
+            pending_reap = NULL;
+            serial_puts("[task] reaped orphan\n");
+            task_delete(dead->pid);
+        } else {
+            pending_reap = NULL;
+        }
     }
-    task_t* dead = pending_reap;
-    pending_reap = NULL;
-    task_delete(dead->pid);
+    /* A task that exits with no parent to wait for it keeps a zombie entry and
+     * its whole address space forever. Reap every parentless exited task; the
+     * caller runs on a different task's stack, so no stack in use is freed. */
+    task_t* t = task_head;
+    while (t) {
+        task_t* next = t->next;
+        if (t != current_task && t->parent == NULL &&
+            t->state == TASK_EXITING) {
+            serial_puts("[task] reaped orphan\n");
+            task_delete(t->pid);
+        }
+        t = next;
+    }
 }
 
 /* Scheduler tick - called from timer IRQ handler to switch tasks */

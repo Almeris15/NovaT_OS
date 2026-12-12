@@ -34,6 +34,16 @@ int dynlink_map_interpreter(struct task* task, const char* path,
 /* Drop every registry entry owned by the task (exec or task deletion). */
 void dynlink_forget_task(struct task* task);
 
+/* Snapshot/restore helpers for exec: the old image's objects must survive a
+ * rejected exec and are only retired once the replacement has been loaded.
+ * Isolating the snapshot keeps the loader from reusing objects whose pages
+ * belong to the address space being replaced. */
+uint32_t dynlink_snapshot_task(struct task* task);
+void dynlink_isolate_snapshot(struct task* task, uint32_t mask);
+void dynlink_restore_snapshot(struct task* task, uint32_t mask);
+void dynlink_release_snapshot(struct task* task, uint32_t mask);
+void dynlink_discard_after(struct task* task, uint32_t mask);
+
 /* dlopen/dlsym/dlclose implementation used by the syscall layer. */
 void* dynlink_open(struct task* task, const char* name, int flags);
 void* dynlink_sym(struct task* task, void* handle, const char* name);

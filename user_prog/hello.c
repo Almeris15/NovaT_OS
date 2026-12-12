@@ -79,6 +79,69 @@ int main(void) {
     }
     WRITE_LITERAL("[FORK] Address-space teardown stress PASSED\n");
 
+    /* Exercise a child that exits without waiting for its own child. When the
+     * intermediate process exits, its child becomes an orphan and the
+     * scheduler must reap it after it exits. */
+    int orphan_parent = fork();
+    if (orphan_parent == 0) {
+        int orphan_child = fork();
+        if (orphan_child == 0) exit(0);
+        exit(orphan_child < 0 ? 1 : 0);
+    }
+    if (orphan_parent < 0) {
+        WRITE_LITERAL("[FORK] Orphan reaping setup FAILED\n");
+        return 1;
+    }
+    status = -1;
+    int waited_orphan_parent;
+    do {
+        waited_orphan_parent = wait(&status);
+    } while (waited_orphan_parent == 0);
+    if (waited_orphan_parent != orphan_parent || status != 0) {
+        WRITE_LITERAL("[FORK] Orphan reaping setup FAILED\n");
+        return 1;
+    }
+    WRITE_LITERAL("[FORK] Orphan child reaping exercised\n");
+
+    int stat_fd = openat(AT_FDCWD, "/mem/fstat-before", O_CREAT | O_RDWR, 0600);
+    static const char stat_payload[] = "fd-stable";
+    vfs_stat_t fd_stat;
+    if (stat_fd < 0) {
+        WRITE_LITERAL("[VFS] fstat test open FAILED\n");
+        return 1;
+    }
+    if (write(stat_fd, stat_payload, sizeof(stat_payload) - 1) !=
+        (int)(sizeof(stat_payload) - 1)) {
+        WRITE_LITERAL("[VFS] fstat test write FAILED\n");
+        return 1;
+    }
+    if (fstat(stat_fd, &fd_stat) != 0) {
+        WRITE_LITERAL("[VFS] fstat syscall FAILED\n");
+        return 1;
+    }
+    if (fd_stat.size != sizeof(stat_payload) - 1) {
+        WRITE_LITERAL("[VFS] fstat size FAILED\n");
+        return 1;
+    }
+    if ((fd_stat.mode & 0xF000) != 0x8000) {
+        WRITE_LITERAL("[VFS] fstat mode FAILED\n");
+        return 1;
+    }
+    if (unlink("/mem/fstat-before") != 0) {
+        WRITE_LITERAL("[VFS] fstat test unlink FAILED\n");
+        return 1;
+    }
+    if (fstat(stat_fd, &fd_stat) != 0 ||
+        fd_stat.size != sizeof(stat_payload) - 1) {
+        WRITE_LITERAL("[VFS] fstat after unlink FAILED\n");
+        return 1;
+    }
+    if (close(stat_fd) != 0) {
+        WRITE_LITERAL("[VFS] fstat test close FAILED\n");
+        return 1;
+    }
+    WRITE_LITERAL("[VFS] fstat unlink stability PASSED\n");
+
     int guard_pid = fork();
     if (guard_pid == 0) {
         volatile char* guard_page =
@@ -124,6 +187,77 @@ int main(void) {
         return 1;
     }
     WRITE_LITERAL("[MMAP] Six-argument mapping and release PASSED\n");
+
+#ifdef NOVAT_USERMODE_TEST
+    /* Require a stable free-frame count over repeated mmap/touch/unmap cycles;
+     * fork teardown is exercised separately by the address-space stress test. */
+    const uint64_t frame_test_base = 0x5100000000ULL;
+    const uint64_t frame_test_len = 2 * 4096ULL;
+    volatile uint64_t* frame_pages = mmap(
+        (void*)frame_test_base, frame_test_len, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (frame_pages != (void*)frame_test_base) {
+        WRITE_LITERAL("[MMAP] Frame accounting setup FAILED\n");
+        return 1;
+    }
+    for (int page = 0; page < 2; page++) frame_pages[page * 512] = page + 1;
+    if (munmap((void*)frame_pages, frame_test_len) != 0) {
+        WRITE_LITERAL("[MMAP] Frame accounting setup FAILED\n");
+        return 1;
+    }
+    uint32_t stable_frames = test_free_frames();
+    for (int iteration = 0; iteration < 8; iteration++) {
+        frame_pages = mmap((void*)frame_test_base, frame_test_len,
+                           PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if (frame_pages != (void*)frame_test_base) {
+            WRITE_LITERAL("[MMAP] Frame accounting map FAILED\n");
+            return 1;
+        }
+        for (int page = 0; page < 2; page++) {
+            frame_pages[page * 512] = (uint64_t)(iteration + page);
+        }
+        if (munmap((void*)frame_pages, frame_test_len) != 0) {
+            WRITE_LITERAL("[MMAP] Frame accounting unmap FAILED\n");
+            return 1;
+        }
+        uint32_t free_frames = test_free_frames();
+        if (free_frames + 2 < stable_frames) {
+            WRITE_LITERAL("[MMAP] Frame leak detected\n");
+            return 1;
+        }
+        stable_frames = free_frames;
+    }
+    WRITE_LITERAL("[MMAP] Repeated teardown frame accounting PASSED\n");
+#endif
+
+#ifdef NOVAT_USERMODE_TEST
+    void* partial = mmap((void*)0x5200000000ULL, 3 * 4096,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (partial != (void*)0x5200000000ULL) {
+        WRITE_LITERAL("[MMAP] Partial munmap setup FAILED\n");
+        return 1;
+    }
+    ((volatile uint64_t*)partial)[0] = 0x111;
+    ((volatile uint64_t*)partial)[1024] = 0x333;
+    if (munmap((char*)partial + 4096, 4096) != 0) {
+        WRITE_LITERAL("[MMAP] Partial munmap FAILED\n");
+        return 1;
+    }
+    void* middle = mmap((char*)partial + 4096, 4096,
+                        PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (middle != (char*)partial + 4096 ||
+        *(volatile uint64_t*)middle != 0 ||
+        ((volatile uint64_t*)partial)[0] != 0x111 ||
+        ((volatile uint64_t*)partial)[1024] != 0x333 ||
+        munmap(partial, 3 * 4096) != 0) {
+        WRITE_LITERAL("[MMAP] Partial munmap range FAILED\n");
+        return 1;
+    }
+    WRITE_LITERAL("[MMAP] Partial munmap range PASSED\n");
+#endif
 
     WRITE_LITERAL("[PAGING] Touching pages beyond the initial stack mapping...\n");
     volatile char pages[32 * 1024];

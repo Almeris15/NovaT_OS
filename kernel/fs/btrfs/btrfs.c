@@ -758,6 +758,52 @@ int btrfs_readdir(const char* path) {
     return 0;
 }
 
+int btrfs_readdir_entries(const char* path, void* output,
+                          uint32_t capacity, uint32_t entry_size) {
+    if (!path || !btrfs_fs.mounted || (!output && capacity) ||
+        entry_size < sizeof(uint64_t) + sizeof(uint32_t) + 1) return -1;
+    uint64_t dir_inode = 0;
+    if (btrfs_resolve_path(path, &dir_inode) != 0) return -1;
+    btrfs_inode_item_t dir_ino;
+    if (btrfs_read_inode(dir_inode, &dir_ino) != 0 ||
+        (dir_ino.mode & 0xF000) != 0x4000) return -1;
+
+    btrfs_key_t key = { .objectid = dir_inode, .type = BTRFS_DIR_ITEM, .offset = 0 };
+    btrfs_path_t path_state;
+    int idx = 0;
+    if (btrfs_tree_search_ge(btrfs_fs.fs_root, &key, &path_state, &idx,
+                             &fs_leaf) != 0) return -1;
+    uint32_t count = 0;
+    for (;;) {
+        int n = btrfs_leaf_nritems(&fs_leaf);
+        for (int i = idx < 0 ? 0 : idx; i < n; i++) {
+            btrfs_item_t ih;
+            if (btrfs_leaf_get_item(&fs_leaf, i, &ih) != 0) break;
+            if (ih.key.objectid != dir_inode) return (int)count;
+            if (ih.key.type != BTRFS_DIR_ITEM) continue;
+            btrfs_dir_item_t* di =
+                (btrfs_dir_item_t*)btrfs_leaf_item_ptr(&fs_leaf, &ih);
+            if (!di || ih.size < sizeof(*di) + di->name_len) continue;
+            if (count == capacity) return -1;
+            uint8_t* entry = (uint8_t*)output + (size_t)count * entry_size;
+            memset(entry, 0, entry_size);
+            uint64_t inode = di->location.objectid;
+            uint32_t type = di->type == BTRFS_FT_DIR ? 0x4000 : 0x8000;
+            memcpy(entry, &inode, sizeof(inode));
+            memcpy(entry + sizeof(inode), &type, sizeof(type));
+            size_t name_len = di->name_len;
+            size_t name_capacity = entry_size - sizeof(inode) - sizeof(type);
+            if (name_len >= name_capacity) name_len = name_capacity - 1;
+            memcpy(entry + sizeof(uint64_t) + sizeof(uint32_t),
+                   (uint8_t*)di + sizeof(*di), name_len);
+            count++;
+        }
+        if (btrfs_path_next_leaf(&path_state, &fs_leaf) != 0) break;
+        idx = 0;
+    }
+    return (int)count;
+}
+
 void btrfs_close_file(int fd) {
     if (fd >= 0 && fd < BTRFS_MAX_OPEN_FILES) {
         open_files[fd].in_use = 0;

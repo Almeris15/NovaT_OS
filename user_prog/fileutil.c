@@ -61,7 +61,8 @@ int cmd_copy(const char* src, const char* dst) {
     printf("Copying %s to %s\n", src, dst);
     while ((n = read(in_fd, buf, MAXLINE)) > 0) {
         printf("[fileutil] read %d bytes\n", n);
-        if (write(out_fd, buf, n) != n) {
+        int written = write(out_fd, buf, n);
+        if (written != n) {
             printf("Error: Write failed\n");
             close(in_fd);
             close(out_fd);
@@ -83,6 +84,54 @@ int cmd_copy(const char* src, const char* dst) {
     }
     close(out_fd);
     printf("Copied %d bytes from %s to %s\n", total, src, dst);
+    return 0;
+}
+
+static int cmd_list(const char* path) {
+    vfs_dirent_t entries[64];
+    int count = readdir(path, entries, 64);
+    if (count < 0) {
+        printf("Error: Cannot list %s\n", path);
+        return 1;
+    }
+    for (int i = 0; i < count; i++) {
+        printf("%s%s\n", entries[i].name,
+               (entries[i].type & 0xF000) == 0x4000 ? "/" : "");
+    }
+    return 0;
+}
+
+static int cmd_move(const char* src, const char* dst) {
+    if (rename(src, dst) != 0) {
+        printf("Error: Cannot move %s to %s\n", src, dst);
+        return 1;
+    }
+    printf("Moved %s to %s\n", src, dst);
+    return 0;
+}
+
+static int cmd_remove(const char* path) {
+    if (unlink(path) != 0) {
+        printf("Error: Cannot remove %s\n", path);
+        return 1;
+    }
+    printf("Removed %s\n", path);
+    return 0;
+}
+
+static int cmd_truncate(const char* path) {
+    int fd = openat(AT_FDCWD, path, O_WRONLY | O_TRUNC, 0);
+    if (fd < 0) {
+        printf("Error: Cannot truncate %s\n", path);
+        return 1;
+    }
+    if (fsync(fd) != 0) {
+        printf("Error: Cannot sync truncated file %s\n", path);
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    printf("Truncated %s\n", path);
     return 0;
 }
 
@@ -121,6 +170,10 @@ int main(int argc, char* argv[]) {
         printf("  Commands:\n");
         printf("    size <file>      - Show file size\n");
         printf("    copy <src> <dst> - Copy file\n");
+        printf("    ls <dir>         - List a directory\n");
+        printf("    mv <src> <dst>   - Move or rename a file\n");
+        printf("    rm <file>        - Remove a file\n");
+        printf("    truncate <file>  - Truncate a file to zero bytes\n");
         printf("    dump <file>      - Hex dump file\n");
         printf("    type <file>      - Display file contents\n");
         return 1;
@@ -148,6 +201,38 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         return cmd_copy(argv[2], argv[3]);
+    }
+
+    if (strcmp(argv[1], "ls") == 0) {
+        if (argc < 3) {
+            printf("Usage: fileutil ls <dir>\n");
+            return 1;
+        }
+        return cmd_list(argv[2]);
+    }
+
+    if (strcmp(argv[1], "mv") == 0) {
+        if (argc < 4) {
+            printf("Usage: fileutil mv <src> <dst>\n");
+            return 1;
+        }
+        return cmd_move(argv[2], argv[3]);
+    }
+
+    if (strcmp(argv[1], "rm") == 0) {
+        if (argc < 3) {
+            printf("Usage: fileutil rm <file>\n");
+            return 1;
+        }
+        return cmd_remove(argv[2]);
+    }
+
+    if (strcmp(argv[1], "truncate") == 0) {
+        if (argc < 3) {
+            printf("Usage: fileutil truncate <file>\n");
+            return 1;
+        }
+        return cmd_truncate(argv[2]);
     }
 
     if (strcmp(argv[1], "dump") == 0) {

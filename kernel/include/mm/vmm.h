@@ -15,6 +15,11 @@
 #define PTE_COW        (1ULL << 9)   /* Software-managed copy-on-write page */
 #define PTE_OWNED      (1ULL << 10)  /* Leaf frame is owned by this address space */
 #define PTE_SHARED     (1ULL << 11)  /* Read-only leaf frame has shared references */
+/* Software-only leaf marker for a file-backed MAP_SHARED page. Must live above
+ * the physical-address field (bits 12-51) and outside PAGE_NX; bit 52 is one of
+ * the available bits the CPU ignores, which requires CR4.PKE to stay clear
+ * (the kernel never enables protection keys). */
+#define PTE_FILE       (1ULL << 52)
 #define PTE_NOCACHE    (1ULL << 4)   /* PCD: bypass caches for MMIO ranges */
 
 #define USER_STACK_TOP    0x00007FFFFFFFFFFF
@@ -42,8 +47,15 @@ page_table_t* vmm_create_page_table(void);
 /* Destroy page table */
 void vmm_destroy_page_table(page_table_t* pt);
 
-/* Map a virtual address to physical address */
+/* Map a virtual address to physical address. The frame is registered as owned
+ * by this address space unless it is shared by another mapping. */
 int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags);
+
+/* Map a frame that is shared by more than one mapping (file-backed MAP_SHARED).
+ * The PTE is installed without the owned bit, so unmapping or tearing down one
+ * address space never releases a frame another mapping still references. */
+int vmm_map_shared_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr,
+                        uint64_t flags);
 
 /* Split a 2MB huge page at vaddr into 512 4KB pages in the given page table.
  * Needed because the bootloader may map low addresses as huge pages without
@@ -64,9 +76,6 @@ int vmm_prepare_user_write(page_table_t* pt, uint64_t addr, uint64_t len);
 
 /* Change user page permissions without replacing its frame or CoW metadata. */
 int vmm_protect_user_page(page_table_t* pt, uint64_t vaddr, uint64_t flags);
-/* Clear the owned bit on a mapped user page so unmapping one alias does not
- * release a frame shared with another mapping. */
-int vmm_mark_page_shared(page_table_t* pt, uint64_t vaddr);
 
 /* Switch to a page table (load CR3) */
 void vmm_switch_page_table(page_table_t* pt);

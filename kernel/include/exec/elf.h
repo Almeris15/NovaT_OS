@@ -182,37 +182,6 @@ typedef struct {
 #define ELF64_ST_BIND(info) ((info) >> 4)
 #define ELF64_ST_TYPE(info) ((info) & 0xF)
 
-/* Dynamic linking structures */
-typedef struct dynlib dynlib_t;
-
-struct dynlib {
-    const char* name;              /* Library name (DT_NEEDED) */
-    void* base_addr;               /* Load address */
-    uint64_t dyn_addr;             /* .dynamic section address */
-    uint64_t dyn_size;             /* .dynamic section size */
-    uint64_t strtab;               /* String table address */
-    uint64_t strsz;                /* String table size */
-    uint64_t symtab;               /* Symbol table address */
-    uint64_t syment;               /* Symbol entry size */
-    uint64_t rela;                 /* Rela table address */
-    uint64_t relasz;               /* Rela table size */
-    uint64_t relent;               /* Rela entry size */
-    uint64_t jmprel;               /* PLT relocations address */
-    uint64_t pltrelsz;             /* PLT relocations size */
-    uint64_t pltgot;               /* PLT/GOT address */
-    uint64_t init_array;           /* .init_array address */
-    uint64_t init_arraysz;         /* .init_array size */
-    uint64_t fini_array;           /* .fini_array address */
-    uint64_t fini_arraysz;         /* .fini_array size */
-    dynlib_t* next;                /* Next library in chain */
-};
-
-/* Dynamic linker state */
-typedef struct {
-    dynlib_t* libraries;           /* Loaded libraries */
-    dynlib_t* main_exec;           /* Main executable */
-} dynlinker_t;
-
 /* ELF loaders (musl-aware: ET_EXEC + ET_DYN/PIE, PT_TLS/INTERP logging,
  * brk init, Linux-style auxv stack image + legacy rdi/rsi args) */
 int elf_load(const char* path, task_t* task, uint64_t* entry_out);
@@ -223,23 +192,5 @@ int elf_load_with_args_env(const char* path, task_t* task, uint64_t* entry_out,
 
 /* Load ELF from an in-memory buffer (for embedded user programs). */
 int elf_load_from_memory(const void* data, size_t size, task_t* task, uint64_t* entry_out);
-
-/* Parse dynamic section */
-int elf_parse_dynamic(const elf64_dyn_t* dyn, dynlib_t* lib);
-
-/* Load shared library (dlopen) */
-void* dlopen(const char* filename, int flags);
-
-/* Get symbol address (dlsym) */
-void* dlsym(void* handle, const char* symbol);
-
-/* Close shared library (dlclose) */
-int dlclose(void* handle);
-
-/* Relocation application */
-int elf_apply_relocations(dynlib_t* lib, const elf64_rela_t* rela, size_t count, uint64_t base);
-
-/* Symbol lookup */
-void* elf_lookup_symbol(const char* name, dynlib_t* start);
 
 #endif

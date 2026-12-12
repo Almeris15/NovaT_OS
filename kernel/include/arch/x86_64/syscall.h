@@ -96,6 +96,8 @@ typedef struct {
 #define SYS_FSYNC  65
 /* File-backed shared mappings: flush a range of a MAP_SHARED mapping. */
 #define SYS_MSYNC  66
+#define SYS_TEST_FREE_FRAMES 67 /* USERMODE_TEST-only leak-test hook */
+#define SYS_READDIR 68
 
 /* arch_prctl codes (Linux-compatible for musl TLS) */
 #define ARCH_SET_FS 0x1002
@@ -137,6 +139,7 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
 #define MAP_PRIVATE    0x02
 #define MAP_ANONYMOUS  0x20
 #define MAP_FIXED      0x10
+#define MAP_FIXED_NOREPLACE 0x100000  /* fail instead of replacing a mapping */
 #define MAP_FAILED     ((void*)-1)
 
 /* Individual syscall implementations */
@@ -154,6 +157,9 @@ int sys_exec_with_args(const char* path, int argc, const char** argv);
 int sys_exec_with_args_env(const char* path, int argc, const char** argv,
                            int envc, const char** envp);
 int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp);
+/* Reaps an exited child and returns its PID; returns 0 when blocked waiting
+ * for a child to exit, and -1 when the caller has no children. status_out may
+ * be NULL. */
 int sys_wait(int* status_out);
 int sys_kill(uint32_t pid, int signum);
 int sys_signal(int signum, void* handler, void* trampoline);
@@ -161,6 +167,14 @@ int sys_pipe(int* fds);
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd, int64_t offset);
 int sys_munmap(void* addr, uint64_t len);
 int sys_msync(void* addr, uint64_t len, int flags);
+
+/* File-backed shared-mapping bookkeeping (kernel/arch/x86_64/syscall.c).
+ * fork retains one reference per inherited alias; address-space teardown
+ * releases the ones the task still holds. */
+struct task;
+void sys_mmap_retain_pages(void* page_table);
+void sys_mmap_forget_pages(void* page_table);
+void sys_mmap_forget_task(struct task* task);
 
 /* Job control syscalls */
 uint32_t sys_setsid(void);

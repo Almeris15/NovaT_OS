@@ -153,6 +153,9 @@ task_t* task_current(void);
 void task_set_current(task_t* task);
 task_t* task_next_ready(void);
 void task_delete(uint32_t pid);
+/* Detach children when a process exits; parentless zombies are reaped by the
+ * scheduler because no live process remains that can wait for them. */
+void task_orphan_children(task_t* task);
 
 /* Blocking and sleeping */
 void task_sleep_ms(uint32_t ms);

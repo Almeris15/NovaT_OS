@@ -130,7 +130,7 @@ static void safe_write_pte(uint64_t *entry, uint64_t value, const char *tag) {
         /* Extract physical page number (bits 12-51), clearing flags (0-11)
          * and reserved/NX bits (52-63). PAGE_NX (bit 63) must be masked out
          * so phys_in_range checks the real physical address. */
-        uint64_t phys = value & 0x000FFFFFFFFFFFF000ULL;
+        uint64_t phys = value & 0x000FFFFFFFFFF000ULL;
         if (!phys_in_range(phys)) {
             serial_puts("[vmm] BAD PTE WRITE: "); serial_puts(tag);
             serial_puts(" val="); serial_puthex64(value);
@@ -289,14 +289,18 @@ void vmm_destroy_page_table(page_table_t* pt) {
     free(pt);
 }
 
-int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flags) {
+static int vmm_map_page_flags(page_table_t* pt, uint64_t vaddr, uint64_t paddr,
+                              uint64_t flags, int owned) {
     if (!pt || !pt->pml4 || (vaddr & 0xFFFULL) != 0 ||
         (paddr & 0xFFFULL) != 0 || !phys_in_range(paddr) ||
         ((vaddr >> 47) != 0 && (vaddr >> 47) != 0x1FFFF) ||
         ((flags & PTE_USER) && vaddr >= 0x0000800000000000ULL)) {
         return -1;
     }
-    if (flags & PTE_USER) flags |= PTE_OWNED;
+    if (flags & PTE_USER) {
+        if (owned) flags |= PTE_OWNED;
+        else flags &= ~PTE_OWNED;
+    }
     VMM_DEBUG_BLOCK(serial_puts("[vmm_map_page] vaddr="); serial_puthex64(vaddr););
     VMM_DEBUG_BLOCK(serial_puts(" paddr="); serial_puthex64(paddr); serial_puts("\n"););
     
@@ -421,6 +425,18 @@ int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr, uint64_t flag
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     
     return 0;
+}
+
+int vmm_map_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr,
+                 uint64_t flags) {
+    return vmm_map_page_flags(pt, vaddr, paddr, flags, 1);
+}
+
+int vmm_map_shared_page(page_table_t* pt, uint64_t vaddr, uint64_t paddr,
+                        uint64_t flags) {
+    /* Mark the leaf so fork and CoW can identify a shared file alias from the
+     * page table alone, without consulting the mmap registry. */
+    return vmm_map_page_flags(pt, vaddr, paddr, flags | PTE_FILE, 0);
 }
 
 void vmm_unmap_page(page_table_t* pt, uint64_t vaddr) {
@@ -570,15 +586,6 @@ int vmm_protect_user_page(page_table_t* pt, uint64_t vaddr, uint64_t flags) {
         updated &= ~PTE_WRITE;
     }
     *leaf = updated;
-    __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
-    return 0;
-}
-
-int vmm_mark_page_shared(page_table_t* pt, uint64_t vaddr) {
-    if (!pt || (vaddr & 0xFFFULL)) return -1;
-    uint64_t* leaf = vmm_user_leaf_entry(pt, vaddr, 0);
-    if (!leaf || !(*leaf & PTE_PRESENT)) return -1;
-    *leaf &= ~PTE_OWNED;
     __asm__ __volatile__("invlpg (%0)" : : "r"(vaddr) : "memory");
     return 0;
 }
@@ -1012,7 +1019,13 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
                     if (!(pte & PTE_PRESENT)) continue;
 
                     uint64_t child_pte = pte;
-                    if ((pte & PTE_USER) && ((pte & PTE_WRITE) || (pte & PTE_COW))) {
+                    if (pte & PTE_FILE) {
+                        /* File-backed MAP_SHARED alias: both tasks keep the
+                         * same frame so writes stay visible, matching shared
+                         * mapping semantics. The mmap layer reference-counts
+                         * the frame once per address space. */
+                        child_pte = pte;
+                    } else if ((pte & PTE_USER) && ((pte & PTE_WRITE) || (pte & PTE_COW))) {
                         child_pte = (pte & ~(PTE_WRITE | PTE_SHARED)) | PTE_COW;
                     } else if ((pte & (PTE_USER | PTE_OWNED)) ==
                                (PTE_USER | PTE_OWNED)) {
@@ -1048,6 +1061,14 @@ page_table_t* vmm_clone_page_table(page_table_t* src) {
                     uint64_t pte = pt_table[pt_idx];
                     if ((pte & (PTE_PRESENT | PTE_USER)) !=
                         (PTE_PRESENT | PTE_USER)) continue;
+
+                    if (pte & PTE_FILE) {
+                        /* Shared file alias: leave it writable and unmarked so
+                         * parent and child keep observing each other's writes.
+                         * The mmap layer retains one reference per address
+                         * space (see sys_mmap_retain_pages). */
+                        continue;
+                    }
 
                     uint64_t shared_pte = pte;
                     if ((pte & PTE_WRITE) || (pte & PTE_COW)) {

@@ -52,7 +52,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
       - [Recovery Procedure](#recovery-procedure)
   - [U — Userland](#u--userland)
     - [U0 — Static user model](#u0--static-user-model)
-    - [U1 — Dynamic linking (active)](#u1--dynamic-linking-active)
+    - [U1 — Dynamic linking (complete)](#u1--dynamic-linking-complete)
     - [U2 — Usable console userland](#u2--usable-console-userland)
   - [H — Hardware compatibility](#h--hardware-compatibility)
     - [H0 — First reference machine](#h0--first-reference-machine)
@@ -905,8 +905,12 @@ behavior when the volume is missing or rejected.
   rejected.
 - [x] Exercise editor-save failure on exhausted and read-only volumes; verify
   shell recovery and unchanged file contents.
-- [ ] Complete userland listing/move/remove as user programs and cover broader
-  full/read-only media error cases (copy, truncate, and device I/O failures).
+- [x] Add userland listing/move/remove as user programs; `fileutil ls`, `mv`,
+  and `rm` are exercised by `make vm-userland-test`.
+- [ ] Cover broader full/read-only media error cases for copy and truncate, plus
+  real device I/O failures. G16 currently checks copy/truncate rejection on full
+  and read-only volumes and a missing-device-path open failure; device I/O fault
+  injection is still outstanding.
 - [x] Return to the kernel shell after a shell-launched user program exits;
   `make vm-userland-test` exercises editor save, copy, shell return, and
   cold-boot persistence in one workflow.

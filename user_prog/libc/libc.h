@@ -45,6 +45,10 @@ typedef uint32_t pid_t;
 #define SYS_IPC_NOTIFY 33
 #define SYS_SIGRETURN  61
 #define SYS_EXEC_WITH_ARGS_ENV 62
+#define SYS_FSTAT 38
+#ifdef NOVAT_USERMODE_TEST
+#define SYS_TEST_FREE_FRAMES 67
+#endif
 #define SYS_OPENAT 36
 #define O_RDONLY 0
 #define O_WRONLY 1
@@ -56,6 +60,7 @@ typedef uint32_t pid_t;
 #define SYS_MKDIR 64
 #define SYS_FSYNC 65
 #define SYS_MSYNC 66
+#define SYS_READDIR 68
 
 typedef int64_t off_t;
 #define PROT_NONE   0x0
@@ -194,7 +199,17 @@ typedef struct {
     uint64_t ctime;
     uint32_t nlink;
 } vfs_stat_t;
+typedef struct {
+    uint64_t inode;
+    uint32_t type;
+    char name[256];
+} vfs_dirent_t;
+int readdir(const char* path, vfs_dirent_t* entries, size_t capacity);
 int stat(const char* path, vfs_stat_t* st);
+int fstat(int fd, vfs_stat_t* st);
+#ifdef NOVAT_USERMODE_TEST
+uint32_t test_free_frames(void);
+#endif
 int unlink(const char* path);
 int rename(const char* oldpath, const char* newpath);
 int mkdir(const char* path, int mode);

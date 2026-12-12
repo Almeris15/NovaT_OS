@@ -160,6 +160,24 @@ wait_count '[shell] ready' 3
 send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
 wait_for 'Copied '
 wait_count '[shell] ready' 4
+send_text 'exec /bin/fileutil ls /persist'
+wait_for 'u2-copy.txt'
+wait_count '[shell] ready' 5
+send_text 'exec /bin/fileutil mv /persist/u2-copy.txt /persist/u2-moved.txt'
+wait_for 'Moved /persist/u2-copy.txt to /persist/u2-moved.txt'
+wait_count '[shell] ready' 6
+send_text 'exec /bin/fileutil ls /persist'
+wait_for 'u2-moved.txt'
+wait_count '[shell] ready' 7
+send_text 'exec /bin/fileutil mv /persist/u2-moved.txt /persist/u2-copy.txt'
+wait_for 'Moved /persist/u2-moved.txt to /persist/u2-copy.txt'
+wait_count '[shell] ready' 8
+send_text 'exec /bin/fileutil rm /persist/u2-copy.txt'
+wait_for 'Removed /persist/u2-copy.txt'
+wait_count '[shell] ready' 9
+send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
+wait_for 'Copied '
+wait_count '[shell] ready' 10
 
 stop_vm
 
@@ -169,6 +187,9 @@ wait_for '[shell] ready'
 send_text 'exec /bin/fileutil copy /persist/u2-copy.txt /persist/u2-cold.txt'
 wait_for 'Copied '
 wait_count '[shell] ready' 2
+send_text 'exec /bin/fileutil copy /dev/no-such-device /persist/u2-device-error.txt'
+wait_for 'Error: Cannot open source /dev/no-such-device'
+wait_count '[shell] ready' 3
 stop_vm
 
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
@@ -191,6 +212,12 @@ send_text 's /persist/u2.txt'
 wait_for 'Error: Cannot create /persist/u2.txt'
 send_text q
 wait_count '[shell] ready' 2
+send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2.txt'
+wait_for 'Error: Cannot open destination /persist/u2.txt'
+wait_count '[shell] ready' 3
+send_text 'exec /bin/fileutil truncate /persist/u2.txt'
+wait_for 'Error: Cannot truncate /persist/u2.txt'
+wait_count '[shell] ready' 4
 stop_vm
 [[ "$full_before" == "$(sha256sum "$full_disk" | awk '{print $1}')" ]]
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
@@ -211,6 +238,12 @@ send_text 's /persist/u2.txt'
 wait_for 'Error: Cannot create /persist/u2.txt'
 send_text q
 wait_count '[shell] ready' 2
+send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2.txt'
+wait_for 'Error: Cannot open destination /persist/u2.txt'
+wait_count '[shell] ready' 3
+send_text 'exec /bin/fileutil truncate /persist/u2.txt'
+wait_for 'Error: Cannot truncate /persist/u2.txt'
+wait_count '[shell] ready' 4
 stop_vm
 [[ "$readonly_before" == "$(sha256sum "$readonly_disk" | awk '{print $1}')" ]]
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \

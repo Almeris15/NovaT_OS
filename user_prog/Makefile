@@ -16,6 +16,10 @@ CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
 LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
 U1_TEST ?= 0
+USERMODE_TEST ?= 0
+ifeq ($(USERMODE_TEST),1)
+USER_CFLAGS += -DNOVAT_USERMODE_TEST
+endif
 PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor test_mmap test_dlopen test_demand_paging u0test persist_init timecheck
 
 .PHONY: mkdirs
@@ -29,7 +33,9 @@ all: $(PROGRAMS)
 
 ifeq ($(U1_TEST),1)
 all: $(BUILD_DIR)/dynhello $(BUILD_DIR)/libtest.so $(BUILD_DIR)/ld.so \
-     $(BUILD_DIR)/dynprog $(BUILD_DIR)/dltest $(BUILD_DIR)/shmtest
+     $(BUILD_DIR)/dynprog $(BUILD_DIR)/dltest $(BUILD_DIR)/shmtest \
+     $(BUILD_DIR)/libdep.so \
+     $(BUILD_DIR)/u1fork
 endif
 
 # U1 no-libc ET_DYN smoke executable. Keep it separate from the static
@@ -48,6 +54,15 @@ $(BUILD_DIR)/libtest.so: libtest.c | mkdirs
 	  -mno-red-zone -nostdlib -shared -Wl,--hash-style=sysv \
 	  -Wl,-soname,libtest.so -Wl,-z,noexecstack -o $@ $<
 	@echo "Built: libtest.so (ET_DYN)"
+
+# Shared object with a DT_NEEDED dependency, used to exercise dlclose teardown.
+$(BUILD_DIR)/libdep.so: libdep.c $(BUILD_DIR)/libtest.so | mkdirs
+	@echo "[CC] Linking dependent shared object: libdep.so"
+	@$(CC) -fno-builtin -ffreestanding -fPIC -fno-stack-protector \
+	  -mno-red-zone -nostdlib -shared -Wl,--hash-style=sysv \
+	  -Wl,-soname,libdep.so -Wl,-z,noexecstack -L$(BUILD_DIR) \
+	  -Wl,--no-as-needed -ltest -o $@ $<
+	@echo "Built: libdep.so (DT_NEEDED)"
 
 # U1 runtime linker mapped by the kernel through PT_INTERP at ELF_INTERP_BASE.
 $(BUILD_DIR)/ld.so: ldso/ldso.c | mkdirs
@@ -81,6 +96,13 @@ $(BUILD_DIR)/shmtest: shmtest.c | mkdirs
 	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
 	  -Wl,-z,noexecstack -o $@ $<
 	@echo "Built: shmtest (ET_DYN)"
+
+$(BUILD_DIR)/u1fork: u1fork.c | mkdirs
+	@echo "[CC] Linking fork/shared-mmap test: u1fork"
+	@$(CC) -fno-builtin -ffreestanding -fPIE -fno-stack-protector \
+	  -mno-red-zone -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+	  -Wl,-z,noexecstack -o $@ $<
+	@echo "Built: u1fork (ET_DYN)"
 
 # Generic build rule for user programs
 define BUILD_PROGRAM

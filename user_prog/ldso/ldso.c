@@ -301,14 +301,27 @@ __attribute__((noreturn)) void ldso_main(void) {
     }
 
     ldso_log("[ld.so] linked\n");
-    __asm__ __volatile__(
-        "mov %0, %%rsp\n\t"
-        "sub $8, %%rsp\n\t"
-        "xor %%rbp, %%rbp\n\t"
-        "jmp *%1\n"
-        :
-        : "r"(ldso_stack), "r"(main_entry)
-        : "memory");
+    /* Enter the main image with the process's original startup ABI intact:
+     * rsp points at argc (stack-walking startup code works) and rdi/rsi/rdx
+     * carry argc/argv/envp, which is the register ABI this kernel documents
+     * and user_prog/libc's _start expects. The values are read from memory so
+     * the compiler cannot alias them onto the registers being loaded. */
+    {
+        uint64_t jump_args[3];
+        jump_args[0] = argc;
+        jump_args[1] = (uint64_t)argv;
+        jump_args[2] = (uint64_t)envp;
+        __asm__ __volatile__(
+            "mov %0, %%rsp\n\t"
+            "mov 0(%2), %%rdi\n\t"
+            "mov 8(%2), %%rsi\n\t"
+            "mov 16(%2), %%rdx\n\t"
+            "xor %%rbp, %%rbp\n\t"
+            "jmp *%1\n\t"
+            :
+            : "r"(ldso_stack), "r"(main_entry), "r"(jump_args)
+            : "memory", "rdi", "rsi", "rdx");
+    }
     for (;;) __asm__ __volatile__("hlt");
 }
 

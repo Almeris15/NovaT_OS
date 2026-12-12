@@ -106,6 +106,21 @@ int stat(const char* path, vfs_stat_t* st) {
     return (int)_syscall2(SYS_STAT, (uint64_t)path, (uint64_t)st);
 }
 
+int readdir(const char* path, vfs_dirent_t* entries, size_t capacity) {
+    return (int)_syscall3(SYS_READDIR, (uint64_t)path, (uint64_t)entries,
+                          (uint64_t)capacity);
+}
+
+int fstat(int fd, vfs_stat_t* st) {
+    return (int)_syscall2(SYS_FSTAT, (uint64_t)fd, (uint64_t)st);
+}
+
+#ifdef NOVAT_USERMODE_TEST
+uint32_t test_free_frames(void) {
+    return (uint32_t)_syscall0(SYS_TEST_FREE_FRAMES);
+}
+#endif
+
 int unlink(const char* path) {
     return (int)_syscall1(SYS_UNLINK, (uint64_t)path);
 }

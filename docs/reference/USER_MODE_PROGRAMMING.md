@@ -196,7 +196,10 @@ Loads and executes ELF64 binary at `path`. Replaces current process image.
 int wait(int* status_out);  // Returns child PID, or 0 if blocked
 ```
 
-Waits for any child to exit. Stores exit status in `*status_out`.
+Waits for any child to exit. Stores exit status in `*status_out` when non-NULL.
+Returns the child PID after reaping; returns `0` when it blocks waiting for a
+child to exit, and `-1` if there are no children. A NULL status pointer is
+supported.
 
 #### `getpid(void)`
 

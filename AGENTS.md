@@ -93,7 +93,7 @@ make vm-release-test
 # USB xHCI bring-up, hub/HID enumeration, BOT/SCSI and hotplug
 make usb-test
 
-# User-mode integration test (ring 3 hello, fork/CoW, mmap, pipe, signal)
+# User-mode integration test (fork/CoW, orphan reaping, fstat unlink, mmap teardown, pipe, signal)
 make test
 
 # Packaged /bin launch check (argv/env through shell `exec`)
@@ -161,7 +161,7 @@ make debug        # Launch paused for GDB (port 1234)
 - `make vm-storage-test` builds with `VM_STORAGE=1 VM_STORAGE_TEST=1` and boots `q35` with a second raw IDE disk mounted at `/persist`; it installs `/persist/init` from `/bin/persist_init` on first boot, requires the ring-3 init marker after guest reboot, cold boot, and a copied backup image, verifies a guest marker write and the host-side Btrfs content, and requires missing, corrupt-superblock, and unsupported-allocator-version volumes to fall back to the shell without modification
 - `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
 - `make vm-network-test` builds with `NET_TEST=1`, boots `pc` and `q35` with e1000/user networking, checks static IPv4/IPv6 configuration, IPv4 UDP loopback, gateway ARP and ICMP, host-forwarded UDP echo to guest port 7, and shell `ifconfig`; network absence must remain non-fatal. IPv6 gateway connectivity is not yet gated.
-- `make u1-test` checks a self-contained ET_DYN, a `PT_INTERP=/bin/ld.so` program with `DT_NEEDED`, `dlopen`/`dlsym`/`dlclose`, and file-backed `MAP_SHARED` aliases and writeback. The supported RELA set is `R_X86_64_RELATIVE`, `R_X86_64_64`, `R_X86_64_GLOB_DAT`, and `R_X86_64_JUMP_SLOT`; SysV `DT_HASH` is required. REL, TLS, `TEXTREL`, unsupported relocations, and file-backed `MAP_PRIVATE` are not supported. Static remains the default/release model.
+- `make u1-test` checks a self-contained ET_DYN, a `PT_INTERP=/bin/ld.so` program with `DT_NEEDED`, `dlopen`/`dlsym`/`dlclose` (including a dependent shared object), preservation of live linker handles after rejected `exec`, file-backed `MAP_SHARED` aliases and writeback, and `fork` + `MAP_SHARED` reference accounting (shared alias stays shared, exit/reap drops the reference, last reference flushes). `wait(NULL)` is supported. The supported RELA set is `R_X86_64_RELATIVE`, `R_X86_64_64`, `R_X86_64_GLOB_DAT`, and `R_X86_64_JUMP_SLOT`; SysV `DT_HASH` is required. REL, TLS, `TEXTREL`, unsupported relocations, and file-backed `MAP_PRIVATE` are not supported. Static remains the default/release model.
 - `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, and `/bin/persist_init`; it verifies shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary package installation remains uncovered.
 - `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
 - `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
@@ -191,8 +191,13 @@ gdb build/kernel.elf
 target remote :1234
 ```
 
-**Known issues**: Page faults in user mode sometimes panic instead of being handled
-gracefully; DMA needs testing; there is no native Windows build path (use Docker or WSL).
+**Known issues**: `make MINIMAL=1` currently fails at link time because the reduced
+source list omits services still referenced by `kernel/init/kernel.c` and `task.c`
+(including VFS/platform initialization, signal/debug hooks, and CoW); it is not a
+verified build profile. Use the normal build until the profile is repaired. Page
+faults in user mode sometimes panic instead of being
+handled gracefully; DMA needs testing; there is no native Windows build path (use
+Docker or WSL).
 IRQ0 is unmasked when the scheduler starts; scheduler deadlines and QEMU fairness are
 verified by `make scheduler-test`, but physical scheduling and sync-primitive
 contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.

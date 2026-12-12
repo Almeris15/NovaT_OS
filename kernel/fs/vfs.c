@@ -140,10 +140,17 @@ typedef struct {
     int mem_index; /* index into memfs_files if is_memfs */
     intptr_t btrfs_fd;  /* underlying fd if btrfs, or device path pointer */
     char path[256];      /* path used to open the file (for mmap identity) */
+    int stat_valid;
+    vfs_stat_t stat_snapshot;
 } vfs_open_t;
 
 #define VFS_MAX_OPEN 64
 static vfs_open_t vfs_open_table[VFS_MAX_OPEN];
+
+static void vfs_capture_open_stat(vfs_open_t* fd) {
+    fd->stat_valid = fd->path[0] != '\0' &&
+                     vfs_stat(fd->path, &fd->stat_snapshot) == 0;
+}
 
 void vfs_init(void) {
     serial_puts("[vfs] Initializing Virtual Filesystem Layer\n");
@@ -199,17 +206,23 @@ static int vfs_open_internal(const char* path, int access_mode) {
     /* Check devfs */
     extern int devfs_is_device(const char* path);
     if (devfs_is_device(path)) {
-        /* Device files: store path pointer in btrfs_fd for later lookup */
+        /* Device files: the descriptor keeps its own copy of the device path.
+         * The caller's buffer is transient (syscall stack), so storing the
+         * pointer would leave a dangling reference after the syscall returns. */
         for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
+                memset(&vfs_open_table[fd], 0, sizeof(vfs_open_table[fd]));
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 2; /* Mark as device */
                 vfs_open_table[fd].access_mode = access_mode;
                 vfs_open_table[fd].pos = 0;
                 vfs_open_table[fd].mem_index = -1;
-                vfs_open_table[fd].btrfs_fd = (intptr_t)path;
+                vfs_open_table[fd].btrfs_fd = -1;
                 strlcpy(vfs_open_table[fd].path, path,
                         sizeof(vfs_open_table[fd].path));
+                vfs_open_table[fd].stat_snapshot.mode = VFS_TYPE_CHAR | 0666;
+                vfs_open_table[fd].stat_snapshot.nlink = 1;
+                vfs_open_table[fd].stat_valid = 1;
                 return fd;
             }
         }
@@ -226,6 +239,8 @@ static int vfs_open_internal(const char* path, int access_mode) {
                 }
                 for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
                     if (!vfs_open_table[fd].in_use) {
+                        memset(&vfs_open_table[fd], 0,
+                               sizeof(vfs_open_table[fd]));
                         vfs_open_table[fd].in_use = 1;
                         vfs_open_table[fd].is_memfs = 1;
                         vfs_open_table[fd].access_mode = access_mode;
@@ -234,6 +249,7 @@ static int vfs_open_internal(const char* path, int access_mode) {
                         vfs_open_table[fd].btrfs_fd = -1;
                         strlcpy(vfs_open_table[fd].path, path,
                                 sizeof(vfs_open_table[fd].path));
+                        vfs_capture_open_stat(&vfs_open_table[fd]);
                         return fd;
                     }
                 }
@@ -249,6 +265,7 @@ static int vfs_open_internal(const char* path, int access_mode) {
         if (bfd < 0) return -1;
         for (int fd = 3; fd < VFS_MAX_OPEN; fd++) {
             if (!vfs_open_table[fd].in_use) {
+                memset(&vfs_open_table[fd], 0, sizeof(vfs_open_table[fd]));
                 vfs_open_table[fd].in_use = 1;
                 vfs_open_table[fd].is_memfs = 0;
                 vfs_open_table[fd].access_mode = access_mode;
@@ -257,6 +274,7 @@ static int vfs_open_internal(const char* path, int access_mode) {
                 vfs_open_table[fd].btrfs_fd = bfd;
                 strlcpy(vfs_open_table[fd].path, path,
                         sizeof(vfs_open_table[fd].path));
+                vfs_capture_open_stat(&vfs_open_table[fd]);
                 return fd;
             }
         }
@@ -300,9 +318,8 @@ int vfs_read(int fd, void* buffer, uint32_t size) {
         if (vfs_open_table[fd].access_mode == 1) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
-            const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
             extern int devfs_read(const char* path, void* buffer, uint32_t size);
-            return devfs_read(path, buffer, size);
+            return devfs_read(vfs_open_table[fd].path, buffer, size);
         }
         
         if (vfs_open_table[fd].is_memfs) {
@@ -336,9 +353,8 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
         if (vfs_open_table[fd].access_mode == 0) return -1;
         /* Handle device files */
         if (vfs_open_table[fd].is_memfs == 2) {
-            const char* path = (const char*)vfs_open_table[fd].btrfs_fd;
             extern int devfs_write(const char* path, const void* buffer, uint32_t size);
-            return devfs_write(path, buffer, size);
+            return devfs_write(vfs_open_table[fd].path, buffer, size);
         }
 
         if (vfs_open_table[fd].is_memfs) {
@@ -359,6 +375,7 @@ int vfs_write(int fd, const void* buffer, uint32_t size) {
             f->data = nd;
             f->size = newsize;
             vfs_open_table[fd].pos = write_end;
+            vfs_open_table[fd].stat_snapshot.size = newsize;
             return (int)size;
         } else {
             /* Route writes to the Btrfs data path (S3: journaled, checksummed). */
@@ -527,6 +544,37 @@ int vfs_readdir(const char* path) {
     return btrfs_readdir(path);
 }
 
+int vfs_readdir_entries(const char* path, vfs_dirent_t* entries,
+                        uint32_t capacity) {
+    if (!path || (!entries && capacity)) return -1;
+    if (memfs_is_path(path)) {
+        size_t plen = strlen(path);
+        char prefix[256];
+        if (plen >= sizeof(prefix)) return -1;
+        memcpy(prefix, path, plen + 1);
+        if (plen && prefix[plen - 1] != '/') {
+            if (plen + 1 >= sizeof(prefix)) return -1;
+            prefix[plen++] = '/';
+            prefix[plen] = '\0';
+        }
+        uint32_t count = 0;
+        for (int i = 0; i < MEMFS_MAX_FILES; i++) {
+            if (!memfs_files[i].in_use ||
+                strncmp(memfs_files[i].path, prefix, plen) != 0) continue;
+            const char* rest = memfs_files[i].path + plen;
+            if (!*rest || strchr(rest, '/')) continue;
+            if (count == capacity) return -1;
+            vfs_dirent_t* entry = &entries[count++];
+            memset(entry, 0, sizeof(*entry));
+            entry->inode = (uint64_t)i + 1;
+            entry->type = memfs_files[i].is_dir ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+            strncpy(entry->name, rest, sizeof(entry->name) - 1);
+        }
+        return (int)count;
+    }
+    return btrfs_readdir_entries(path, entries, capacity, sizeof(*entries));
+}
+
 /* Public helper for creating memfs files */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode) {
     return memfs_create(path, is_dir, mode);
@@ -604,28 +652,14 @@ int vfs_fstat(int fd, vfs_stat_t* stat) {
         return 0;
     }
     if (fd < 0 || fd >= VFS_MAX_OPEN || !vfs_open_table[fd].in_use) return -1;
-    if (vfs_open_table[fd].is_memfs == 2) {
-        memset(stat, 0, sizeof(*stat));
-        stat->mode = VFS_TYPE_CHAR | 0666;
-        stat->nlink = 1;
+    /* A descriptor identifies the object opened, not the current occupant of
+     * its original pathname. Keep the open-time inode metadata so rename or
+     * unlink cannot make fstat report another object or fabricated defaults. */
+    if (vfs_open_table[fd].stat_valid) {
+        *stat = vfs_open_table[fd].stat_snapshot;
         return 0;
     }
-    if (vfs_open_table[fd].is_memfs) {
-        memfs_file_t* f = &memfs_files[vfs_open_table[fd].mem_index];
-        memset(stat, 0, sizeof(*stat));
-        stat->mode = f->mode;
-        stat->size = f->size;
-        stat->nlink = 1;
-        stat->uid = f->uid;
-        stat->gid = f->gid;
-        return 0;
-    }
-    /* Btrfs fd: no path available; report generic regular file.
-     * Full fstat-by-fd requires btrfs fd->inode mapping (future work). */
-    memset(stat, 0, sizeof(*stat));
-    stat->mode = VFS_TYPE_FILE | 0444;
-    stat->nlink = 1;
-    return 0;
+    return -1;
 }
 
 int vfs_fd_path(int fd, char* out, uint32_t capacity) {

@@ -15,10 +15,15 @@
 #include <task/pipe.h>
 #include <mm/cow.h>
 #include <mm/paging.h>
+#include <mm/oom_handler.h>
 #include <capability/capability.h>
 #include <drivers/timer.h>
 #include <drivers/time.h>
 #include <shell/shell.h>
+
+#ifndef USERMODE_TEST
+#define USERMODE_TEST 0
+#endif
 
 __attribute__((aligned(4096))) static uint8_t syscall_stack[4096];
 extern uint64_t kernel_rsp;
@@ -182,6 +187,20 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_unlink(path);
         }
 
+        case SYS_READDIR:
+        {
+            char path[SYSCALL_PATH_MAX];
+            uint64_t capacity = arg3;
+            if (copy_user_string((const char*)arg1, path, sizeof(path)) != 0 ||
+                capacity > 256 ||
+                (capacity && (capacity > UINT64_MAX / sizeof(vfs_dirent_t) ||
+                 prepare_user_output((void*)arg2,
+                                     capacity * sizeof(vfs_dirent_t)) != 0)))
+                return -1;
+            return vfs_readdir_entries(path, (vfs_dirent_t*)arg2,
+                                       (uint32_t)capacity);
+        }
+
         case SYS_EXEC:
         {
             char path[SYSCALL_PATH_MAX];
@@ -211,7 +230,9 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
         case SYS_FORK:
             return sys_fork(saved_context, user_rsp);
         case SYS_WAIT:
-            if (prepare_user_output((void*)arg1, sizeof(int)) != 0) return -1;
+            /* The status pointer is optional, as in POSIX wait(NULL). */
+            if (arg1 && prepare_user_output((void*)arg1, sizeof(int)) != 0)
+                return -1;
             return sys_wait((int*)arg1);
         
         case SYS_KILL:
@@ -232,6 +253,11 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
 
         case SYS_MSYNC:
             return sys_msync((void*)arg1, arg2, (int)arg3);
+
+#if USERMODE_TEST
+        case SYS_TEST_FREE_FRAMES:
+            return oom_free_frames();
+#endif
         
         case SYS_SETSID:
             return sys_setsid();
@@ -330,7 +356,8 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             sys_exit_group((int)arg1);
             return 0;
         case SYS_SET_TID_ADDRESS:
-            if (!is_user_ptr((void*)arg1, sizeof(int))) return -1;
+            if (arg1 && prepare_user_output((void*)arg1, sizeof(int)) != 0)
+                return -1;
             return sys_set_tid_address((int*)arg1);
         case SYS_CLOCK_GETTIME:
             if (!is_user_ptr((void*)arg2, 16)) return -1;
@@ -452,6 +479,15 @@ void sys_exit(int code) {
             page_table_t* user_pt = (page_table_t*)current->page_table;
             page_table_t* shell_pt =
                 (page_table_t*)current->shell_page_table;
+            /* The shell task survives exec, but the command image does not.
+             * Its un-waited children must not remain attached to the reused
+             * shell task indefinitely. */
+            task_orphan_children(current);
+            /* Release the exiting image's bookkeeping while its page table is
+             * still the task's: dynamic objects and shared file references
+             * must not outlive the address space that owns them. */
+            dynlink_forget_task(current);
+            sys_mmap_forget_pages(user_pt);
             vmm_switch_page_table(shell_pt ? shell_pt : vmm_kernel_page_table());
             current->page_table = shell_pt;
             if (user_pt) vmm_destroy_page_table(user_pt);
@@ -483,6 +519,10 @@ void sys_exit(int code) {
             return;
         }
         current->exit_code = code;
+        /* Children cannot be waited for after their parent exits. Detach them
+         * now, not only when the parent is eventually reaped, so a zombie
+         * parent cannot keep an orphaned child alive indefinitely. */
+        task_orphan_children(current);
         task_set_state(current, TASK_EXITING);
         /* Wake parent if waiting */
         if (current->parent) {
@@ -569,10 +609,16 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
                            int envc, const char** envp) {
     task_t* t = task_current();
     if (!t) return -1;
-    /* A new image replaces the task's dynamic-linker registry. The old page
-     * table may survive for the shell, but its dynamic objects do not. */
-    dynlink_forget_task(t);
     uint64_t flags = exec_enter_critical();
+    /* A new image replaces the task's dynamic-linker registry, but the old
+     * image must stay runnable if the replacement turns out to be invalid.
+     * Remember what the task already owns and retire it only after the new
+     * image has been validated and loaded. */
+    uint32_t old_objs = dynlink_snapshot_task(t);
+    /* Keep the doomed generation out of symbol resolution while the new image
+     * loads; otherwise a shared dependency would be reused from the address
+     * space about to be destroyed. */
+    dynlink_isolate_snapshot(t, old_objs);
     /* A rejected image must leave the caller runnable: task_set_usermode
      * replaces the address space before the ELF is validated, so keep the old
      * state and roll back on failure instead of stranding the task in ring 3
@@ -584,11 +630,19 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
     context_t old_context = t->context;
     /* Prepare user mode */
     if (task_set_usermode(t) != 0) {
+        dynlink_restore_snapshot(t, old_objs);
         exec_leave_critical(flags);
         return -1;
     }
     page_table_t* new_pt = (page_table_t*)t->page_table;
     if (t->ring != 3 || !new_pt) {
+        t->page_table = old_pt;
+        t->ring = old_ring;
+        t->user_stack_top = old_stack_top;
+        t->user_stack_base = old_stack_base;
+        t->context = old_context;
+        dynlink_restore_snapshot(t, old_objs);
+        if (new_pt && new_pt != old_pt) vmm_destroy_page_table(new_pt);
         exec_leave_critical(flags);
         return -1;
     }
@@ -599,10 +653,23 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
         t->user_stack_top = old_stack_top;
         t->user_stack_base = old_stack_base;
         t->context = old_context;
+        /* The failed attempt's objects live in new_pt: release them against
+         * that table so their pages are unmapped there, not in the restored
+         * old address space. The pre-existing objects stay valid, so a
+         * rejected exec no longer destroys a live process's dlopen handles. */
+        t->page_table = new_pt;
+        dynlink_discard_after(t, old_objs);
+        t->page_table = old_pt;
+        dynlink_restore_snapshot(t, old_objs);
         vmm_destroy_page_table(new_pt);
         exec_leave_critical(flags);
         return -1;
     }
+    /* The replacement is validated and loaded. Retire the old image's objects
+     * against the old page table, which still owns their pages. */
+    t->page_table = old_pt;
+    dynlink_release_snapshot(t, old_objs);
+    t->page_table = new_pt;
     /* Stage the new image for the next scheduler entry. A kernel-mode caller
      * (the shell) returns to its loop for one more turn; the timer or the next
      * sys_yield() then resumes at the new user entry point. */
@@ -612,8 +679,18 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
     if (old_ring == 0 && strcmp(t->name, "shell") == 0) {
         t->shell_page_table = old_pt;
         t->return_to_shell = 1;
+        vmm_switch_page_table(new_pt);
+    } else {
+        vmm_switch_page_table(new_pt);
+        if (old_pt && old_ring == 3) {
+            /* exec from user mode: the replaced address space is dead. Release
+             * its shared-mapping references before freeing the page table, or
+             * the frames and registry slots outlive the process. Safe here
+             * because the kernel already runs on the new CR3. */
+            sys_mmap_forget_pages(old_pt);
+            vmm_destroy_page_table(old_pt);
+        }
     }
-    vmm_switch_page_table(new_pt);
     exec_leave_critical(flags);
     return 0;
 }
@@ -642,6 +719,9 @@ int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp_val
         return -1;
     }
     cow_mark_shared_pages((page_table_t*)child->page_table);
+    /* File-backed MAP_SHARED aliases stay shared across fork, so the child
+     * holds one reference per inherited mapping. */
+    sys_mmap_retain_pages((page_table_t*)child->page_table);
     child->ring = 3;
     child->priority = parent->priority;
     child->user_stack_top = parent->user_stack_top;
@@ -683,6 +763,11 @@ int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp_val
 int sys_wait(int* status_out) {
     task_t* parent = task_current();
     if (!parent) return -1;
+    if (status_out && prepare_user_output(status_out, sizeof(*status_out)) != 0)
+        return -1;
+    /* Without children there is nothing to wait for; blocking here would hang
+     * the caller forever. */
+    if (!parent->first_child) return -1;
     /* Scan children for an exited one */
     task_t* prev = NULL;
     task_t* curr = parent->first_child;
@@ -696,7 +781,7 @@ int sys_wait(int* status_out) {
             /* Free task */
             task_delete(curr->pid);
             /* Copy status to user */
-            if (status_out && is_user_ptr(status_out, sizeof(int))) {
+            if (status_out) {
                 *status_out = status;
             }
             return pid;
@@ -720,7 +805,7 @@ int sys_signal(int signum, void* handler, void* trampoline) {
 }
 
 int sys_pipe(int* fds) {
-    if (!fds) return -1;
+    if (!fds || prepare_user_output(fds, sizeof(int) * 2) != 0) return -1;
     int write_fd;
     int read_fd = pipe_create(&write_fd);
     if (read_fd < 0) return -1;
@@ -754,6 +839,19 @@ static mmap_file_page_t* mmap_file_find(const char* path,
     return NULL;
 }
 
+/* Locate the registry entry that owns a physical frame. Several virtual
+ * mappings (and, after fork, several address spaces) may share one entry. */
+static mmap_file_page_t* mmap_file_find_paddr(uint64_t paddr) {
+    paddr &= 0x000FFFFFFFFFF000ULL;
+    if (!paddr) return NULL;
+    for (int i = 0; i < MMAP_FILE_PAGES; i++) {
+        if (mmap_file_pages[i].in_use && mmap_file_pages[i].paddr == paddr) {
+            return &mmap_file_pages[i];
+        }
+    }
+    return NULL;
+}
+
 static mmap_file_page_t* mmap_file_add(const char* path, uint64_t file_offset,
                                        uint64_t paddr, int writable) {
     for (int i = 0; i < MMAP_FILE_PAGES; i++) {
@@ -773,15 +871,28 @@ static mmap_file_page_t* mmap_file_add(const char* path, uint64_t file_offset,
 
 static int mmap_flush_page(mmap_file_page_t* page) {
     if (!page || !page->in_use || !page->writable) return 0;
+    /* A MAP_SHARED mapping of the file's last partial page must not write the
+     * zero fill beyond EOF back into the file: that silently grows it. Only
+     * bytes inside the current file are persisted. */
+    vfs_stat_t st;
+    if (vfs_stat(page->path, &st) != 0) {
+        serial_printf("[mmap] cannot stat %s to flush\n", page->path);
+        return -1;
+    }
+    if (page->file_offset >= st.size) return 0;
+    uint32_t length = 4096;
+    if (st.size - page->file_offset < length) {
+        length = (uint32_t)(st.size - page->file_offset);
+    }
     int fd = vfs_open_mode(page->path, 2);
     if (fd < 0) {
         serial_printf("[mmap] cannot reopen %s to flush\n", page->path);
         return -1;
     }
     int written = vfs_pwrite(fd, (const void*)(page->paddr + KERNEL_BASE),
-                             4096, page->file_offset);
+                             length, page->file_offset);
     vfs_close(fd);
-    if (written != 4096) {
+    if (written != (int)length) {
         serial_printf("[mmap] short flush for %s at 0x%lx\n",
                       page->path, page->file_offset);
         return -1;
@@ -808,22 +919,91 @@ static void mmap_release_file_page(mmap_file_page_t* page) {
 static void mmap_release_page_at(page_table_t* pt, uint64_t vaddr) {
     uint64_t phys = vmm_get_physical(pt, vaddr) & 0x000FFFFFFFFFF000ULL;
     if (!phys) return;
-    for (int i = 0; i < MMAP_FILE_PAGES; i++) {
-        if (mmap_file_pages[i].in_use &&
-            mmap_file_pages[i].paddr == phys) {
-            mmap_release_file_page(&mmap_file_pages[i]);
-            return;
+    mmap_file_page_t* page = mmap_file_find_paddr(phys);
+    if (page) mmap_release_file_page(page);
+}
+
+/* Walk the user half of a page table and invoke fn for every present leaf
+ * frame. Huge pages are skipped: user mappings are always installed as 4 KiB
+ * pages, so a user huge page would be a bug rather than a shared mapping. */
+static void mmap_walk_user_frames(page_table_t* pt,
+                                  void (*fn)(uint64_t paddr)) {
+    if (!pt || !pt->pml4) return;
+    for (int pml4_idx = 0; pml4_idx < 256; pml4_idx++) {
+        uint64_t pml4e = pt->pml4[pml4_idx];
+        if (!(pml4e & PTE_PRESENT) || !(pml4e & PTE_USER)) continue;
+        uint64_t* pdpt = (uint64_t*)((pml4e & 0x000FFFFFFFFFF000ULL) +
+                                     KERNEL_BASE);
+        for (int pdpt_idx = 0; pdpt_idx < 512; pdpt_idx++) {
+            uint64_t pdpte = pdpt[pdpt_idx];
+            if (!(pdpte & PTE_PRESENT) || !(pdpte & PTE_USER) ||
+                (pdpte & PTE_PS)) continue;
+            uint64_t* pd = (uint64_t*)((pdpte & 0x000FFFFFFFFFF000ULL) +
+                                       KERNEL_BASE);
+            for (int pd_idx = 0; pd_idx < 512; pd_idx++) {
+                uint64_t pde = pd[pd_idx];
+                if (!(pde & PTE_PRESENT) || !(pde & PTE_USER) ||
+                    (pde & PTE_PS)) continue;
+                uint64_t* table = (uint64_t*)((pde & 0x000FFFFFFFFFF000ULL) +
+                                              KERNEL_BASE);
+                for (int pt_idx = 0; pt_idx < 512; pt_idx++) {
+                    uint64_t pte = table[pt_idx];
+                    if ((pte & (PTE_PRESENT | PTE_USER)) !=
+                        (PTE_PRESENT | PTE_USER)) continue;
+                    /* Only shared file aliases are reference-counted here. */
+                    if (!(pte & PTE_FILE)) continue;
+                    fn(pte & 0x000FFFFFFFFFF000ULL);
+                }
+            }
         }
+    }
+}
+
+static void mmap_retain_frame(uint64_t paddr) {
+    mmap_file_page_t* page = mmap_file_find_paddr(paddr);
+    if (page) page->refcount++;
+}
+
+static void mmap_release_frame(uint64_t paddr) {
+    mmap_file_page_t* page = mmap_file_find_paddr(paddr);
+    if (page) mmap_release_file_page(page);
+}
+
+/* fork: the child inherits every shared file alias, so take one reference per
+ * inherited mapping. Teardown releases them again. */
+void sys_mmap_retain_pages(void* page_table) {
+    mmap_walk_user_frames((page_table_t*)page_table, mmap_retain_frame);
+}
+
+/* Address-space teardown: drop the shared file references the task still holds
+ * (mappings it never munmap'd). Without this the frames and their registry
+ * slots leak for the lifetime of the kernel. */
+void sys_mmap_forget_pages(void* page_table) {
+    mmap_walk_user_frames((page_table_t*)page_table, mmap_release_frame);
+}
+
+void sys_mmap_forget_task(struct task* task) {
+    if (task && task->page_table) {
+        sys_mmap_forget_pages(task->page_table);
     }
 }
 
 static int mmap_find_free_vaddr(page_table_t* pt, uint64_t page_len,
                                 uint64_t* out) {
-    static uint64_t mmap_hint = 0x000040000000; /* 4GB */
+    static const uint64_t mmap_base = 0x000040000000ULL; /* 4GB */
+    static uint64_t mmap_hint = 0x000040000000ULL; /* 4GB */
     uint64_t candidate = (mmap_hint + 4095) & ~4095ULL;
+    int restarted = 0;
     for (;;) {
         if (candidate >= 0x0000800000000000ULL ||
-            page_len > 0x0000800000000000ULL - candidate) return -1;
+            page_len > 0x0000800000000000ULL - candidate) {
+            /* The hint only ever moves forward, so a long-lived kernel would
+             * eventually exhaust the range even with an empty address space.
+             * Re-scan once from the base before reporting failure. */
+            if (restarted) return -1;
+            restarted = 1;
+            candidate = mmap_base;
+        }
         int available = 1;
         for (uint64_t offset = 0; offset < page_len; offset += 4096) {
             if (vmm_get_physical(pt, candidate + offset) != 0) {
@@ -892,8 +1072,22 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
             page_len > 0x0000800000000000ULL - vaddr) {
             return MAP_FAILED;
         }
+        int occupied = 0;
         for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
-            if (vmm_get_physical(pt, v) != 0) return MAP_FAILED;
+            if (vmm_get_physical(pt, v) != 0) {
+                occupied = 1;
+                break;
+            }
+        }
+        if (occupied && (flags & MAP_FIXED_NOREPLACE)) return MAP_FAILED;
+        if (occupied) {
+            /* POSIX MAP_FIXED replaces what is already there. Release shared
+             * file references before the page table entries disappear. */
+            for (uint64_t v = vaddr; v < vaddr + page_len; v += 4096) {
+                if (!vmm_is_user_accessible(pt, v)) continue;
+                mmap_release_page_at(pt, v);
+                vmm_unmap_page(pt, v);
+            }
         }
     } else if (mmap_find_free_vaddr(pt, page_len, &vaddr) != 0) {
         return MAP_FAILED;
@@ -934,6 +1128,7 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
                 file_page = mmap_file_add(file_path, file_offset, paddr,
                                           (prot & PROT_WRITE) != 0);
                 if (!file_page) {
+                    serial_puts("[mmap] shared file-page registry full\n");
                     paging_free_frame(paddr);
                     goto rollback;
                 }
@@ -945,7 +1140,10 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
             memset((void*)(paddr + KERNEL_BASE), 0, 4096);
         }
 
-        if (vmm_map_page(pt, v, paddr, pte_flags) != 0) {
+        int map_rc = file_backed
+                         ? vmm_map_shared_page(pt, v, paddr, pte_flags)
+                         : vmm_map_page(pt, v, paddr, pte_flags);
+        if (map_rc != 0) {
             if (file_backed) {
                 if (new_file_page) {
                     mmap_release_file_page(mmap_file_find(
@@ -956,15 +1154,6 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
             } else if (paging_free_frame(paddr) != 0) {
                 serial_puts("[syscall] Failed to release unmapped mmap frame\n");
             }
-            goto rollback;
-        }
-        if (file_backed &&
-            vmm_mark_page_shared(pt, v) != 0) {
-            /* The page is mapped but is not registered as shared; drop it
-             * before rolling back so no owned frame is leaked. */
-            mmap_release_page_at(pt, v);
-            vmm_unmap_page(pt, v);
-            v += 4096;
             goto rollback;
         }
     }
@@ -1007,7 +1196,8 @@ int sys_munmap(void* addr, uint64_t len) {
 }
 
 /* Write back dirty MAP_SHARED pages in the range. The filesystem commits
- * synchronously, so a successful flush is durable when the fd write returns. */
+ * synchronously, so a successful flush is durable when the fd write returns.
+ * MS_ASYNC is treated as MS_SYNC: there is no writeback daemon to defer to. */
 int sys_msync(void* addr, uint64_t len, int flags) {
     (void)flags;
     if (!addr || len == 0) return -1;
@@ -1027,13 +1217,8 @@ int sys_msync(void* addr, uint64_t len, int flags) {
     for (uint64_t v = start; v < end; v += 4096) {
         uint64_t phys = vmm_get_physical(pt, v) & 0x000FFFFFFFFFF000ULL;
         if (!phys) continue;
-        for (int i = 0; i < MMAP_FILE_PAGES; i++) {
-            if (mmap_file_pages[i].in_use &&
-                mmap_file_pages[i].paddr == phys) {
-                if (mmap_flush_page(&mmap_file_pages[i]) != 0) return -1;
-                break;
-            }
-        }
+        mmap_file_page_t* page = mmap_file_find_paddr(phys);
+        if (page && mmap_flush_page(page) != 0) return -1;
     }
 
     return 0;
@@ -1092,7 +1277,9 @@ int sys_setpgid(uint32_t pid, uint32_t pgid) {
 }
 
 uint32_t sys_getpgid(uint32_t pid) {
-    task_t* target = task_get(pid ? pid : task_current()->pid);
+    task_t* current = task_current();
+    if (!current) return 0;
+    task_t* target = task_get(pid ? pid : current->pid);
     if (!target) return 0;
     
     return target->pgid;
@@ -1166,6 +1353,13 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
         if (!vmm_is_user_accessible(pt, v) ||
             vmm_protect_user_page(pt, v, pte_flags) != 0) {
             return -1;
+        }
+        if (prot & PROT_WRITE) {
+            /* A shared file page that becomes writable only now must still be
+             * written back on msync/munmap. */
+            uint64_t phys = vmm_get_physical(pt, v) & 0x000FFFFFFFFFF000ULL;
+            mmap_file_page_t* page = mmap_file_find_paddr(phys);
+            if (page) page->writable = 1;
         }
     }
     
@@ -1446,7 +1640,7 @@ int sys_openat(int dirfd, const char* path, int flags, int mode) {
     if (flags & 0x40) {
         vfs_stat_t st;
         if (vfs_stat(path, &st) != 0 &&
-            vfs_create(path, (uint32_t)(mode & 0777)) != 0) {
+            vfs_create(path, VFS_TYPE_FILE | (uint32_t)(mode & 0777)) != 0) {
             return -1;
         }
     }
@@ -1480,6 +1674,7 @@ void sys_exit_group(int code) {
 int sys_set_tid_address(int* tidptr) {
     task_t* current = task_current();
     if (!current) return -1;
+    if (tidptr && prepare_user_output(tidptr, sizeof(*tidptr)) != 0) return -1;
     current->tid_address = tidptr;
     /* Linux returns the PID (TID). */
     return (int)current->pid;
@@ -1542,13 +1737,15 @@ int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsets
     if (signum < 1 || signum >= 32) return -1;
     /* musl passes struct sigaction; phase 1 only extracts handler.
      * Layout: handler at offset 0 (8 bytes on x86_64). */
-    if (oldact && prepare_user_output(oldact, 8) == 0) {
+    if (oldact && prepare_user_output(oldact, 8) != 0) return -1;
+    if (act && !is_user_ptr(act, 8)) return -1;
+    if (oldact) {
         void* cur = NULL;
         task_t* t = task_current();
         if (t) cur = t->signal_handlers[signum];
-        safe_memcpy(oldact, 8, &cur, 8);
+        if (safe_memcpy(oldact, 8, &cur, 8) != 0) return -1;
     }
-    if (act && is_user_ptr(act, 8)) {
+    if (act) {
         void* handler = NULL;
         memcpy(&handler, act, 8);
         task_t* current = task_current();
@@ -1559,11 +1756,13 @@ int sys_rt_sigaction(int signum, const void* act, void* oldact, uint64_t sigsets
 }
 
 int sys_rt_sigprocmask(int how, const void* set, void* oldset, uint64_t sigsetsize) {
-    (void)how; (void)set; (void)sigsetsize;
+    (void)how; (void)sigsetsize;
+    if (set && !is_user_ptr(set, 8)) return -1;
+    if (oldset && prepare_user_output(oldset, 8) != 0) return -1;
     /* Phase 1: no signal masking; report empty old mask. */
-    if (oldset && prepare_user_output(oldset, 8) == 0) {
+    if (oldset) {
         uint64_t zero = 0;
-        safe_memcpy(oldset, 8, &zero, 8);
+        if (safe_memcpy(oldset, 8, &zero, 8) != 0) return -1;
     }
     return 0;
 }
@@ -1661,7 +1860,8 @@ int sys_madvise(void* addr, uint64_t len, int advice) {
 }
 
 int sys_sigaltstack(const void* ss, void* oss) {
-    if (oss && prepare_user_output(oss, 24) == 0) memset(oss, 0, 24); /* report disabled */
-    (void)ss;
+    if (ss && !is_user_ptr(ss, 24)) return -1;
+    if (oss && prepare_user_output(oss, 24) != 0) return -1;
+    if (oss) memset(oss, 0, 24); /* report disabled */
     return 0;
 }

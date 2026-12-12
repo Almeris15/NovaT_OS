@@ -289,10 +289,10 @@ DEBUG_SRCS := $(DEBUG_DIR)/kgdb.c $(DEBUG_DIR)/kdump.c
 
 ifeq ($(MINIMAL),1)
 # Minimal kernel sources: essential entry, basic drivers and core subsystems
-C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
-	$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
-	$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
-	$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
+	C_SOURCES := $(INIT_SRCS) $(DRIVERS_DIR)/console.c $(DRIVERS_DIR)/serial.c $(LIB_DIR)/panic.c \
+		$(ARCH_DIR)/gdt.c $(ARCH_DIR)/idt.c $(MM_DIR)/paging.c $(ARCH_DIR)/pic.c $(ARCH_DIR)/apic.c $(ARCH_DIR)/tss.c \
+		$(TASK_DIR)/task.c $(DRIVERS_DIR)/timer.c $(LIB_DIR)/debug.c $(LIB_DIR)/heap.c $(LIB_DIR)/string.c \
+		$(MM_DIR)/vmm.c $(MM_DIR)/oom_handler.c $(DRIVERS_DIR)/keyboard.c $(DRIVERS_DIR)/keymap.c $(SHELL_DIR)/minimal_shell.c $(EXTRA_MINIMAL_SOURCES)
 else
 C_SOURCES := $(MM_SRCS) $(TASK_SRCS) $(FS_SRCS) $(NET_SRCS) $(BOOT_SRCS) $(DRIVER_SRCS) $(EXEC_SRCS) $(LIB_SRCS) \
 	$(INIT_SRCS) $(ARCH_SRCS) $(SHELL_SRCS) $(IPC_SRCS) $(DEBUG_SRCS)
@@ -320,9 +320,14 @@ USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 # A curated subset is packaged because the BIOS loader stages the kernel in the
 # 512 KiB window at 0x20000 below the 0xA0000 video hole (see bootloader/boot.asm).
 ifeq ($(U1_TEST),1)
-PACKAGED_USER_PROGS := dynhello dynprog dltest shmtest ld.so libtest.so
+PACKAGED_USER_PROGS := dynhello dynprog dltest shmtest u1fork ld.so libtest.so libdep.so
 else ifeq ($(U2_TEST),1)
 PACKAGED_USER_PROGS := persist_init editor fileutil
+else ifeq ($(MEMORY_TEST),1)
+# Keep the fault-injection image below the BIOS loader's 512 KiB staging limit.
+# The memory test runs embedded mtest directly; only retain the tiny packaged
+# launch smoke binary instead of the full normal user archive.
+PACKAGED_USER_PROGS := u0test
 else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 endif
@@ -380,10 +385,10 @@ $(STEST_EMBED_O): $(STEST_ELF) | $(BUILD_DIR)
 	@objcopy --redefine-sym _binary_$(STEST_EMBED_SYMS)_start=_stest_embed_start --redefine-sym _binary_$(STEST_EMBED_SYMS)_end=_stest_embed_end $@
 	@echo "[EMBED] ✓ stest embedded (_stest_embed_start.._stest_embed_end)"
 
-$(USER_ARCHIVE_BIN): $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
+$(USER_ARCHIVE_BIN): Makefile $(USER_PROG_DIR)/Makefile $(USER_PROG_DIR)/libc/libc.c $(USER_PROG_DIR)/libc/libc.h $(wildcard $(USER_PROG_DIR)/*.c) scripts/python/mk-user-archive.py | $(BUILD_DIR)
 	@echo "[USER] Building packaged static user programs"
 	@$(MAKE) -C $(USER_PROG_DIR) BUILD_DIR='$(PACKAGED_USER_BUILD_DIR)' \
-	  U1_TEST='$(U1_TEST)' all
+	  U1_TEST='$(U1_TEST)' USERMODE_TEST='$(USERMODE_TEST)' all
 	@set -e; \
 	 set --; \
 	 for prog in $(PACKAGED_USER_PROGS); do \

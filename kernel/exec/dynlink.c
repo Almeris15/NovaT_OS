@@ -56,6 +56,8 @@ typedef struct {
 typedef struct {
     uint64_t start;
     uint64_t end;
+    uint64_t mapped_start;
+    uint64_t mapped_end;
     int writable;
 } dyn_segment_t;
 
@@ -65,13 +67,16 @@ typedef struct {
     int is_main;
     int is_interp;
     int searchable;
+    int saved_searchable;
     int owns_pages;
     int refcount;
+    /* Number of DT_NEEDED entries this object successfully loaded. Only those
+     * may be dropped again: a later dependency may never have been loaded, or
+     * may belong to another object. */
+    int loaded_needed;
     char path[DYN_PATH_MAX];
     uint64_t base;
     uint64_t entry;
-    uint64_t map_start;
-    uint64_t map_end;
     dyn_info_t info;
     uint32_t symbol_count;
     elf64_sym_t* symbols;
@@ -82,6 +87,10 @@ typedef struct {
 } dyn_object_t;
 
 static dyn_object_t dyn_objects[DYN_MAX_OBJECTS];
+
+static dyn_object_t* dyn_find_path(struct task* task, const char* path);
+static int dyn_resolve_path(const char* name, char* out, size_t capacity);
+static void dyn_object_free(dyn_object_t* obj);
 
 static int dyn_copy_to(page_table_t* pt, uint64_t dest, const void* src,
                        size_t size) {
@@ -245,14 +254,42 @@ static void dyn_object_release_metadata(dyn_object_t* obj) {
     obj->symbol_count = 0;
 }
 
-static void dyn_object_free(dyn_object_t* obj) {
-    if (!obj->in_use) return;
-    if (obj->owns_pages && obj->owner && obj->owner->page_table) {
-        page_table_t* pt = (page_table_t*)obj->owner->page_table;
-        for (uint64_t v = obj->map_start; v < obj->map_end; v += DYN_PAGE) {
-            if (vmm_is_user_accessible(pt, v)) vmm_unmap_page(pt, v);
+/* Drop the dependency references this object took while loading. Recursion is
+ * bounded by in_use being cleared before this runs, so a dependency cycle
+ * cannot loop. */
+static void dyn_release_dependencies(dyn_object_t* obj) {
+    int count = obj->loaded_needed;
+    obj->loaded_needed = 0;
+    for (int i = 0; i < count && i < obj->info.needed_count; i++) {
+        char path[DYN_PATH_MAX];
+        if (dyn_resolve_path(obj->info.needed[i], path, sizeof(path)) != 0)
+            continue;
+        dyn_object_t* dep = dyn_find_path(obj->owner, path);
+        if (!dep || dep == obj) continue;
+        if (dep->refcount > 1) {
+            dep->refcount--;
+        } else {
+            dyn_object_free(dep);
         }
     }
+}
+
+static void dyn_object_free(dyn_object_t* obj) {
+    if (obj->in_use == 0) return;
+    /* Clear the slot first: releasing a dependency may recursively free this
+     * object through a load cycle. */
+    obj->in_use = 0;
+    if (obj->owns_pages && obj->owner && obj->owner->page_table) {
+        page_table_t* pt = (page_table_t*)obj->owner->page_table;
+        for (int i = 0; i < obj->segment_count; i++) {
+            dyn_segment_t* seg = &obj->segments[i];
+            for (uint64_t v = seg->mapped_start; v < seg->mapped_end;
+                 v += DYN_PAGE) {
+                if (vmm_is_user_accessible(pt, v)) vmm_unmap_page(pt, v);
+            }
+        }
+    }
+    dyn_release_dependencies(obj);
     dyn_object_release_metadata(obj);
     memset(obj, 0, sizeof(*obj));
 }
@@ -512,12 +549,17 @@ static int dyn_map_segments(task_t* task, dyn_object_t* obj,
                             const elf64_hdr_t* hdr, const uint8_t* image,
                             size_t image_size) {
     page_table_t* pt = (page_table_t*)task->page_table;
-    uint64_t map_start = UINT64_MAX;
-    uint64_t map_end = 0;
+    /* Track installed pages per PT_LOAD segment. The old object-wide span
+     * included unmapped gaps between segments and could tear down unrelated
+     * mappings in those gaps. */
+    obj->owns_pages = 1;
+    int segment_index = 0;
     for (uint32_t i = 0; i < hdr->e_phnum; i++) {
         const elf64_phdr_t* ph = (const elf64_phdr_t*)
             (image + hdr->e_phoff + (uint64_t)i * hdr->e_phentsize);
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        if (segment_index >= obj->segment_count) return -1;
+        dyn_segment_t* tracked = &obj->segments[segment_index++];
         if (ph->p_filesz > ph->p_memsz) {
             serial_puts("[dynlink] segment filesz exceeds memsz\n");
             return -1;
@@ -542,8 +584,6 @@ static int dyn_map_segments(task_t* task, dyn_object_t* obj,
             serial_puts("[dynlink] segment exceeds user address limit\n");
             return -1;
         }
-        if (vstart < map_start) map_start = vstart;
-        if (vend > map_end) map_end = vend;
         uint64_t flags = PTE_PRESENT | PTE_USER;
         if (ph->p_flags & PF_W) flags |= PTE_WRITE;
         if ((ph->p_flags & PF_X) == 0) flags |= PAGE_NX;
@@ -559,10 +599,15 @@ static int dyn_map_segments(task_t* task, dyn_object_t* obj,
                 return -1;
             }
             if (vmm_map_page(pt, va, paddr, flags) != 0) {
+                if (paging_free_frame(paddr) != 0) {
+                    serial_puts("[dynlink] failed to release unmapped frame\n");
+                }
                 serial_puts("[dynlink] vmm_map_page failed for segment\n");
                 return -1;
             }
             memset((void*)(paddr + KERNEL_BASE), 0, (size_t)DYN_PAGE);
+            if (tracked->mapped_end == 0) tracked->mapped_start = va;
+            tracked->mapped_end = va + DYN_PAGE;
         }
         if (ph->p_filesz > 0 &&
             dyn_copy_to(pt, seg_vaddr, image + ph->p_offset,
@@ -571,9 +616,6 @@ static int dyn_map_segments(task_t* task, dyn_object_t* obj,
             return -1;
         }
     }
-    obj->map_start = map_start == UINT64_MAX ? 0 : map_start;
-    obj->map_end = map_end;
-    obj->owns_pages = 1;
     return 0;
 }
 
@@ -636,6 +678,10 @@ static int dyn_fill_from_image(dyn_object_t* obj, const elf64_hdr_t* hdr,
 
 static dyn_object_t* dyn_load_library(struct task* task, const char* name,
                                       int depth, uint64_t requested_start);
+
+/* Release the dependency references obj took before it failed to finish
+ * loading. Keeping the count in the object lets dyn_object_free() do this on
+ * every teardown path, including dlclose and task exit. */
 
 static dyn_object_t* dyn_load_library(struct task* task, const char* name,
                                       int depth, uint64_t requested_start) {
@@ -703,29 +749,24 @@ static dyn_object_t* dyn_load_library(struct task* task, const char* name,
     obj->refcount = 1;
     if (dyn_fill_from_image(obj, hdr, image, image_size, base, path) != 0 ||
         dyn_map_segments(task, obj, hdr, image, image_size) != 0) {
-        dyn_object_release_metadata(obj);
-        if (obj->owns_pages) {
-            page_table_t* pt = (page_table_t*)task->page_table;
-            for (uint64_t v = obj->map_start; v < obj->map_end; v += DYN_PAGE) {
-                if (vmm_is_user_accessible(pt, v)) vmm_unmap_page(pt, v);
-            }
-        }
-        memset(obj, 0, sizeof(*obj));
+        dyn_object_free(obj);
         free(image);
         return NULL;
     }
     obj->entry = base + hdr->e_entry;
 
-    for (int i = 0; i < obj->info.needed_count; i++) {
+    int loaded_deps = 0;
+    for (; loaded_deps < obj->info.needed_count; loaded_deps++) {
         dyn_object_t* dependency =
-            dyn_load_library(task, obj->info.needed[i], depth + 1, 0);
+            dyn_load_library(task, obj->info.needed[loaded_deps], depth + 1, 0);
         if (!dependency) {
             serial_printf("[dynlink] failed dependency %s of %s\n",
-                          obj->info.needed[i], path);
+                          obj->info.needed[loaded_deps], path);
             dyn_object_free(obj);
             free(image);
             return NULL;
         }
+        obj->loaded_needed = loaded_deps + 1;
     }
     if (dyn_apply_relocations(task, obj, image, image_size, hdr, 0) != 0) {
         serial_printf("[dynlink] relocation failed for %s\n", path);
@@ -742,13 +783,6 @@ int dynlink_register_main(struct task* task, uint64_t load_bias,
                           const uint8_t* image, size_t image_size) {
     if (!task || !task->page_table || !image ||
         image_size < sizeof(elf64_hdr_t)) return -1;
-    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
-        if (dyn_objects[i].in_use && dyn_objects[i].owner == task &&
-            dyn_objects[i].is_main) {
-            dyn_object_release_metadata(&dyn_objects[i]);
-            memset(&dyn_objects[i], 0, sizeof(dyn_objects[i]));
-        }
-    }
     const elf64_hdr_t* hdr = (const elf64_hdr_t*)image;
     dyn_object_t* obj = dyn_alloc_object();
     if (!obj) return -1;
@@ -763,6 +797,16 @@ int dynlink_register_main(struct task* task, uint64_t load_bias,
         return -1;
     }
     obj->entry = load_bias + hdr->e_entry;
+    /* Only now that the new main object is valid, retire the previous one. A
+     * failing replacement must leave the running image's object intact. */
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if (&dyn_objects[i] == obj) continue;
+        if (dyn_objects[i].in_use && dyn_objects[i].owner == task &&
+            dyn_objects[i].is_main) {
+            dyn_object_release_metadata(&dyn_objects[i]);
+            memset(&dyn_objects[i], 0, sizeof(dyn_objects[i]));
+        }
+    }
     return 0;
 }
 
@@ -857,6 +901,73 @@ void dynlink_forget_task(struct task* task) {
         if (dyn_objects[i].in_use && dyn_objects[i].owner == task) {
             dyn_object_free(&dyn_objects[i]);
         }
+    }
+}
+
+/* Bitmask of the objects a task currently owns. exec takes this before loading
+ * a replacement image so it can tell pre-existing objects (which must survive a
+ * rejected exec and be retired after a successful one) from the new image's. */
+uint32_t dynlink_snapshot_task(struct task* task) {
+    uint32_t mask = 0;
+    if (!task) return 0;
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if (dyn_objects[i].in_use && dyn_objects[i].owner == task) {
+            mask |= (uint32_t)1u << i;
+        }
+    }
+    return mask;
+}
+
+/* Free the objects captured in a snapshot: the address space they belong to is
+ * being replaced, so their pages are unmapped before it is destroyed. */
+void dynlink_release_snapshot(struct task* task, uint32_t mask) {
+    if (!task) return;
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if ((mask & ((uint32_t)1u << i)) && dyn_objects[i].in_use &&
+            dyn_objects[i].owner == task) {
+            dyn_object_free(&dyn_objects[i]);
+        }
+    }
+}
+
+/* Hide the previous generation from symbol resolution while the replacement
+ * image loads. Without this, dyn_find_path() would hand the loader an object
+ * whose pages live in the address space that is about to be destroyed, and the
+ * new image would inherit a dangling dependency. */
+void dynlink_isolate_snapshot(struct task* task, uint32_t mask) {
+    if (!task) return;
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if (!(mask & ((uint32_t)1u << i))) continue;
+        dyn_object_t* obj = &dyn_objects[i];
+        if (!obj->in_use || obj->owner != task) continue;
+        obj->saved_searchable = obj->searchable;
+        obj->searchable = 0;
+    }
+}
+
+/* Undo dynlink_isolate_snapshot() after a rejected exec. */
+void dynlink_restore_snapshot(struct task* task, uint32_t mask) {
+    if (!task) return;
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if (!(mask & ((uint32_t)1u << i))) continue;
+        dyn_object_t* obj = &dyn_objects[i];
+        if (!obj->in_use || obj->owner != task) continue;
+        obj->searchable = obj->saved_searchable;
+    }
+}
+
+/* Discard objects created after a snapshot without touching page tables: they
+ * live in an address space that failed to load and is about to be destroyed. */
+void dynlink_discard_after(struct task* task, uint32_t mask) {
+    if (!task) return;
+    for (int i = 0; i < DYN_MAX_OBJECTS; i++) {
+        if (!dyn_objects[i].in_use || dyn_objects[i].owner != task) continue;
+        if (mask & ((uint32_t)1u << i)) continue;
+        /* Dependencies loaded by this attempt keep a reference in the doomed
+         * image; drop it before the slot is reused. */
+        dyn_release_dependencies(&dyn_objects[i]);
+        dyn_object_release_metadata(&dyn_objects[i]);
+        memset(&dyn_objects[i], 0, sizeof(dyn_objects[i]));
     }
 }
 
