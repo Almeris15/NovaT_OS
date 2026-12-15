@@ -758,16 +758,16 @@ tree navigation, VFS `ls`/`cat`/`stat`, and metadata/data checksum rejection.
 btrfs_write()
     │
     ▼
-Read current file through the checksum-verified path
+Read only the covered range through the checksum-verified path
     │
     ▼
-Merge bytes into bounded 128 KiB static buffer
+Merge up to 64 KiB of new bytes (range expanded to at most 192 KiB)
     │
     ▼
-Allocate fresh 4 KiB blocks; journal data and BLAKE2b checksums
+Allocate one contiguous run; journal 4 KiB blocks and BLAKE2b checksums
     │
     ▼
-Rebuild FS/csum/root trees, superblock, and allocator state
+Rebuild FS/csum/extent/root trees, block-group accounting, superblock, and allocator state
     │
     ▼
 Commit journal; update mounted roots only after commit
@@ -783,18 +783,21 @@ btrfs_sync()  — synchronous writes already crossed the journal commit point
 The Btrfs parser and VFS adapter are present, but a normal boot does not mount a
 Btrfs volume as the system root. The optional G12 `/persist` volume is a separate
 NovaT-extended data disk. S2–S4 writes are verified on disposable `NVTALLOC`
-fixtures; whole-file rewrites are limited to 128 KiB, the extent tree is not
-updated, the journal is not a Btrfs log tree, and physical-media durability is
-unverified. Images modified through this path are not claimed to be generally
-interoperable with other Btrfs implementations.
+fixtures; writes are range-based in 64 KiB commits with 128 KiB extents (files
+capped at 8 MiB), and each commit rebuilds the extent tree from the new
+filesystem tree and allocator log (A3). The extent tree covers the `NVTALLOC`
+mixed chunk with one ref per extent (no snapshots or clones), the journal is not
+a Btrfs log tree, and physical-media durability is unverified. Images modified
+through this path are not claimed to be generally interoperable with other Btrfs
+implementations.
 
 ### 7.4 Btrfs Durability (S4)
 
 `make storage-crash-test` drives the G6 power-loss matrix over disposable writable
 fixtures. A control block in each fixture's reserved pre-journal area (0x1F000) selects a scenario and
 boot phase, so one kernel image can be killed and rebooted at every point without
-changing the on-disk format. The host independently checks the trees, journal
-header, data checksums, and allocator generation between boots.
+changing the on-disk format. The host independently checks the trees, extent tree,
+journal header, data checksums, and allocator generation between boots.
 
 Every injected failure has a defined outcome:
 
@@ -823,6 +826,8 @@ fixtures carry. Hardware power-loss validation remains H0/H1 work.
 - **Structural Validation** — Bounds checking for leaf items
 - **Multi-extent spanning reads** — Files spanning multiple extents
 - **Hole handling** — Sparse file zero-fill
+- **Extent tree** — `EXTENT_ITEM`/`METADATA_ITEM` records with inline refs and a
+  mixed-chunk `BLOCK_GROUP_ITEM`, rebuilt and journaled with each commit (A3)
 
 ---
 

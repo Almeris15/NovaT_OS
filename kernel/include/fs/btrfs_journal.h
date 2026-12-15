@@ -37,9 +37,11 @@
 #define BTRFS_JOURNAL_HEADER_SIZE   4096
 #define BTRFS_JOURNAL_ENTRY_HEADER  512
 /* S2 tree rebuilds can journal a whole tree (leaves plus internal nodes) in
- * one commit, so the slot count is larger than the S1 two-block test needs.
- * 64 slots still fit comfortably in the reserved first-megabyte area. */
-#define BTRFS_JOURNAL_MAX_ENTRIES   64
+ * one commit, and S3 range writes journal the data blocks of one write chunk
+ * together with the rebuilt filesystem and checksum trees. The entries area
+ * below the first chunk holds 197 slots, so 128 is a safe bound that still
+ * leaves the reserved journal layout unchanged. */
+#define BTRFS_JOURNAL_MAX_ENTRIES   128
 #define BTRFS_JOURNAL_MAX_ENTRY_BYTES 4096
 #define BTRFS_JOURNAL_ENTRY_SLOT    (BTRFS_JOURNAL_ENTRY_HEADER + BTRFS_JOURNAL_MAX_ENTRY_BYTES)
 

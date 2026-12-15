@@ -4,19 +4,23 @@
 #include <stdint.h>
 #include "btrfs.h"
 
-/* NovaT Btrfs mutation transactions (S2 metadata, S3 data).
+/* NovaT Btrfs mutation transactions (S2 metadata, S3 data, A3 extent tree).
  *
  * A transaction is a bounded set of item changes for the filesystem tree plus
  * an optional set of item changes for the checksum tree. The mutation engine
  * rebuilds each affected tree from its items, CoW-allocates every new block,
- * journals the new tree blocks, the superblock and the allocator state, and
- * commits through the S1 redo journal. Callers must open the transaction with
- * btrfs_journal_begin() and btrfs_alloc_snapshot() and abort/rollback on
- * failure.
+ * rebuilds the extent tree (data extents, metadata items for every new tree
+ * block, and the block-group accounting), journals the new tree blocks, the
+ * superblock and the allocator state, and commits through the S1 redo journal.
+ * Callers must open the transaction with btrfs_journal_begin() and
+ * btrfs_alloc_snapshot() and abort/rollback on failure.
  *
- * `free_inode` frees every data extent owned by that inode before the changes
- * are applied and prunes the matching checksum items. The S3 write path uses
- * it to replace a file's data; unlink uses it to release the file. */
+ * `free_inode` releases every data extent owned by that inode: the extent
+ * items are dropped from the collected tree, their data blocks are freed and
+ * the matching checksum ranges are pruned. unlink uses it to release a file.
+ * Removing an EXTENT_DATA item through a regular change releases that extent's
+ * data blocks and checksums as well, which is what range writes and truncation
+ * use. */
 
 typedef struct {
     btrfs_key_t key;

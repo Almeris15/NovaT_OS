@@ -25,6 +25,27 @@ typedef struct block {
 static block_t* heap_start = (block_t*)HEAP_START;
 static uint32_t heap_used = 0;
 
+#if MEMORY_TEST
+/* Test-only fail-after counter. -1 disables injection; 0 fails the next
+ * allocation, n > 0 allows n allocations before the next failure. */
+static int heap_fail_countdown = -1;
+
+void heap_test_fail_after(int allocations) {
+    heap_fail_countdown = allocations < 0 ? 0 : allocations;
+}
+
+void heap_test_clear_failure(void) {
+    heap_fail_countdown = -1;
+}
+
+static int heap_should_fail(void) {
+    if (heap_fail_countdown < 0) return 0;
+    if (heap_fail_countdown == 0) return 1;
+    heap_fail_countdown--;
+    return 0;
+}
+#endif
+
 /* Initialize heap with one large free block */
 void heap_init(void) {
     serial_puts("[heap] heap_init start\n");
@@ -40,6 +61,10 @@ void heap_init(void) {
 /* Allocate memory */
 void* malloc(uint32_t size) {
     if (size == 0) return 0;
+
+#if MEMORY_TEST
+    if (heap_should_fail()) return 0;
+#endif
     
     /* Align to 8 bytes */
     size = (size + 7) & ~7;

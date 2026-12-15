@@ -455,6 +455,7 @@ QEMU_FLAGS := -cpu qemu64 -drive if=ide,media=disk,format=raw,file=$(OS_IMG) -bo
 QEMU_FLAGS_NODISPLAY := $(QEMU_FLAGS) -nographic
 SMOKE_MEMORY ?= 128M
 MEMORY_TEST_MEMORY ?= 64M
+MEMORY_TEST_LOW_MEMORY ?= 32M
 
 # Record the environment and toolchain used by each test run.
 RECORD_VERSIONS_ENV = QEMU='$(QEMU)' OVMF='$(OVMF)' \
@@ -764,14 +765,15 @@ interrupt-test:
 	@BUILD_DIR='$(INTERRUPT_BUILD_DIR)' OS_IMG='$(INTERRUPT_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' INTERRUPT_STRESS_SECONDS='$(INTERRUPT_STRESS_SECONDS)' bash $(SCRIPTS_SH_DIR)/interrupt-test.sh
 
 # K0 memory-hardening fault-injection test. Rebuilds in a dedicated tree with
-# MEMORY_TEST=1, runs the kernel allocator self-test, then boots the embedded
-# ring-3 mtest program and requires invalid-fault, NX/W^X, duplicate-release,
-# and controlled-OOM markers with no panic.
+# MEMORY_TEST=1, runs the kernel allocator and heap-failure self-tests, then
+# boots the embedded ring-3 mtest program and requires invalid-fault, NX/W^X,
+# duplicate-release, controlled-OOM, CoW-OOM, post-OOM reclamation, and shell
+# survival markers at 64 MiB and 32 MiB with no panic.
 .PHONY: memory-test
 memory-test:
 	@$(MAKE) BUILD_DIR='$(MEMORY_BUILD_DIR)' MEMORY_TEST=1 all
 	@TEST_TARGET=memory-test $(RECORD_VERSIONS_MEMORY)
-	@BUILD_DIR='$(MEMORY_BUILD_DIR)' OS_IMG='$(MEMORY_BUILD_DIR)/os.img' QEMU='$(QEMU)' MEMORY_TEST_MEMORY='$(MEMORY_TEST_MEMORY)' bash $(SCRIPTS_SH_DIR)/memory-test.sh
+	@BUILD_DIR='$(MEMORY_BUILD_DIR)' OS_IMG='$(MEMORY_BUILD_DIR)/os.img' QEMU='$(QEMU)' MEMORY_TEST_MEMORY='$(MEMORY_TEST_MEMORY)' MEMORY_TEST_LOW_MEMORY='$(MEMORY_TEST_LOW_MEMORY)' bash $(SCRIPTS_SH_DIR)/memory-test.sh
 
 # K1 scheduler test. Rebuilds with SCHEDULER_TEST=1, asserts the picker and
 # sleep-deadline logic before tasks start, then runs the embedded ring-3 stest
@@ -1124,6 +1126,11 @@ versions:
 # Regenerate the release toolchain lock. Run only inside the pinned build image.
 .PHONY: toolchain-lock
 toolchain-lock:
+	@if [ ! -r "$${NOVATOS_APT_SNAPSHOT_FILE:-/etc/novatos/apt-snapshot}" ]; then \
+	  echo "[toolchain] ERROR: run 'make toolchain-lock' inside the pinned Docker image." >&2; \
+	  echo "[toolchain] The image records its apt snapshot in /etc/novatos/apt-snapshot." >&2; \
+	  exit 1; \
+	fi
 	@QEMU='$(QEMU)' OVMF='$(OVMF)' CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' AS='$(AS)' \
 	  bash $(SCRIPTS_SH_DIR)/tool-versions.sh > toolchain.lock
 	@echo "[toolchain] Wrote toolchain.lock"

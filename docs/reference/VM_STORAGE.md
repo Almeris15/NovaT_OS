@@ -42,6 +42,8 @@ The filesystem is NovaT's writable Btrfs extension:
 - standard superblock at `0x10000` with BLAKE2b-256 checksums;
 - the NovaT `NVTALLOC` allocator state block at `0x230000`
   (`MIXED_CHUNK + 0x30000` in the fixture layout);
+- a Btrfs extent tree covering the mixed chunk, rebuilt and journaled on every
+  committed transaction;
 - the NovaT redo journal in the reserved `0x20000..0x100000` area.
 
 A standard Btrfs image without the allocator state block still mounts
@@ -159,8 +161,10 @@ Logs and provenance are written to `build/vm-storage/log/`.
 - Raw second-disk layout; no GPT or partition discovery.
 - No general Btrfs write interoperability; the NovaT journal is not a Btrfs log
   tree and the allocator state is NovaT-specific.
-- File writes are bounded to 128 KiB per file and do not update the Btrfs extent
-  tree.
+- File writes are capped at 8 MiB (128 KiB per extent, 256 extents per inode).
+  Each commit updates the Btrfs extent tree and the mixed block group's accounting,
+  but only for the NovaT allocator's mixed chunk (one ref per extent; the SYSTEM
+  chunk is untracked).
 - The init launch path is a single ELF, not a service manager.
 - Physical hardware, physical power loss, and `NVTALLOC` migration tooling are
   future work (G15 covers the host-facing install/release workflow).

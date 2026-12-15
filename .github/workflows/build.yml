@@ -27,6 +27,8 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image with cache
+        # The Dockerfile's UBUNTU_SNAPSHOT default is part of the RUN layer, so
+        # bumping the snapshot invalidates the cached package layer.
         uses: docker/build-push-action@v7
         with:
           context: .

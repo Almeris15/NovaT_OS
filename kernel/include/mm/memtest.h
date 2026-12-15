@@ -4,5 +4,6 @@
 /* Boot-time allocator self-test. The body is compiled only when
  * MEMORY_TEST=1; otherwise it is a no-op so normal images stay unchanged. */
 void memory_selftest(void);
+void memory_heap_failure_selftest(void);
 
 #endif

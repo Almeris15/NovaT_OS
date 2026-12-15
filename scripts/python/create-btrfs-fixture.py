@@ -60,10 +60,16 @@ DIR_ITEM = 84
 EXTENT_DATA = 108
 EXTENT_CSUM = 128
 ROOT_ITEM = 132
+EXTENT_ITEM = 168
+METADATA_ITEM = 169
+TREE_BLOCK_REF = 176
+EXTENT_DATA_REF = 178
+BLOCK_GROUP_ITEM = 192
 CHUNK_ITEM = 228
 
 FILE_EXTENT_INLINE = 0
 FILE_EXTENT_REG = 1
+FILE_EXTENT_PREALLOC = 2
 
 FT_REG_FILE = 1
 FT_DIR = 2
@@ -118,7 +124,7 @@ JOURNAL_STATES = {0: "none", 1: "committed", 2: "applied"}
 ALLOC_STATE_OFFSET = MIXED_CHUNK + 0x30000
 ALLOC_CURSOR = MIXED_CHUNK + 0x40000
 ALLOC_MAGIC = b"NVTALLOC"
-ALLOC_VERSION = 1
+ALLOC_VERSION = 2
 ALLOC_MAX_FREE = 500
 ALLOC_NEXT_INODE = 300
 ALLOC_NEXT_DIR_INDEX = 2
@@ -588,6 +594,24 @@ def walk_tree_leaves(image, root: int, level: int):
         yield from walk_tree_leaves(image, child, level - 1)
 
 
+def walk_tree_blocks(image, root: int, level: int):
+    """Yield (bytenr, level, owner) for every block of one tree."""
+    node = read_tree_node(image, root)
+    owner = struct.unpack_from("<Q", node, 0x58)[0]
+    actual_level = node[0x64]
+    if actual_level != level:
+        raise ValueError(
+            f"node 0x{root:x} has level {actual_level}, expected {level}")
+    yield root, level, owner
+    if level == 0:
+        return
+    nritems = struct.unpack_from("<I", node, 0x60)[0]
+    for index in range(nritems):
+        at = HEADER_SIZE + index * KEY_PTR_SIZE
+        child = struct.unpack_from("<Q", node, at + 17)[0]
+        yield from walk_tree_blocks(image, child, level - 1)
+
+
 def leaf_items(node: bytes):
     nritems = struct.unpack_from("<I", node, 0x60)[0]
     for index in range(nritems):
@@ -597,6 +621,250 @@ def leaf_items(node: bytes):
         size = struct.unpack_from("<I", node, at + 21)[0]
         start = HEADER_SIZE + offset
         yield key, node[start:start + size]
+
+
+BLOCK_GROUP_DATA = 1 << 0
+BLOCK_GROUP_METADATA = 1 << 2
+FIRST_CHUNK_TREE = 256
+
+
+def read_alloc_ranges(image):
+    """Return (chunk_logical, chunk_length, cursor, [(start, end)])."""
+    image.seek(ALLOC_STATE_OFFSET)
+    block = image.read(NODE_SIZE)
+    if len(block) != NODE_SIZE or block[:8] != ALLOC_MAGIC:
+        raise ValueError("allocator state block is missing")
+    if struct.unpack_from("<I", block, 8)[0] != ALLOC_VERSION:
+        raise ValueError("allocator state version is not supported")
+    free_count = struct.unpack_from("<I", block, 0x0C)[0]
+    cursor, chunk_logical, chunk_length = struct.unpack_from("<QQQ", block, 0x10)
+    ranges = []
+    for index in range(free_count):
+        start, blocks = struct.unpack_from("<QQ", block, 0x60 + index * 16)
+        ranges.append((start, start + blocks * NODE_SIZE))
+    return chunk_logical, chunk_length, cursor, ranges
+
+
+def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
+    """Independently walk the extent tree and cross-check it with the trees."""
+    try:
+        with open(path, "rb") as image:
+            image.seek(SUPER_OFFSET)
+            raw = image.read(4096)
+            if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+                raise ValueError("bad superblock")
+            if blake2b256(raw[32:]) != raw[0:32]:
+                raise ValueError("superblock checksum mismatch")
+            root = struct.unpack_from("<Q", raw, 0x50)[0]
+            root_level = raw[0xC6]
+
+            chunk_logical, chunk_length, cursor, free_ranges = \
+                read_alloc_ranges(image)
+            chunk_end = chunk_logical + chunk_length
+
+            roots = {}
+            for tree in (FS_TREE, CSUM_TREE, EXTENT_TREE):
+                item = find_root_item(image, root, root_level, tree)
+                if item is None or len(item) < 239:
+                    raise ValueError(f"root item for tree {tree} is missing")
+                roots[tree] = (struct.unpack_from("<Q", item, 176)[0],
+                               item[238])
+
+            # Every block reachable from the new superblock.
+            live = {}
+            for tree in (ROOT_TREE, FS_TREE, CSUM_TREE, EXTENT_TREE):
+                tree_root, level = ((root, root_level) if tree == ROOT_TREE
+                                    else roots[tree])
+                for bytenr, block_level, owner in walk_tree_blocks(
+                        image, tree_root, level):
+                    if owner != tree:
+                        raise ValueError(
+                            f"block 0x{bytenr:x} is owned by {owner}, "
+                            f"expected {tree}")
+                    if bytenr in live:
+                        raise ValueError(f"tree block 0x{bytenr:x} is shared")
+                    live[bytenr] = (block_level, tree)
+
+            # Regular data extents referenced by the filesystem tree.
+            fs_root, fs_level = roots[FS_TREE]
+            data_refs = {}
+            for leaf in walk_tree_leaves(image, fs_root, fs_level):
+                for key, payload in leaf_items(leaf):
+                    if key[1] != EXTENT_DATA or len(payload) < 53:
+                        continue
+                    extent_type = payload[0x14]
+                    if extent_type not in (FILE_EXTENT_REG,
+                                           FILE_EXTENT_PREALLOC):
+                        continue
+                    disk_bytenr, disk_num_bytes = struct.unpack_from(
+                        "<QQ", payload, 0x15)
+                    if disk_bytenr == 0 or disk_num_bytes == 0:
+                        continue
+                    if not (chunk_logical <= disk_bytenr and
+                            disk_bytenr + disk_num_bytes <= chunk_end):
+                        continue
+                    data_refs.setdefault((disk_bytenr, disk_num_bytes),
+                                         set()).add((key[0], key[2]))
+
+            ext_root, ext_level = roots[EXTENT_TREE]
+            metadata = {}
+            data = {}
+            groups = []
+            for leaf in walk_tree_leaves(image, ext_root, ext_level):
+                for key, payload in leaf_items(leaf):
+                    bytenr, item_type, offset = key
+                    if item_type == METADATA_ITEM:
+                        if len(payload) < 33:
+                            raise ValueError("truncated metadata item")
+                        refs, _, flags = struct.unpack_from("<QQQ", payload, 0)
+                        if flags != 2:
+                            raise ValueError(
+                                f"metadata item 0x{bytenr:x} has flags {flags}")
+                        if refs != 1:
+                            raise ValueError(
+                                f"metadata item 0x{bytenr:x} has {refs} refs")
+                        if payload[24] != TREE_BLOCK_REF:
+                            raise ValueError(
+                                f"metadata item 0x{bytenr:x} has ref type "
+                                f"{payload[24]}")
+                        owner = struct.unpack_from("<Q", payload, 25)[0]
+                        if bytenr in metadata or bytenr in data:
+                            raise ValueError(
+                                f"duplicate extent item at 0x{bytenr:x}")
+                        metadata[bytenr] = (offset, owner)
+                    elif item_type == EXTENT_ITEM:
+                        if len(payload) < 61:
+                            raise ValueError("truncated extent item")
+                        refs, _, flags = struct.unpack_from("<QQQ", payload, 0)
+                        if flags != 1:
+                            raise ValueError(
+                                f"data extent 0x{bytenr:x} has flags {flags}")
+                        if refs != 1:
+                            raise ValueError(
+                                f"data extent 0x{bytenr:x} has {refs} refs")
+                        if payload[24] != EXTENT_DATA_REF:
+                            raise ValueError(
+                                f"data extent 0x{bytenr:x} has ref type "
+                                f"{payload[24]}")
+                        ref_root, ref_inode, ref_offset, ref_count = \
+                            struct.unpack_from("<QQQI", payload, 33)
+                        if bytenr in metadata or (bytenr, offset) in data:
+                            raise ValueError(
+                                f"duplicate extent item at 0x{bytenr:x}")
+                        data[(bytenr, offset)] = (ref_root, ref_inode,
+                                                  ref_offset, ref_count)
+                    elif item_type == BLOCK_GROUP_ITEM:
+                        if len(payload) < 24:
+                            raise ValueError("truncated block group item")
+                        used, chunk_objectid, flags = struct.unpack_from(
+                            "<QQQ", payload, 0)
+                        groups.append((bytenr, offset, used, chunk_objectid,
+                                       flags))
+                    else:
+                        raise ValueError(
+                            f"unexpected extent tree item type {item_type}")
+
+            if require_block_group:
+                if len(groups) != 1:
+                    raise ValueError(
+                        f"expected one block group item, found {len(groups)}")
+                bg_start, bg_length, bg_used, bg_objectid, bg_flags = groups[0]
+                if bg_start != chunk_logical or bg_length != chunk_length:
+                    raise ValueError(
+                        f"block group 0x{bg_start:x}+0x{bg_length:x} does not "
+                        f"match the allocator chunk")
+                if bg_objectid != FIRST_CHUNK_TREE:
+                    raise ValueError(
+                        f"block group chunk_objectid is {bg_objectid}")
+                if (bg_flags & (BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA)) != \
+                        (BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA):
+                    raise ValueError(
+                        f"block group flags 0x{bg_flags:x} are not mixed")
+            elif groups:
+                raise ValueError("image carries a block group item")
+
+            # Metadata items must describe exactly the live tree blocks in the
+            # allocator's chunk.
+            for bytenr, (level, owner) in metadata.items():
+                if not (chunk_logical <= bytenr and
+                        bytenr + NODE_SIZE <= chunk_end):
+                    raise ValueError(
+                        f"metadata item 0x{bytenr:x} is outside the chunk")
+                if bytenr not in live:
+                    raise ValueError(
+                        f"metadata item 0x{bytenr:x} has no live tree block")
+                if live[bytenr] != (level, owner):
+                    raise ValueError(
+                        f"metadata item 0x{bytenr:x} is "
+                        f"level={level} owner={owner}, tree has "
+                        f"level={live[bytenr][0]} owner={live[bytenr][1]}")
+            for bytenr, (level, tree) in live.items():
+                if not (chunk_logical <= bytenr and
+                        bytenr + NODE_SIZE <= chunk_end):
+                    continue
+                if bytenr not in metadata:
+                    raise ValueError(
+                        f"live tree block 0x{bytenr:x} (tree {tree}, "
+                        f"level {level}) has no metadata item")
+
+            # Every data extent record must match one file extent, and every
+            # file extent must have a record.
+            for (bytenr, length), (ref_root, ref_inode, ref_offset,
+                                   ref_count) in data.items():
+                if not (chunk_logical <= bytenr and
+                        bytenr + length <= chunk_end):
+                    raise ValueError(
+                        f"data extent 0x{bytenr:x}+0x{length:x} is outside "
+                        f"the chunk")
+                found = data_refs.get((bytenr, length))
+                if not found:
+                    raise ValueError(
+                        f"data extent 0x{bytenr:x}+0x{length:x} is not "
+                        f"referenced by the filesystem tree")
+                if ref_root != FS_TREE or (ref_inode, ref_offset) not in found:
+                    raise ValueError(
+                        f"data extent 0x{bytenr:x} has a stale ref")
+                if ref_count != 1:
+                    raise ValueError(
+                        f"data extent 0x{bytenr:x} has count {ref_count}")
+            for (bytenr, length) in data_refs:
+                if (bytenr, length) not in data:
+                    raise ValueError(
+                        f"file extent 0x{bytenr:x}+0x{length:x} has no "
+                        f"extent record")
+
+            # Records must not overlap each other, a free range, or the
+            # allocator's append cursor.
+            ranges = [(bytenr, bytenr + length) for bytenr, length in data]
+            ranges.extend((bytenr, bytenr + NODE_SIZE) for bytenr in metadata)
+            ranges.sort()
+            for first, second in zip(ranges, ranges[1:]):
+                if first[1] > second[0]:
+                    raise ValueError(
+                        f"extents 0x{first[0]:x} and 0x{second[0]:x} overlap")
+            for start, end in ranges:
+                if end > cursor:
+                    raise ValueError(
+                        f"extent 0x{start:x}+0x{end - start:x} is beyond the "
+                        f"allocator cursor 0x{cursor:x}")
+                for free_start, free_end in free_ranges:
+                    if start < free_end and end > free_start:
+                        raise ValueError(
+                            f"extent 0x{start:x} overlaps free range "
+                            f"0x{free_start:x}+0x{free_end - free_start:x}")
+
+            used = sum(length for _, length in data) + NODE_SIZE * len(metadata)
+            if require_block_group and groups[0][2] != used:
+                raise ValueError(
+                    f"block group used {groups[0][2]} does not match the "
+                    f"extent records ({used})")
+    except (ValueError, OSError) as error:
+        print(f"[fixture] extent tree check failed: {error}", file=sys.stderr)
+        return 1
+
+    print(f"[fixture] extent tree OK: metadata={len(metadata)} "
+          f"data={len(data)} used={used} chunk=0x{chunk_logical:x}")
+    return 0
 
 
 def find_root_item(image, root: int, level: int, objectid: int):
@@ -706,7 +974,7 @@ def collect_csum_items(image, csum_root: int, csum_level: int):
 def csum_for(csum_items, sector: int) -> bytes:
     for start, end, payload in csum_items:
         if start <= sector < end:
-            offset = (sector - start) * 32
+            offset = ((sector - start) // 4096) * 32
             if offset + 32 <= len(payload):
                 return payload[offset:offset + 32]
     raise ValueError(f"no checksum covers sector 0x{sector:x}")
@@ -716,6 +984,11 @@ def pattern_bytes(mul: int, add: int, length: int) -> bytes:
     return bytes(((i * mul + add) & 0xFF) for i in range(length))
 
 
+def pattern_segment(mul: int, add: int, start: int, length: int) -> bytes:
+    """Pattern bytes for [start, start+length): byte at offset o is o*mul+add."""
+    return bytes((((start + i) * mul + add) & 0xFF) for i in range(length))
+
+
 def expected_data(pattern: str) -> bytes:
     if pattern == "a":
         return pattern_bytes(11, 3, 8192)
@@ -723,6 +996,20 @@ def expected_data(pattern: str) -> bytes:
         return pattern_bytes(13, 7, 8192)
     if pattern == "final":
         return pattern_bytes(13, 7, 8192) + pattern_bytes(17, 9, 4096)[:2048]
+    if pattern == "large":
+        overwrite = 0x40000
+        overwrite_len = 5120
+        trunc_len = 700 * 1024
+        append_len = 100 * 1024
+        return (pattern_segment(7, 1, 0, overwrite) +
+                pattern_segment(13, 5, overwrite, overwrite_len) +
+                pattern_segment(7, 1, overwrite + overwrite_len,
+                                trunc_len - overwrite - overwrite_len) +
+                pattern_segment(17, 9, trunc_len, append_len))
+    if pattern == "staged":
+        return pattern_segment(19, 7, 0, 3 * 65536)
+    if pattern == "stagedprefix":
+        return pattern_segment(19, 7, 0, 2 * 65536)
     if pattern == "s4a":
         return pattern_bytes(11, 3, 8192)
     if pattern == "s4b":
@@ -915,6 +1202,34 @@ def verify_data(path: str, name: str, pattern: str,
     description = "exact-content" if expected_bytes is not None else f"pattern={pattern}"
     print(f"[fixture] data OK: {name} {description} size={size} "
           f"extents={len(extents)} csums={len(csum_items)}")
+    return 0
+
+
+def verify_absent(path: str, name: str) -> int:
+    """Check that a writable fixture no longer has a directory entry."""
+    try:
+        with open(path, "rb") as image:
+            image.seek(SUPER_OFFSET)
+            raw = image.read(4096)
+            if len(raw) != 4096 or raw[0x40:0x48] != b"_BHRfS_M":
+                raise ValueError("bad superblock")
+            if blake2b256(raw[32:]) != raw[0:32]:
+                raise ValueError("superblock checksum mismatch")
+            root = struct.unpack_from("<Q", raw, 0x50)[0]
+            root_level = raw[0xC6]
+            root_dir = struct.unpack_from("<Q", raw, 0x80)[0]
+            fs_root_item = find_root_item(image, root, root_level, FS_TREE)
+            if fs_root_item is None or len(fs_root_item) < 239:
+                raise ValueError("filesystem root item is missing")
+            fs_bytenr = struct.unpack_from("<Q", fs_root_item, 176)[0]
+            fs_level = fs_root_item[238]
+            if find_dir_entry(image, fs_bytenr, fs_level, root_dir,
+                              name) is not None:
+                raise ValueError(f"directory entry {name!r} still exists")
+    except (ValueError, OSError) as error:
+        print(f"[fixture] absent check failed: {error}", file=sys.stderr)
+        return 1
+    print(f"[fixture] data absent OK: {name}")
     return 0
 
 
@@ -1123,9 +1438,15 @@ def main() -> int:
                         help="name that must be gone from /s2dir for --verify-tree")
     parser.add_argument("--verify-data", metavar="IMAGE",
                         help="walk the on-disk trees and verify one file's data")
+    parser.add_argument("--verify-extents", metavar="IMAGE",
+                        help="walk and cross-check the extent tree")
+    parser.add_argument("--absent-data", metavar="IMAGE",
+                        help="check that --data-name has no directory entry")
     parser.add_argument("--data-name", default="s3data.bin",
-                        help="file name for --verify-data")
-    parser.add_argument("--data-pattern", choices=("a", "b", "final", "s4a", "s4b"),
+                        help="file name for --verify-data/--absent-data")
+    parser.add_argument("--data-pattern",
+                        choices=("a", "b", "final", "large", "staged",
+                                 "stagedprefix", "s4a", "s4b"),
                         default="final",
                         help="expected content for --verify-data")
     parser.add_argument("--verify-text", metavar="IMAGE",
@@ -1169,6 +1490,10 @@ def main() -> int:
                                     "sparse.bin"))
     if args.verify_data:
         return verify_data(args.verify_data, args.data_name, args.data_pattern)
+    if args.verify_extents:
+        return verify_extent_tree(args.verify_extents)
+    if args.absent_data:
+        return verify_absent(args.absent_data, args.data_name)
     if args.verify_text:
         return verify_data(args.verify_text, args.text_name, "",
                            args.expected_text.encode("utf-8"))

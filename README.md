@@ -16,7 +16,9 @@ has not been verified.
   (create/rename/unlink, leaf split/merge) across remount and cold boot on a
   disposable image, and `make btrfs-data-test` verifies S3 file data writes
   (write/fsync ordering, crash replay, append, truncate, reboot persistence) with
-  independent host-side checksum verification; `make storage-crash-test` adds the
+  independent host-side checksum and extent-tree verification; each committed
+  transaction rebuilds the extent tree and mixed block-group accounting;
+  `make storage-crash-test` adds the
   S4/G6 power-loss matrix (interruption before and after the journal commit point,
   torn-header fallback, and safe rejection of corrupt superblock, data, and
   metadata blocks) on disposable images. `make vm-storage-test` mounts a
@@ -174,7 +176,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make acpi-test`            | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET).                                                                                                                                                                                                    |
 | `make platform-test`        | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`.                                                                                                                                                                                          |
 | `make usb-test`             | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture.                                                                                                                                                 |
-| `make storage-crash-test`   | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and corrupt superblock/data/tree rejection.                                                                                |
+| `make storage-crash-test`   | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, corrupt superblock/data/tree rejection, and an extent-tree walk after each applied commit.                                                                                |
 | `make tpm-test`             | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`.                                                                                                                                                                                                   |
 | `make kvm-test`             | Probe for usable `/dev/kvm`, then boot BIOS `pc` and OVMF `q35` with `-accel kvm`; unavailable KVM is recorded as a skip (use `KVM_REQUIRE=1` to require it).                                                                                                                                                          |
 | `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                               |
@@ -379,12 +381,15 @@ POSIX or Linux-compatible behavior.
   `make btrfs-trans-test` covers the S1 block-level redo journal (commit, crash
   replay, abort, torn header), `make btrfs-mutate-test` covers S2 metadata
   mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
-  crash replay, append, truncate, reboot persistence) on a disposable writable
-  image. `make storage-crash-test` adds the S4/G6 durability matrix: create,
+  chunked crash replay, append, truncate, offset overwrite, 1 MiB and 8 MiB
+  files, unlink, reboot persistence) on a disposable writable image.
+  `make storage-crash-test` adds the S4/G6 durability matrix: create,
   update, and reboot persistence; interruption before and after the journal
   COMMITTED header; torn-header fallback; and safe rejection of corrupt
-  superblock, data, and metadata blocks. Writes are bounded to 128 KiB per file,
-  the extent tree is not updated, and the journal is not a Btrfs log tree.
+  superblock, data, and metadata blocks. Extents are capped at 128 KiB (at most
+  256 per inode) and files at 8 MiB; the extent tree covers only the `NVTALLOC`
+  mixed chunk with one ref per extent (no snapshots or clones), and the
+  journal is not a Btrfs log tree.
   Physical power loss remains unverified.
 - The S5/G12 persistent data volume is a second raw IDE disk mounted at
   `/persist` (`make vm-storage-test`). It installs and launches `/persist/init`,

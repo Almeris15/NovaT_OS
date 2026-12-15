@@ -209,13 +209,15 @@ static int read_superblock(const char* device) {
 }
 
 static int load_root_item(uint64_t root_tree, uint64_t objectid,
-                          btrfs_root_item_t* out) {
+                          btrfs_root_item_t* out, int required) {
     btrfs_key_t key = { .objectid = objectid, .type = BTRFS_ROOT_ITEM, .offset = 0 };
     void* payload = NULL;
     uint32_t size = 0;
     if (btrfs_lookup_item(root_tree, &key, &meta_leaf, NULL, &payload, &size) != 0) {
-        serial_printf("[btrfs] Root item %llu not found\n",
-                      (unsigned long long)objectid);
+        if (required) {
+            serial_printf("[btrfs] Root item %llu not found\n",
+                          (unsigned long long)objectid);
+        }
         return -1;
     }
     if (size < sizeof(btrfs_root_item_t)) {
@@ -306,8 +308,9 @@ int btrfs_mount(const char* device) {
 
     btrfs_root_item_t fs_root_item;
     btrfs_root_item_t csum_root_item;
-    if (load_root_item(btrfs_fs.sb.root, BTRFS_FS_TREE_OBJECTID, &fs_root_item) != 0 ||
-        load_root_item(btrfs_fs.sb.root, BTRFS_CSUM_TREE_OBJECTID, &csum_root_item) != 0) {
+    btrfs_root_item_t extent_root_item;
+    if (load_root_item(btrfs_fs.sb.root, BTRFS_FS_TREE_OBJECTID, &fs_root_item, 1) != 0 ||
+        load_root_item(btrfs_fs.sb.root, BTRFS_CSUM_TREE_OBJECTID, &csum_root_item, 1) != 0) {
         goto fail;
     }
 
@@ -315,6 +318,8 @@ int btrfs_mount(const char* device) {
     btrfs_fs.fs_root_level = fs_root_item.level;
     btrfs_fs.csum_root = csum_root_item.bytenr;
     btrfs_fs.csum_root_level = csum_root_item.level;
+    btrfs_fs.extent_root = 0;
+    btrfs_fs.extent_root_level = 0;
     btrfs_fs.root_dirid = fs_root_item.root_dirid ? fs_root_item.root_dirid
                                                    : BTRFS_FIRST_FREE_OBJECTID;
 
@@ -327,6 +332,21 @@ int btrfs_mount(const char* device) {
                            BTRFS_CSUM_TREE_OBJECTID, &csum_leaf) != 0) {
         serial_puts("[btrfs] Checksum tree root is corrupt\n");
         goto fail;
+    }
+
+    /* The extent tree is present on NovaT-extended images (S2/S3/A3 allocation
+     * bookkeeping). Standard fixtures and mkfs images may omit it; a read-only
+     * mount ignores it and a writable mount creates it on the first commit. */
+    if (load_root_item(btrfs_fs.sb.root, BTRFS_EXTENT_TREE_OBJECTID,
+                       &extent_root_item, 0) == 0) {
+        btrfs_fs.extent_root = extent_root_item.bytenr;
+        btrfs_fs.extent_root_level = extent_root_item.level;
+        if (validate_tree_root(btrfs_fs.extent_root,
+                               btrfs_fs.extent_root_level,
+                               BTRFS_EXTENT_TREE_OBJECTID, &csum_leaf) != 0) {
+            serial_puts("[btrfs] Extent tree root is corrupt\n");
+            goto fail;
+        }
     }
 
     serial_printf("[btrfs] Mounted label=\"%s\" generation=%llu\n",
@@ -357,7 +377,14 @@ int btrfs_mount_rw(const char* device) {
         btrfs_tree_cache_reset();
         return -1;
     }
-
+    if (!(btrfs_fs.sb.incompat_flags &
+          BTRFS_FEATURE_INCOMPAT_SKINNY_METADATA)) {
+        serial_puts("[btrfs] writable mount requires SKINNY_METADATA for the "
+                    "extent tree; image remains read-only\n");
+        btrfs_fs.mounted = 0;
+        btrfs_tree_cache_reset();
+        return -1;
+    }
     btrfs_fs.writable = 1;
     serial_printf("[btrfs] Mounted read-write at %s\n", btrfs_fs.mount_path);
     return 0;

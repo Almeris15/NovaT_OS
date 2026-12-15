@@ -240,7 +240,7 @@ static void cmd_cat(const char* path) {
     uint64_t to_read = st.size;
     if (to_read > 65536) to_read = 65536; /* bounded kernel report */
     char* buf = (char*)malloc((size_t)to_read + 1);
-    if (!buf) { console_write("cat: oom\n"); return; }
+    if (!buf) { console_write("cat: oom\n"); vfs_close(fd); return; }
     int n = vfs_read(fd, buf, (uint32_t)to_read);
     if (n > 0) {
         buf[n] = '\0';

@@ -205,6 +205,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'cycle boot 1'
 check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4a
+python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
 
 log="$log_dir/cycle-boot2.log"
 boot_wait "$cycle_img" 1 2 "$log" '[btrfs-storage-crash-test] PASS' \
@@ -219,6 +220,7 @@ check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4b
 python3 "$fixture_generator" --verify-alloc "$cycle_img" \
   --min-generation 2 --require-commit >/dev/null
+python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
 
 log="$log_dir/cycle-boot3.log"
 boot_wait "$cycle_img" 1 3 "$log" '[btrfs-storage-crash-test] PASS' \
@@ -228,6 +230,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'cycle boot 3'
 check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4b
+python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
 
 # --- Scenario 2: interrupt before the journal commit point -----------------
 before_img="$fixture_dir/crash-before.img"
@@ -283,6 +286,7 @@ check_no_selftest_failure "$log"
 verify_data "$after_img" s4b
 python3 "$fixture_generator" --verify-journal "$after_img" \
   --expect-journal applied >/dev/null
+python3 "$fixture_generator" --verify-extents "$after_img" >/dev/null
 
 # --- Scenario 4: torn newest journal header --------------------------------
 torn_img="$fixture_dir/torn-header.img"
@@ -307,6 +311,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'torn-header boot 2'
 check_no_selftest_failure "$log"
 verify_data "$torn_img" s4a
+python3 "$fixture_generator" --verify-extents "$torn_img" >/dev/null
 
 # --- Scenario 5: corrupt superblock ----------------------------------------
 super_img="$fixture_dir/bad-superblock.img"
@@ -336,6 +341,7 @@ require_marker "$log" '[btrfs-storage-crash-test] create A PASS'
 require_marker "$log" '[btrfs-storage-crash-test] read back A PASS'
 check_no_fatal "$log" 'bad-data boot 1'
 verify_data "$data_img" s4a
+python3 "$fixture_generator" --verify-extents "$data_img" >/dev/null
 
 python3 "$fixture_generator" --corrupt-data "$data_img" \
   --data-name s4data.bin >/dev/null

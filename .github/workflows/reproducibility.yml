@@ -1,0 +1,42 @@
+name: Reproducible toolchain
+
+# Rebuild the pinned build image without Docker layer cache and verify that the
+# apt snapshot and installed toolchain still match toolchain.lock. This is
+# separate from build.yml so the full QEMU test matrix does not run weekly.
+on:
+  schedule:
+    - cron: 0 4 * * 1
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  no-cache:
+    name: No-cache image and toolchain lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build image without cache
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: novatos-build:repro
+          no-cache: true
+
+      - name: Show pinned apt snapshot
+        run: docker run --rm novatos-build:repro cat /etc/novatos/apt-snapshot
+
+      - name: Verify toolchain lock
+        run: docker run --rm -v "$(pwd):/src" -w /src novatos-build:repro make toolchain-lock-check

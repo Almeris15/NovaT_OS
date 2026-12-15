@@ -155,6 +155,7 @@ for index in 00 01 02 03 04 05 06 07 08 09 10 11; do
 done
 python3 "$fixture_generator" --verify-tree "$fixture_path" \
   "${verify_tree_args[@]}" >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
 
 boot2_log="$log_dir/boot2.log"
 echo "[btrfs-mutate-test] Boot 2: cold-boot check, unlink to merge, remount"
@@ -183,6 +184,7 @@ for index in 00 01 02 03 04 05 06 07 08 09 10 11; do
 done
 python3 "$fixture_generator" --verify-tree "$fixture_path" \
   "${verify_tree_args[@]}" >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
 
 boot3_log="$log_dir/boot3.log"
 echo "[btrfs-mutate-test] Boot 3: final state after another cold boot"
@@ -205,6 +207,7 @@ for index in 00 01 02 03 04 05 06 07 08 09 10 11; do
 done
 python3 "$fixture_generator" --verify-tree "$fixture_path" \
   "${verify_tree_args[@]}" >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
 
 if grep -Eiq '\[btrfs-mutate-test\] .*FAIL' "$boot1_log" "$boot2_log" "$boot3_log"; then
   echo "[btrfs-mutate-test] FAIL: a self-test marker reported failure" >&2

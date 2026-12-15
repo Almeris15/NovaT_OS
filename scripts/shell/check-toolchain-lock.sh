@@ -12,11 +12,27 @@ if [[ ! -f "$lock" ]]; then
 fi
 
 tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+compare_lock="$lock"
+filtered_lock=""
+if [[ ! -r "${NOVATOS_APT_SNAPSHOT_FILE:-/etc/novatos/apt-snapshot}" ]]; then
+    # An unpinned host cannot report the image's apt snapshot. Compare the
+    # installed tools and leave the snapshot pin to the pinned container/CI.
+    filtered_lock="$tmp.lock"
+    grep -v '^apt_snapshot=' "$lock" > "$filtered_lock" || true
+    compare_lock="$filtered_lock"
+    echo "[toolchain] note: not inside the pinned image; apt_snapshot is not compared" >&2
+fi
+cleanup() {
+    rm -f "$tmp"
+    if [[ -n "$filtered_lock" ]]; then
+        rm -f "$filtered_lock"
+    fi
+}
+trap cleanup EXIT
 
 bash "$repo_root/scripts/shell/tool-versions.sh" > "$tmp"
 
-if ! diff -u "$lock" "$tmp"; then
+if ! diff -u "$compare_lock" "$tmp"; then
     echo "[toolchain] ERROR: toolchain drift detected." >&2
     echo "[toolchain] The pinned base image or installed packages changed." >&2
     echo "[toolchain] Review the change, then regenerate toolchain.lock deliberately." >&2

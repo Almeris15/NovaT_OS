@@ -145,7 +145,7 @@ python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
   --output "$bad_disk" --variant bad-super --size-mb 32 --label NOVATBADROOT
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
-  --output "$bad_version_disk" --variant mutable --alloc-version 2 \
+  --output "$bad_version_disk" --variant mutable --alloc-version 3 \
   --size-mb 32 --label NOVATBADVERSION
 
 echo "[vm-storage] Boot 1: mount volume, install/launch init, write marker"
@@ -251,7 +251,7 @@ bad_after="$(sha256sum "$bad_disk" | awk '{print $1}')"
 version_before="$(sha256sum "$bad_version_disk" | awk '{print $1}')"
 echo "[vm-storage] Recovery profile: unsupported on-disk version"
 start_vm "$bad_version_disk" bad-version
-wait_marker "$serial_log" '[btrfs] allocator: unsupported state version 2'
+wait_marker "$serial_log" '[btrfs] allocator: unsupported state version 3'
 wait_marker "$serial_log" '[vm-storage] volume rejected; recovery shell'
 wait_marker "$serial_log" '[shell] ready'
 if grep -Fq '[persist-init]' "$serial_log"; then

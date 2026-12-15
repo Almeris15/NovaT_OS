@@ -4,10 +4,13 @@
 # Creates a disposable writable fixture (label NOVATBTRFSDATA). Boot 1 writes and
 # fsyncs a file, then stages a replacement at the journal commit point without
 # applying it. The host kills QEMU and checks that the on-disk tree still holds
-# the old data. Boot 2 replays the committed transaction, appends, truncates and
-# remounts, and boot 3 verifies the final data and checksums after a cold boot.
-# The host independently walks the filesystem and checksum trees after every
-# boot and confirms the allocator state advanced.
+# the old data. Boot 2 replays the committed transaction, appends and truncates,
+# exercises the A1 range path (1 MiB and 8 MiB files, offset overwrite, append,
+# truncate, unlink) and stages the last chunk of a multi-chunk file before
+# halting. Boot 3 replays that chunk and verifies every file; boot 4 is a cold
+# boot that must see the same data and checksums. The host independently walks
+# the filesystem and checksum trees after every boot and confirms the allocator
+# state advanced.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,7 +22,7 @@ fixture_dir="$build_dir/fixtures"
 log_dir="$build_dir/log"
 fixture_path="$fixture_dir/data.img"
 qemu_cmd="${QEMU:-qemu-system-x86_64}"
-timeout_seconds="${BTRFS_DATA_TEST_TIMEOUT_SECONDS:-120}"
+timeout_seconds="${BTRFS_DATA_TEST_TIMEOUT_SECONDS:-240}"
 memory_size="${SMOKE_MEMORY:-128M}"
 fixture_size_mb="${BTRFS_FIXTURE_MB:-32}"
 fixture_generator="$repo_root/scripts/python/create-btrfs-fixture.py"
@@ -152,10 +155,10 @@ python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern a >/dev/null
 
 boot2_log="$log_dir/boot2.log"
-echo "[btrfs-data-test] Boot 2: replay, append, truncate, remount"
+echo "[btrfs-data-test] Boot 2: replay, append, truncate, large files, staged crash"
 run_boot "$boot2_log"
-wait_for_marker "$boot2_log" '[btrfs-data-test] PASS' \
-  "$timeout_seconds" 'the S3 replay/append/truncate phase'
+wait_for_marker "$boot2_log" '[btrfs-data-test] CRASH_BETWEEN_CHUNKS' \
+  "$timeout_seconds" 'the multi-chunk crash point'
 stop_qemu
 
 require_marker "$boot2_log" '[btrfs] journal: replaying committed transaction'
@@ -169,9 +172,25 @@ require_marker "$boot2_log" '[btrfs-data-test] fsync truncate PASS'
 require_marker "$boot2_log" '[btrfs-data-test] truncate read back PASS'
 require_marker "$boot2_log" '[btrfs-data-test] remount PASS'
 require_marker "$boot2_log" '[btrfs-data-test] state after remount PASS'
-require_marker "$boot2_log" '[btrfs-data-test] create marker PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large file write PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large file read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large offset overwrite PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large overwrite read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large truncate PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large truncate read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large append PASS'
+require_marker "$boot2_log" '[btrfs-data-test] large final read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge file write PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge file read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge truncate PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge truncate read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge unlink PASS'
+require_marker "$boot2_log" '[btrfs-data-test] huge unlink verified PASS'
 require_marker "$boot2_log" '[btrfs-data-test] originals intact PASS'
-require_marker "$boot2_log" '[btrfs-data-test] PASS'
+require_marker "$boot2_log" '[btrfs-data-test] create marker PASS'
+require_marker "$boot2_log" '[btrfs-data-test] staged prefix write PASS'
+require_marker "$boot2_log" '[btrfs-data-test] staged prefix read back PASS'
+require_marker "$boot2_log" '[btrfs-data-test] stage last chunk PASS'
 if fatal_seen "$boot2_log"; then
   echo "[btrfs-data-test] FAIL: fatal exception during boot 2" >&2
   exit 1
@@ -179,37 +198,78 @@ fi
 
 echo "[btrfs-data-test] Verifying the on-disk data after boot 2"
 python3 "$fixture_generator" --verify-journal "$fixture_path" \
-  --expect-journal applied >/dev/null
+  --expect-journal committed >/dev/null
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern final >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3large.bin --data-pattern large >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3staged.bin --data-pattern stagedprefix >/dev/null
+python3 "$fixture_generator" --absent-data "$fixture_path" \
+  --data-name s3huge.bin >/dev/null
 python3 "$fixture_generator" --verify-alloc "$fixture_path" \
-  --min-generation 3 --require-commit >/dev/null
+  --require-commit >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
 
 boot3_log="$log_dir/boot3.log"
-echo "[btrfs-data-test] Boot 3: final data after a cold boot"
+echo "[btrfs-data-test] Boot 3: replay the staged chunk and verify"
 run_boot "$boot3_log"
 wait_for_marker "$boot3_log" '[btrfs-data-test] PASS' \
-  "$timeout_seconds" 'the final cold-boot check'
+  "$timeout_seconds" 'the staged-chunk replay phase'
 stop_qemu
 
-require_marker "$boot3_log" '[btrfs-data-test] final content after cold boot PASS'
+require_marker "$boot3_log" '[btrfs] journal: replaying committed transaction'
+require_marker "$boot3_log" '[btrfs] journal replay: applied'
+require_marker "$boot3_log" '[btrfs-data-test] staged replay read back PASS'
+require_marker "$boot3_log" '[btrfs-data-test] large after replay PASS'
 require_marker "$boot3_log" '[btrfs-data-test] marker present PASS'
 require_marker "$boot3_log" '[btrfs-data-test] originals intact PASS'
+require_marker "$boot3_log" '[btrfs-data-test] create final marker PASS'
 require_marker "$boot3_log" '[btrfs-data-test] PASS'
 if fatal_seen "$boot3_log"; then
   echo "[btrfs-data-test] FAIL: fatal exception during boot 3" >&2
   exit 1
 fi
 
+echo "[btrfs-data-test] Verifying the on-disk data after boot 3"
+python3 "$fixture_generator" --verify-journal "$fixture_path" \
+  --expect-journal applied >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3staged.bin --data-pattern staged >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3large.bin --data-pattern large >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
+
+boot4_log="$log_dir/boot4.log"
+echo "[btrfs-data-test] Boot 4: final data after a cold boot"
+run_boot "$boot4_log"
+wait_for_marker "$boot4_log" '[btrfs-data-test] PASS' \
+  "$timeout_seconds" 'the final cold-boot check'
+stop_qemu
+
+require_marker "$boot4_log" '[btrfs-data-test] final content after cold boot PASS'
+require_marker "$boot4_log" '[btrfs-data-test] large final after cold boot PASS'
+require_marker "$boot4_log" '[btrfs-data-test] staged final after cold boot PASS'
+require_marker "$boot4_log" '[btrfs-data-test] huge file removed PASS'
+require_marker "$boot4_log" '[btrfs-data-test] marker present PASS'
+require_marker "$boot4_log" '[btrfs-data-test] final marker present PASS'
+require_marker "$boot4_log" '[btrfs-data-test] originals intact PASS'
+require_marker "$boot4_log" '[btrfs-data-test] PASS'
+if fatal_seen "$boot4_log"; then
+  echo "[btrfs-data-test] FAIL: fatal exception during boot 4" >&2
+  exit 1
+fi
+
 if grep -Eiq '\[btrfs-data-test\] .*FAIL' \
-    "$boot1_log" "$boot2_log" "$boot3_log"; then
+    "$boot1_log" "$boot2_log" "$boot3_log" "$boot4_log"; then
   echo "[btrfs-data-test] FAIL: a self-test marker reported failure" >&2
   grep -E '\[btrfs-data-test\] .*FAIL' \
-    "$boot1_log" "$boot2_log" "$boot3_log" >&2 || true
+    "$boot1_log" "$boot2_log" "$boot3_log" "$boot4_log" >&2 || true
   exit 1
 fi
 
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern final >/dev/null
+python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
 
-echo "[btrfs-data-test] PASS: write, fsync ordering, crash replay, append, truncate, and reboot persistence verified"
+echo "[btrfs-data-test] PASS: write, fsync ordering, crash replay, range writes, truncate, and reboot persistence verified"

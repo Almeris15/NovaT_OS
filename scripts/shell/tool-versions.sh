@@ -27,6 +27,14 @@ printf 'nasm=%s\n' "$(first_line "$AS")"
 printf 'qemu=%s\n' "$(first_line "$QEMU")"
 printf 'python3=%s\n' "$(first_line "$PYTHON")"
 
+# The apt source snapshot is part of the pinned build environment. It is
+# written into the image by the Dockerfile and omitted on an unpinned host so
+# local toolchain checks still compare the installed tools.
+SNAPSHOT_FILE=${NOVATOS_APT_SNAPSHOT_FILE:-/etc/novatos/apt-snapshot}
+if [[ -r "$SNAPSHOT_FILE" ]]; then
+    printf 'apt_snapshot=%s\n' "$(head -n 1 "$SNAPSHOT_FILE" | tr -d '[:space:]')"
+fi
+
 if [[ -r "$OVMF" ]] && command -v sha256sum >/dev/null 2>&1; then
     printf 'ovmf_sha256=%s\n' "$(sha256sum "$OVMF" | awk '{print $1}')"
 elif [[ -r "$OVMF" ]]; then

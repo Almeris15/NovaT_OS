@@ -786,6 +786,12 @@ void scheduler_bootstrap(void) {
 
     scheduler_selftest();
 
+#if MEMORY_TEST
+    /* Exercise kernel-heap failure at syscall-reachable callers before tasks
+     * start, while VFS and the embedded user archive are already available. */
+    memory_heap_failure_selftest();
+#endif
+
     task_t* idle = task_create("idle");
     task_set_entry(idle, idle_task);
     idle->priority = 1;

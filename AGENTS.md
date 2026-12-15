@@ -60,7 +60,7 @@ make btrfs-trans-test
 # Btrfs metadata mutation gate (create/rename/unlink, split/merge, remount)
 make btrfs-mutate-test
 
-# Btrfs data-path gate (write/fsync, crash replay, append, truncate, reboot)
+# Btrfs data-path gate (write/fsync, chunked crash replay, range writes, reboot)
 make btrfs-data-test
 
 # S4 durability / G6 crash matrix (interruptions, torn header, corruption)
@@ -127,9 +127,14 @@ The root `make` packages a curated static subset (`hello`, `u0test`,
 kernel in the 512 KiB window below `0xA0000`; the full `make -C user_prog` set is
 not packaged into the boot image.
 
-The Docker base image is pinned by digest. `toolchain.lock` records the gcc, ld,
-objcopy, nasm, QEMU, Python, and OVMF versions; regenerate it only inside the pinned
-container with `make toolchain-lock`, and review the diff before committing.
+The Docker base image is pinned by digest and apt installs are pinned to a dated
+`snapshot.ubuntu.com` archive (`ARG UBUNTU_SNAPSHOT`); one fixed-version
+`ca-certificates` bootstrap comes from the base image's release pocket because
+the minimal image has no CA bundle. `toolchain.lock` records
+gcc, ld, objcopy, nasm, QEMU, Python, the apt snapshot stamp, and the OVMF hash;
+regenerate it only inside the pinned container with `make toolchain-lock`, and
+review the diff before committing. Changing the digest or `UBUNTU_SNAPSHOT`
+changes package resolution and requires a lock update in the same change.
 
 ## Run / Test
 
@@ -150,13 +155,14 @@ make debug        # Launch paused for GDB (port 1234)
 - `make acpi-test` compiles the kernel ACPI parser for the host with synthetic RSDP/RSDT/XSDT/MADT/TPM2/HPET fixtures; malformed checksums, lengths, and MADT entries must be rejected with diagnostics
 - `make platform-test` boots the image on SeaBIOS `pc` and `q35`, requires LAPIC/I/O APIC reporting and the PIC-fallback marker, and asserts that PCI enumeration finds the host bridge, VGA, and an injected `pci-testdev` (1b36:0005)
 - `make interrupt-test` builds with `INTERRUPT_TEST=1`, boots the `pc` (PIT) and `q35` (LAPIC timer) profiles, requires the breakpoint and spurious-IRQ self-tests plus injected PS/2 keyboard input to run `help`, switches to AZERTY and back through injected keys, and holds a 60 s timer-stress window with no fatal exception (override with `INTERRUPT_STRESS_SECONDS`)
+- `make memory-test` builds with `MEMORY_TEST=1` and boots `pc` at 64 MiB and 32 MiB with SMEP exposed; it requires the kernel allocator self-test, deterministic heap `fail_after` injection at `task_create`, the task stack, a memfs write, and the ELF image read, the ring-3 fault-injection suite (SIGSEGV/SIGBUS, NX, W^X, duplicate release, mmap/stack/CoW OOM), post-OOM frame and page-table reclamation after each OOM kill, and injected `help` answered by the shell after the kills
 - `make storage-test` builds with `STORAGE_TEST=1` and boots a two-disk fixture on `pc` (ATA PIO + bus-master DMA) and `q35` (AHCI), requiring fixture read/write, a >256-sector transfer, and cache hit/invalidate/writeback/eviction markers; the host then verifies the read-only fixture sectors are unchanged
 - `make storage-absent-test` builds with `STORAGE_ABSENT=1` and requires `[shell] ready` with no block device registered
 - `make btrfs-test` builds with `BTRFS_TEST=1`, boots `q35`/AHCI with one valid and four fault-injected real-format Btrfs fixtures, requires mount/chunk-map/root-tree/path/`readdir`/`cat`/nested/large-file/seek/sparse-hole/stat/data-checksum markers plus superblock, unsupported-feature, metadata, and data rejection diagnostics, drives `mount`/`ls`/`stat`/`cat` through the shell, and verifies the fixtures are unchanged
 - `make btrfs-trans-test` builds with `BTRFS_TRANS_TEST=1` and boots a disposable journal fixture three times: the first stops after the synced journal commit point and is killed, the second must replay the committed entries before mounting and then prove commit/abort, and the third tears the newest header and must fall back to the previous commit
-- `make btrfs-mutate-test` builds with `BTRFS_MUTATE_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSMUT`, carrying the `NVTALLOC` allocator state block) three times: create/rename/unlink and a forced leaf split, a cold boot plus unlink to force a merge/repack, and a final cold boot; the host independently walks the on-disk trees to re-check the `DIR_ITEM` entries, validates the allocator state, and requires the superblock generation to advance
-- `make btrfs-data-test` builds with `BTRFS_DATA_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSDATA`) three times: write and `fsync` pattern A then stop at the journal commit point (the host kills QEMU and verifies the on-disk tree still holds A with the journal committed), replay B plus append C and truncate to 10240 bytes then remount and verify, and a final cold boot; the host independently resolves the file, reconstructs its extents, verifies every data checksum, compares the bytes, and checks the allocator generation advanced
-- `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven scenarios over disposable writable fixtures: create/read/update/reboot persistence; a transaction interrupted before the journal COMMITTED header (previous data survives, no replay); one interrupted after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The kernel selects the scenario and boot phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, and allocator generation between boots
+- `make btrfs-mutate-test` builds with `BTRFS_MUTATE_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSMUT`, carrying the `NVTALLOC` allocator state block) three times: create/rename/unlink and a forced leaf split, a cold boot plus unlink to force a merge/repack, and a final cold boot; the host independently walks the on-disk trees to re-check the `DIR_ITEM` entries and the extent tree, validates the allocator state, and requires the superblock generation to advance
+- `make btrfs-data-test` builds with `BTRFS_DATA_TEST=1` and boots a disposable writable fixture (`NOVATBTRFSDATA`) four times: write and `fsync` pattern A then stop at the journal commit point (the host kills QEMU and verifies the on-disk tree still holds A with the journal committed), replay B plus append C and truncate to 10240 bytes then remount and verify, write a 1 MiB file (offset overwrite, truncate, append) and an 8 MiB file (truncate, unlink) and stage the last chunk of a three-chunk file at the commit point, replay that chunk and verify, and a final cold boot; the host independently resolves each file, reconstructs its extents, verifies every data checksum and the extent tree, compares the bytes, and checks the allocator generation advanced
+- `make storage-crash-test` builds with `STORAGE_CRASH_TEST=1` and drives seven scenarios over disposable writable fixtures: create/read/update/reboot persistence; a transaction interrupted before the journal COMMITTED header (previous data survives, no replay); one interrupted after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The kernel selects the scenario and boot phase from a control block in the fixture's reserved pre-journal area (0x1F000); the host kills QEMU at each interruption and independently verifies data, journal state, extent tree, and allocator generation between boots
 - `make usb-test` builds with `USB_TEST=1` and boots `q35` with `qemu-xhci`, `usb-kbd`, and `usb-storage` under `-nodefaults`, so the USB keyboard is the only input source; it verifies the K2b phase-2 xHCI bring-up, root-port enumeration/configuration of both devices, a boot-protocol HID keyboard with an armed interrupt-IN endpoint, injected `help` producing `[usbhid]` markers and the shell's `Commands:` output, an AZERTY switch round trip through the HID path, a clean boot, and an untouched fixture
 - `make vm-storage-test` builds with `VM_STORAGE=1 VM_STORAGE_TEST=1` and boots `q35` with a second raw IDE disk mounted at `/persist`; it installs `/persist/init` from `/bin/persist_init` on first boot, requires the ring-3 init marker after guest reboot, cold boot, and a copied backup image, verifies a guest marker write and the host-side Btrfs content, and requires missing, corrupt-superblock, and unsupported-allocator-version volumes to fall back to the shell without modification
 - `make vm-time-test` builds with `VM_TIME_TEST=1` and boots `pc` and `q35`: a post-scheduler kernel task must show monotonic advance and a valid, advancing UTC wall clock anchored from the CMOS RTC, the harness injects `date` and `exec /bin/timecheck`, and a second image built with `VM_TIME_TEST_RTC_FAULT=1` must report the unavailable RTC, keep monotonic time, skip the wall-clock checks, and reach the shell
@@ -165,7 +171,7 @@ make debug        # Launch paused for GDB (port 1234)
 - `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, `/bin/persist_init`, and `/bin/fault`; it verifies userland metadata listing, shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, shell recovery after a faulting user image, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary static programs are packaged with `PACKAGED_USER_PROGS_EXTRA`; general on-guest package installation remains uncovered.
 - `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
 - `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, and `make secureboot-test`; each job uploads its logs and provenance
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, and `make secureboot-test`; each job uploads its logs and provenance. A separate weekly workflow rebuilds the image without cache and re-runs `make toolchain-lock-check`.
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -269,12 +275,21 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   affected tree, CoW-allocate and journal new blocks, and commit through the S1
   journal, so the entries survive remount and cold boot on a disposable image
   carrying the NovaT `NVTALLOC` allocator block. S3 adds file data writes
-  (`make btrfs-data-test`): `btrfs_data.c` rewrites a file's 4 KiB data blocks,
-  hashes each block with BLAKE2b-256, adds `EXTENT_CSUM` items, and commits the
-  data, checksum, filesystem, and root trees through the journal; writes are
-  bounded to 128 KiB per file, the extent tree is not updated, and the journal is
-  not a Btrfs log tree, so images mutated through it are not expected to mount in
-  another Btrfs implementation. S4 (`make storage-crash-test`) adds a seven-scenario
+  (`make btrfs-data-test`): `btrfs_data.c` writes bounded ranges in 64 KiB
+  commits, allocates contiguous runs, hashes each 4 KiB block with BLAKE2b-256,
+  adds batched `EXTENT_CSUM` items, and commits the data, checksum, filesystem,
+  extent, and root trees through the journal; extents are capped at 128 KiB with
+  at most 256 per inode, and files are capped at 8 MiB. A3 adds extent-tree
+  maintenance: every commit rebuilds `EXTENT_ITEM` records with inline
+  `EXTENT_DATA_REF`s for file extents, `METADATA_ITEM` records with
+  `TREE_BLOCK_REF`s for live tree blocks, and one mixed-chunk `BLOCK_GROUP_ITEM`
+  whose `used` is the sum of the tracked extents; a host-side walk in the
+  mutation, data, and crash gates verifies records, refs, block-group values, and
+  free-range/cursor agreement. The extent tree covers only the `NVTALLOC` mixed
+  chunk, has one ref per extent (no snapshots or clones), and the journal is not a
+  Btrfs log tree, so images mutated through it are not
+  expected to mount in another Btrfs implementation. S4 (`make storage-crash-test`)
+  adds a seven-scenario
   crash matrix: create/read/update/reboot persistence, interruption before and
   after the journal COMMITTED header, torn-header fallback, and safe rejection of
   corrupt superblock, data, and metadata tree blocks. It runs under QEMU/TCG with
@@ -319,9 +334,14 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
   standalone user programs are not generally packaged into the release image.
   File-backed `MAP_SHARED` is tested by `make u1-test`; file-backed `MAP_PRIVATE`
   remains unsupported.
-- No verified OOM recovery; user page faults terminate the faulting task (a
-  shell-launched program returns to the shell; a forked child is reaped with
-  status 128 + signal), while kernel page faults panic.
+- OOM recovery is verified by `make memory-test` at 64 MiB and 32 MiB: a
+  victim's stack/CoW fault returns SIGBUS, its frames and page tables are
+  reclaimed, and the shell still answers `help`. Kernel-heap failure is injected
+  at `task_create`, the task stack, a memfs write, and the ELF image read. There
+  is no OOM killer, per-task reserve, or swapping, and kernel page-table
+  exhaustion still panics by design; user page faults terminate the faulting
+  task (a shell-launched program returns to the shell; a forked child is reaped
+  with status 128 + signal), while kernel page faults panic.
 - Physical machines and KVM profiles are untested; `swtpm` is exercised by `make tpm-test`.
 - CI runs G0–G4 and the platform/interrupt gates under TCG only; `/dev/kvm`,
   `swtpm`, and physical machines are not exercised in CI.

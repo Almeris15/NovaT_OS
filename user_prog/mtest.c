@@ -185,6 +185,83 @@ static void child_oom(void) {
     exit(0);
 }
 
+/* Consume every free frame, then write to an inherited CoW page. The CoW copy
+ * needs one frame, so an exhausted allocator must terminate the task with
+ * SIGBUS instead of dereferencing a null frame. */
+static void child_cow_oom(uint64_t addr) {
+    for (int i = 0; i < 200000; i++) {
+        void* page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED) {
+            WRITE_LITERAL("[memtest] mmap OOM returned MAP_FAILED PASSED\n");
+            for (int retry = 0; retry < 256; retry++) {
+                void* extra = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (extra != MAP_FAILED) {
+                    *(volatile char*)extra = 1;
+                    break;
+                }
+            }
+            *(volatile char*)addr = 0x5A;
+            WRITE_LITERAL("[memtest] CoW OOM FAILED\n");
+            exit(0);
+        }
+        *(volatile char*)page = 1;
+    }
+
+    WRITE_LITERAL("[memtest] CoW OOM not reached FAILED\n");
+    exit(0);
+}
+
+/* After the victim is reaped, its frames and page tables must be reusable. */
+static int check_post_oom_recovery(const char* name) {
+    enum { RECOVERY_PAGES = 8 };
+    void* pages[RECOVERY_PAGES];
+    int passed = 1;
+
+    for (int i = 0; i < RECOVERY_PAGES; i++) {
+        pages[i] = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pages[i] == MAP_FAILED) {
+            passed = 0;
+            pages[i] = NULL;
+            break;
+        }
+        *(volatile char*)pages[i] = (char)i;
+    }
+    for (int i = 0; i < RECOVERY_PAGES; i++) {
+        if (pages[i]) munmap(pages[i], 4096);
+    }
+
+    print_result(name, passed);
+    return passed ? 0 : -1;
+}
+
+static int test_cow_oom(void) {
+    void* const addr = (void*)0x5600000000ULL;
+    void* page = mmap(addr, 4096, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (page != addr) {
+        print_result("CoW OOM SIGBUS", 0);
+        return -1;
+    }
+    *(volatile char*)page = 0x11;
+
+    int pid = fork();
+    if (pid == 0) child_cow_oom((uint64_t)page);
+    if (pid < 0) {
+        munmap(page, 4096);
+        print_result("CoW OOM SIGBUS", 0);
+        return -1;
+    }
+
+    int status = wait_child(pid);
+    munmap(page, 4096);
+    int passed = (status == SIGBUS_STATUS);
+    print_result("CoW OOM SIGBUS", passed);
+    return passed ? 0 : -1;
+}
+
 static int test_oom(void) {
     int pid = fork();
     if (pid == 0) child_oom();
@@ -212,6 +289,9 @@ int main(void) {
     failures += test_wx_rejection();
     failures += test_duplicate_munmap();
     failures += test_oom();
+    failures += check_post_oom_recovery("post-OOM frame reclamation");
+    failures += test_cow_oom();
+    failures += check_post_oom_recovery("post-OOM frame reclamation after CoW");
 
     if (failures == 0) {
         WRITE_LITERAL("[memtest] All memory-hardening tests PASSED\n");

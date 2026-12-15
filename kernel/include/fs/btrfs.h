@@ -57,6 +57,7 @@ typedef enum {
     BTRFS_ROOT_ITEM = 132,
     BTRFS_ROOT_REF = 156,
     BTRFS_EXTENT_ITEM = 168,
+    BTRFS_METADATA_ITEM = 169,
     BTRFS_TREE_BLOCK_REF = 176,
     BTRFS_EXTENT_DATA_REF = 178,
     BTRFS_EXTENT_REF_V0 = 180,
@@ -81,6 +82,10 @@ typedef enum {
 #define BTRFS_BLOCK_GROUP_DATA     (1ULL << 0)
 #define BTRFS_BLOCK_GROUP_SYSTEM   (1ULL << 1)
 #define BTRFS_BLOCK_GROUP_METADATA (1ULL << 2)
+
+/* Extent item flags. */
+#define BTRFS_EXTENT_FLAG_DATA       (1ULL << 0)
+#define BTRFS_EXTENT_FLAG_TREE_BLOCK (1ULL << 1)
 #define BTRFS_BLOCK_GROUP_RAID0    (1ULL << 3)
 #define BTRFS_BLOCK_GROUP_RAID1    (1ULL << 4)
 #define BTRFS_BLOCK_GROUP_DUP      (1ULL << 5)
@@ -243,6 +248,33 @@ typedef struct {
     uint16_t sub_stripes;
 } __attribute__((packed)) btrfs_chunk_t;
 
+/* Extent-item prefix (24 bytes). Inline refs follow it. */
+typedef struct {
+    uint64_t refs;
+    uint64_t generation;
+    uint64_t flags;
+} __attribute__((packed)) btrfs_extent_item_t;
+
+/* Inline ref header: TREE_BLOCK_REF (offset = owner) or EXTENT_DATA_REF
+ * (offset = ref hash, followed by btrfs_extent_data_ref_t). */
+typedef struct {
+    uint8_t  type;
+    uint64_t offset;
+} __attribute__((packed)) btrfs_extent_inline_ref_t;
+
+typedef struct {
+    uint64_t root;
+    uint64_t objectid;
+    uint64_t offset;
+    uint32_t count;
+} __attribute__((packed)) btrfs_extent_data_ref_t;
+
+typedef struct {
+    uint64_t used;
+    uint64_t chunk_objectid;
+    uint64_t flags;
+} __attribute__((packed)) btrfs_block_group_item_t;
+
 typedef struct {
     uint64_t devid;
     uint64_t offset;         /* Physical offset of this stripe */
@@ -276,6 +308,8 @@ typedef struct {
     uint8_t  fs_root_level;
     uint64_t csum_root;       /* Checksum tree logical root */
     uint8_t  csum_root_level;
+    uint64_t extent_root;     /* Extent tree logical root (0 = absent) */
+    uint8_t  extent_root_level;
     uint64_t root_dirid;      /* Root directory inode */
     uint64_t generation;
     uint8_t  sys_chunk_array[BTRFS_SYSTEM_CHUNK_ARRAY_SIZE];
