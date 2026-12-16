@@ -15,8 +15,9 @@
  *   - the extent tree is rebuilt in the same transaction: it records one
  *     EXTENT_ITEM per regular file extent and one METADATA_ITEM per new tree
  *     block of the filesystem, checksum, root and extent trees, plus a
- *     BLOCK_GROUP_ITEM for the NovaT-managed chunk (see A3 in
- *     docs/plans/NEXT_WORK.md). The rebuild covers the allocator's chunk only:
+ *     BLOCK_GROUP_ITEM for the NovaT-managed chunk (see A3 in the
+ *     "Completed work plans and evidence" section of docs/ROADMAP.md). The
+ *     rebuild covers the allocator's chunk only:
  *     blocks in the static SYSTEM chunk (the chunk tree) stay untracked;
  *   - the extent tree's own new blocks and the root tree's blocks are planned
  *     before either tree is written, so their metadata items can point at the

@@ -22,7 +22,7 @@ rejected. G15 combines the UEFI and G12 storage paths in one test.
 | Device | Release artifact | Format and contents | Guest role |
 | --- | --- | --- | --- |
 | Disk 0 | `novatos-<version>-uefi.img` | 64 MiB raw, unpartitioned FAT16 removable-media image; `EFI/BOOT/BOOTX64.EFI`, `KERNEL.BIN`, and `KERNEL.SIG` | Replaceable boot/system image |
-| Disk 1 | `novatos-<vm-id>-data.raw` | 128 MiB raw, unpartitioned NovaT writable Btrfs extension with `NVTALLOC` version 1 and NovaT journal | Persistent user data mounted at `/persist` |
+| Disk 1 | `novatos-<vm-id>-data.raw` | 128 MiB raw, unpartitioned NovaT writable Btrfs extension with `NVTALLOC` version 2 and NovaT journal | Persistent user data mounted at `/persist` |
 
 Disk 0 is produced from the existing `make uefi-image` path. Disk 1 is
 independent and must never be recreated over an existing file by the install
@@ -76,7 +76,9 @@ separate decision before distributing third-party release bundles. The detached
 kernel signature remains checked by the UEFI loader under the existing T0
 contract.
 
-The persistent data disk carries `NVTALLOC` version 1. Install, upgrade, and
+The persistent data disk carries `NVTALLOC` version 2 (the A1 allocator moved
+from a single cursor/free-list layout to coalesced `(start, blocks)` free
+ranges). Install, upgrade, and
 rollback validate the raw disk's allocator magic, version, and BLAKE2b
 checksum. Upgrade requires an exact match between the installed volume and the
 candidate manifest; unknown, corrupt, or mismatched volumes are rejected before

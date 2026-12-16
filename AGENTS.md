@@ -111,6 +111,12 @@ make DEBUG=1 VMM_DEBUG=1
 # Rebuild everything
 make rebuild
 
+# Run every active release gate in one command (hours under TCG)
+make check
+
+# Run a subset of the gate matrix
+make check CHECK_TARGETS="smoke-test test u0-test"
+
 # Build with log output
 make build-log
 
@@ -123,9 +129,13 @@ make versions
 
 **Important**: User programs are built with a separate Makefile in `user_prog/`.
 The root `make` packages a curated static subset (`hello`, `u0test`,
-`test_mmap`) into an embedded `/bin` archive because the BIOS loader stages the
-kernel in the 512 KiB window below `0xA0000`; the full `make -C user_prog` set is
-not packaged into the boot image.
+`test_mmap`, `persist_init`, `timecheck`) into an embedded `/bin` archive
+because the BIOS loader stages the kernel in the 512 KiB window below `0xA0000`;
+the full `make -C user_prog` set is not packaged into the boot image. The
+`MEMORY_TEST` and `SCHEDULER_TEST` profiles package only `u0test` because they
+embed their own test ELF, and the normal image is already close to the staging
+limit (~505 KiB). Check `build/kernel.bin` size after adding static data or
+packaged programs.
 
 The Docker base image is pinned by digest and apt installs are pinned to a dated
 `snapshot.ubuntu.com` archive (`ARG UBUNTU_SNAPSHOT`); one fixed-version
@@ -171,7 +181,7 @@ make debug        # Launch paused for GDB (port 1234)
 - `make vm-userland-test` builds U2 writable and read-only profiles packaging `/bin/editor`, `/bin/fileutil`, `/bin/persist_init`, and `/bin/fault`; it verifies userland metadata listing, shell file listing/move/remove, editor create/open/edit/save, copy and cold-boot persistence, injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, shell recovery after a faulting user image, safe editor-save rejection with an exhausted allocator or read-only mount while preserving exact file bytes, and recovery-shell behavior with missing/rejected disks. Arbitrary static programs are packaged with `PACKAGED_USER_PROGS_EXTRA`; general on-guest package installation remains uncovered.
 - `make vm-release-test` creates a versioned SHA-256 release bundle and a 128 MiB NovaT data disk, then tests bundle rejection, host install/upgrade/rollback and complete stopped-VM backup/restore with q35/OVMF/TCG. It does not authenticate publishers and does not verify physical media or power-loss behavior.
 - `make smoke-test`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and `make vm-release-test` write test provenance with the git commit/dirty state and QEMU, OVMF, and toolchain versions
-- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make storage-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, and `make secureboot-test`; each job uploads its logs and provenance. A separate weekly workflow rebuilds the image without cache and re-runs `make toolchain-lock-check`.
+- CI runs the build, `make toolchain-lock-check`, `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`, `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`, `make scheduler-test`, `make storage-test`, `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`, `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`, `make usb-test`, `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`, `make vm-network-test`, `make u1-test`, `make vm-userland-test`, `make vm-release-test`, `make measured-boot-test`, and `make secureboot-test`; each job uploads its logs and provenance. `make check` runs the same matrix locally. A separate weekly workflow rebuilds the image without cache and re-runs `make toolchain-lock-check`.
 - `.gdbinit` is pre-configured: `gdb build/kernel.elf` auto-connects, sets breakpoints at `scheduler_start` and `scheduler_bootstrap`
 - Serial log: `build/log/serial.log`, QEMU debug log: `build/log/qemu_debug.log`
 
@@ -352,7 +362,8 @@ contention remain unverified. See `docs/STATUS_MATRIX.md` for the full matrix.
 ## Documentation
 
 - `README.md` – Quick start and project overview
-- `docs/ROADMAP.md` – Committed scope, tracks, release gates, and decision log
+- `RELEASE.md` – Release profile, artifact layout, install/upgrade/rollback/backup, and evidence requirements
+- `docs/ROADMAP.md` – Committed scope, tracks, release gates, refinement plan, and decision log
 - `docs/STATUS_MATRIX.md` – Verified/unverified boundary
 - `docs/ARCHITECTURE.md` – System architecture
 - `docs/reference/BOOT_CONTRACT.md` – Boot handoff contract

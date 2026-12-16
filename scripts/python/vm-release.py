@@ -16,7 +16,9 @@ from pathlib import Path
 MANIFEST = "manifest.json"
 FORMAT = 2
 DATA_FORMAT_NAME = "NVTALLOC"
-DATA_FORMAT_VERSION = 1
+# Keep in step with BTRFS_ALLOC_VERSION in kernel/include/fs/btrfs_alloc.h.
+# A1 changed the allocator state to version 2 (coalesced free ranges).
+DATA_FORMAT_VERSION = 2
 DATA_ALLOCATOR_OFFSET = 0x230000
 DATA_ALLOCATOR_SIZE = 4096
 

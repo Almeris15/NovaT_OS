@@ -141,7 +141,9 @@ from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 manifest = json.loads(path.read_text())
-manifest["data_format"]["version"] = 2
+# The installed volume is NVTALLOC version 2; claim version 3 so the
+# incompatible-format preflight has a defined rejection case.
+manifest["data_format"]["version"] = 3
 path.write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 boot_before="$(sha256sum "$vm/boot.img" | awk '{print $1}')"

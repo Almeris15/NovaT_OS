@@ -356,6 +356,10 @@ else ifeq ($(MEMORY_TEST),1)
 # The memory test runs embedded mtest directly; only retain the tiny packaged
 # launch smoke binary instead of the full normal user archive.
 PACKAGED_USER_PROGS := u0test
+else ifeq ($(SCHEDULER_TEST),1)
+# The scheduler profile embeds stest directly. Keep only the tiny packaged
+# launch smoke binary so the kernel stays below the BIOS 512 KiB staging limit.
+PACKAGED_USER_PROGS := u0test
 else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 endif
@@ -1207,6 +1211,28 @@ clean:
 # Rebuild everything
 .PHONY: rebuild
 rebuild: clean all
+
+# Run every active release gate in one command, in the order a human would run
+# them. This is the local equivalent of the CI test matrix; it is sequential and
+# takes hours under TCG. Override CHECK_TARGETS to run a subset, for example:
+#   make check CHECK_TARGETS="smoke-test test u0-test"
+CHECK_TARGETS ?= smoke-test test u0-test bootloader-test acpi-test \
+	platform-test interrupt-test memory-test scheduler-test \
+	storage-test storage-absent-test btrfs-test btrfs-trans-test \
+	btrfs-mutate-test btrfs-data-test storage-crash-test usb-test \
+	tpm-test secureboot-test measured-boot-test uefi-smoke-test \
+	uefi-map-test vm-lifecycle-test vm-storage-test vm-time-test \
+	vm-network-test u1-test vm-userland-test vm-release-test
+
+.PHONY: check
+check:
+	@set -e; \
+	for target in $(CHECK_TARGETS); do \
+	  echo "[CHECK] $$target"; \
+	  $(MAKE) --no-print-directory $$target || { \
+	    echo "[CHECK] FAILED: $$target" >&2; exit 1; }; \
+	done; \
+	echo "[CHECK] All requested gates passed: $(CHECK_TARGETS)"
 
 # Create bootable ISO
 .PHONY: iso

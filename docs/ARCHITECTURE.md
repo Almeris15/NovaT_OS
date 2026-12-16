@@ -1244,14 +1244,16 @@ make tpm-test          # TPM 2.0 TIS/CRB PCR and GetRandom checks with swtpm
 make measured-boot-test # UEFI firmware/loader/kernel event log and PCR 8 gate
 make vm-time-test      # RTC wall clock, monotonic time, and invalid-RTC fallback
 make vm-network-test   # e1000, ARP/ICMP gateway, host-forwarded UDP echo
+make check             # Run the full active gate matrix (CHECK_TARGETS for a subset)
 make toolchain-lock-check # Verify toolchain.lock against the environment
 make versions          # Record commit/toolchain provenance in build/log/versions.txt
 make headers-check     # Verify local C/C-header includes resolve in the current layout
 ```
 
-`make vm-lifecycle-test` and `make vm-storage-test` are active local gates but
-are not currently listed as CI jobs. The complete CI mapping and host-dependent
-coverage are maintained in [ROADMAP.md](./ROADMAP.md#ci-test-coverage-mapping).
+`make vm-lifecycle-test` and `make vm-storage-test` are CI jobs (G11 and G12),
+and `make check` runs the full local gate matrix in one command. The complete CI
+mapping and host-dependent coverage are maintained in
+[ROADMAP.md](./ROADMAP.md#ci-test-coverage-mapping).
 
 ### 11.3 Embedded Hello ELF Flow
 

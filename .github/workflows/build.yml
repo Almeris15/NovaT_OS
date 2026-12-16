@@ -3,6 +3,10 @@ name: Build and Test NovaT_OS
 on:
   push:
     branches: [ main, master ]
+    # A release tag runs the full matrix and then publishes the build
+    # artifacts through the `release` job, so a tag is only ever cut against
+    # a gate that starts from the tagged commit.
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
@@ -95,9 +99,15 @@ jobs:
           - name: Memory hardening (make memory-test)
             target: memory-test
             timeout: 25
+          - name: Scheduler deadlines (make scheduler-test)
+            target: scheduler-test
+            timeout: 25
           - name: Storage transports (make storage-test)
             target: storage-test
             timeout: 25
+          - name: Storage-absent boot (make storage-absent-test)
+            target: storage-absent-test
+            timeout: 15
           - name: Btrfs read path (make btrfs-test)
             target: btrfs-test
             timeout: 25
@@ -125,6 +135,9 @@ jobs:
           - name: VM persistent data volume (make vm-storage-test)
             target: vm-storage-test
             timeout: 25
+          - name: VM lifecycle reboot/shutdown (make vm-lifecycle-test)
+            target: vm-lifecycle-test
+            timeout: 20
           - name: Console userland (make vm-userland-test)
             target: vm-userland-test
             timeout: 35
@@ -171,6 +184,8 @@ jobs:
             build/log/
             build/interrupt/log/
             build/memory/log/
+            build/scheduler/log/
+            build/storage/log/
             build/storage-test/log/
             build/btrfs-test/log/
             build/btrfs-trans-test/log/
@@ -180,6 +195,7 @@ jobs:
             build/tpm-test/log/
             build/measured-boot-test/log/
             build/vm-storage/log/
+            build/vm-lifecycle/log/
             build/vm-userland/log/
             build/vm-release/log/
             build/vm-time-test/log/

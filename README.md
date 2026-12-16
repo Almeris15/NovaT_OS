@@ -58,16 +58,19 @@ has not been verified.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-  `make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+  `make scheduler-test`, `make storage-test`, `make storage-absent-test`,
+  `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-  `make tpm-test`, `make usb-test`, `make vm-storage-test`, `make vm-time-test`,
-  `make vm-network-test`, `make u1-test`, `make vm-userland-test`, and
-  `make secureboot-test`; each run records its tool
-  versions and git commit in
-  `build/log/versions.txt`.
+  `make tpm-test`, `make measured-boot-test`, `make usb-test`,
+  `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`,
+  `make vm-network-test`, `make u1-test`, `make vm-userland-test`,
+  `make vm-release-test`, and `make secureboot-test`; each run records its tool
+  versions and git commit in `build/log/versions.txt`. `make check` runs the
+  same matrix locally.
 
 See [docs/STATUS_MATRIX.md](docs/STATUS_MATRIX.md) for the verified/unverified
-boundary and [docs/ROADMAP.md](docs/ROADMAP.md) for planned work.
+boundary, [docs/ROADMAP.md](docs/ROADMAP.md) for planned work, and
+[RELEASE.md](RELEASE.md) for the supported release profile and host workflow.
 
 ## Build and test
 

@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-15
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -24,6 +24,14 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
   - [Critical path](#critical-path)
   - [Release gates](#release-gates)
   - [CI Test Coverage Mapping](#ci-test-coverage-mapping)
+  - [F — Refinement plan](#f--refinement-plan)
+    - [F0 — Baseline stabilization](#f0--baseline-stabilization)
+    - [F1 — Reliability and correctness](#f1--reliability-and-correctness)
+    - [F2 — Usability and userland](#f2--usability-and-userland)
+    - [F3 — Storage scale and interoperability](#f3--storage-scale-and-interoperability)
+    - [F4 — Security and release hardening](#f4--security-and-release-hardening)
+    - [F5 — Continuous quality](#f5--continuous-quality)
+    - [Refinement sequencing](#refinement-sequencing)
   - [P — Platform and boot](#p--platform-and-boot)
     - [P0 — Baseline and reproducible profiles](#p0--baseline-and-reproducible-profiles)
     - [P1 — Boot contract and memory map](#p1--boot-contract-and-memory-map)
@@ -74,6 +82,10 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
     - [Rollback Strategies](#rollback-strategies)
     - [Change Notification Protocol](#change-notification-protocol)
   - [Known gaps and quick wins](#known-gaps-and-quick-wins)
+  - [Completed work plans and evidence (A/B/C)](#completed-work-plans-and-evidence-abc)
+    - [A — Btrfs large files and extent tree](#a--btrfs-large-files-and-extent-tree)
+    - [B — OOM recovery verification](#b--oom-recovery-verification)
+    - [C — Reproducible apt inputs](#c--reproducible-apt-inputs)
   - [Mapping from the previous milestone numbering](#mapping-from-the-previous-milestone-numbering)
   - [Decision log](#decision-log)
   - [Revision history](#revision-history)
@@ -264,18 +276,23 @@ Parallel work:
 | G15 VM release/install workflow | `make vm-release-test` | Active | QEMU q35/OVMF/TCG release bundle, separate raw boot and `/persist` data disks, manifest verification, safe host-managed install/upgrade/rollback, and complete stopped-VM backup/restore |
 | G16 Usable console userland | `make vm-userland-test` | Active | Editor create/open/edit/save, `fileutil` metadata listing (default `/persist`), copy/move/remove, shell file management, cold-boot persistence, injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, shell recovery after a faulting user image, and missing/rejected/non-writable-volume recovery |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G14, G15, G16, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G11-G16, and the K2b phase-2 USB
 input/enumeration baseline on every push to `main` and every pull request: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make storage-test`, `make btrfs-test`, `make btrfs-trans-test`,
+`make scheduler-test`, `make storage-test`, `make storage-absent-test`,
+`make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
-`make tpm-test`, `make measured-boot-test`, `make usb-test`, `make vm-time-test`,
+`make tpm-test`, `make measured-boot-test`, `make usb-test`,
+`make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`,
 `make vm-network-test`, `make u1-test`, `make vm-userland-test`,
 `make vm-release-test`,
 and `make secureboot-test`.
-G11 and G12 have local test targets but are not currently listed as CI jobs.
-G15 and G16 are active CI jobs and their acceptance coverage is current.
+G11 and G12 became CI jobs on 2026-12-15; their acceptance coverage is current.
+`make check` runs the same matrix locally in one command (`CHECK_TARGETS`
+selects a subset). Pushing a `v*` tag also runs the full matrix; the `release`
+job publishes `os.img`, `kernel.elf`, the kernel binaries, and `versions.txt`
+only when `build` and every `test` job pass.
 
 ## CI Test Coverage Mapping
 
@@ -283,22 +300,29 @@ G15 and G16 are active CI jobs and their acceptance coverage is current.
 | -------- | -------------- | ------------------ | ------------ |
 | build-and-check | G0 | Toolchain-lock validation | Build errors, version drift |
 | reproducible-toolchain (weekly, no cache) | P0 | Snapshot apt install, lock equality | Snapshot unavailable, package resolution changes, or lock drift |
-| test-qemu-bios | G1, G1c, G4 | Platform discovery, interrupts | BIOS shell timeout, interrupt storm |
+| test-qemu-bios | G1, G4 | Shell readiness, fork/CoW, demand paging, pipes, signals | BIOS shell timeout or a user-mode regression |
 | user-launch-u0 | U0 | `PATH` resolution, rejected-ELF survival | Packaged launch fails or the shell dies after a bad image |
-| test-q35-uefi | G2, G1b, G1c, G4 | UEFI framebuffer, ACPI/PCI | OVMF boot failure, PCI enumeration incomplete |
+| test-q35-uefi | G2 | OVMF removable-media boot, framebuffer console | OVMF boot failure or missing console |
+| acpi-fixtures | G1b | RSDP/RSDT/XSDT/MADT/TPM2/HPET parsing, malformed rejection | A malformed table is accepted or the parser faults |
+| platform-discovery | G1b | LAPIC/I/O APIC reporting, PCI completeness on `pc` and `q35` | Discovery incomplete or PCI device missing |
+| interrupt-timers | G1c | Exception diagnostics, spurious IRQ7/IRQ15, injected keyboard, 60 s timer stress | Fatal exception, interrupt storm, or timer regression |
+| u1-dynamic-link | U1 | ET_DYN relocations, `PT_INTERP`, `dlopen`/`dlsym`, `MAP_SHARED` | Dynamic-link or shared-mapping regression |
 | uefi-map-faults | G3 (map mutation) | ExitBootServices retry | Malformed map recovery fails |
 | bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
 | storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
+| storage-absent-boot | G5 (absence) | Optional-storage boot path | Shell does not start with no block device |
 | btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
 | storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
 | tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
 | measured-boot-test | G9 | OVMF firmware log, loader PCR 4, kernel PCR 8, sysfs shell dump, fresh-state PCR reproducibility | Event ordering, PCR extension/readback, shell dump, or reproducibility fails |
-| memory-fault-inject | - | Guard page, OOM handling, NX violations | Fault injection suite fails |
+| memory-fault-inject | G4/K0 | Guard page, OOM handling, NX violations, heap failure injection, post-OOM reclamation, shell survival | Fault injection suite fails |
+| scheduler-deadlines | K1 | Sleep deadlines, preemption fairness, timer stress | Deadline or fairness regression, or a stall |
+| usb-xhci | G10 | Controller bring-up, hub/root-port enumeration, HID input, BOT/SCSI I/O, hotplug | Enumeration, input, storage, or fixture-integrity failure |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
-| vm-lifecycle (local gate; not in CI) | G11 | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
-| vm-storage (local gate; not in CI) | G12 | Separate raw IDE data volume at `/persist`, ring-3 init launch, reboot/cold-boot/copied-image persistence, and safe rejection of missing, corrupt, or version-mismatched media | Init fails to launch, data does not persist, or rejected media is modified |
+| vm-lifecycle | G11 | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
+| vm-storage | G12 | Separate raw IDE data volume at `/persist`, ring-3 init launch, reboot/cold-boot/copied-image persistence, and safe rejection of missing, corrupt, or version-mismatched media | Init fails to launch, data does not persist, or rejected media is modified |
 | vm-time | G13 | CMOS RTC wall clock, monotonic advance, shell/ring-3 reads, invalid-RTC boot | Time fails to advance, wall clock is wrong or blocks boot, or timer scheduling regresses |
 | vm-network | G14 | e1000, IPv4/IPv6 configuration, ARP/ICMP, UDP host echo, and optional NIC absence | Selected device cannot configure or pass the defined connectivity test |
 | vm-release | G15 | Versioned UEFI bundle, manifest verification, 128 MiB data image, install, upgrade, rollback, and complete stopped-VM backup/restore | Install/update loses data, rollback fails, or documented artifact cannot boot |
@@ -306,6 +330,216 @@ G15 and G16 are active CI jobs and their acceptance coverage is current.
 
 **Note:** `make uefi-map-test` and `make bootloader-test` inject fault conditions;
 they validate the system rejects or recovers correctly.
+
+## F — Refinement plan
+
+This track turns the verified VM baseline into a system that is easier to trust,
+operate, and extend. It is ordered by risk and dependency: first lock down the
+evidence and CI coverage (F0), then reliability (F1), userland usability (F2),
+storage scale and interoperability (F3), and finally security and release
+hardening (F4). F5 is a continuous quality track.
+
+Rules for this track:
+
+- A phase is complete only when its named gate runs in CI and the evidence is
+  recorded in [STATUS_MATRIX.md](STATUS_MATRIX.md).
+- Nothing here widens the committed scope of [Scope and non-goals](#scope-and-non-goals)
+  without a decision-log entry.
+- Prefer removing a documented gap or drift over adding a new subsystem.
+- Keep the existing gate matrix green; a phase may not trade a verified property
+  for a new one.
+
+### F0 — Baseline stabilization
+
+**State:** Implemented 2026-12-15, starting from `0242509`. The A1/A2a/A3, B,
+and C work is committed. The changed gates were rerun on 2026-12-15:
+`make vm-release-test`, `make vm-lifecycle-test`, `make scheduler-test`,
+`make storage-absent-test`, and the host `make acpi-test` pass. The rest of the
+matrix retains its last recorded evidence until the full `make check`/CI run.
+The one open item is the baseline tag:
+CI runs on `main`/`master` pushes, pull requests, and (since this phase) `v*`
+tags, so the tag waits for a green run on the release branch rather than being
+attached to a `dev` commit. Tagging itself is gated: the `release` job needs the
+whole matrix.
+
+- [x] Commit the A/B/C work: Btrfs range writes, raised budgets, extent-tree
+  maintenance, OOM recovery verification, and reproducible apt inputs, together
+  with their gate scripts, host verifiers, and documentation.
+- [x] Add one aggregate command, `make check`, that runs the whole active gate
+  matrix in a deterministic order; `CHECK_TARGETS` selects a subset.
+- [x] Map every active release gate to a CI job. Added `make vm-lifecycle-test`
+  (G11), `make storage-absent-test`, and `make scheduler-test`; G12 was already
+  a CI job. `make test` covers G1/G4 in the same job, so no duplicate
+  `smoke-test` job is added.
+- [x] Create [`RELEASE.md`](../RELEASE.md) with the supported profile, artifact
+  layout, install/upgrade/rollback/backup/restore commands, evidence
+  requirements, and known limits. It points at
+  [docs/reference/VM_RELEASE.md](reference/VM_RELEASE.md) for design detail.
+- [x] Fix release-tool drift found while preparing the baseline:
+  `scripts/python/vm-release.py` now requires `NVTALLOC` version 2 (matching
+  `BTRFS_ALLOC_VERSION`), and the incompatible-format case in
+  `make vm-release-test` claims version 3 so it stays a rejection test.
+- [x] Restore the scheduler gate: `SCHEDULER_TEST` embeds `stest`, and after A3
+  the full packaged archive pushed `kernel.bin` to 538,112 bytes, above the BIOS
+  512 KiB staging window. The scheduler profile now packages only `u0test`, like
+  the memory profile, and builds at 413,368 bytes. `make scheduler-test` passes
+  (2026-12-15). Rechecked every other test profile's `kernel.bin`: the tightest
+  is `STORAGE_TEST` at 517,112 bytes, still under the 524,288-byte limit.
+- [x] Make the `release` job reachable: `push` now also triggers on `v*` tags,
+  so a tag reruns the full matrix from the tagged commit and publishes
+  `os.img`, `kernel.elf`, the kernel binaries, and `versions.txt` only if
+  `build` and every `test` matrix job pass.
+- [ ] Tag the baseline (`v0.2.0`) after a green CI matrix on `main`, then
+  archive the tag's CI logs and `versions.txt` with the release bundle.
+
+**Acceptance:** the full gate matrix is green on `main`; `make check` runs the
+same targets locally; no active gate in [Release gates](#release-gates) is
+missing from [CI Test Coverage Mapping](#ci-test-coverage-mapping); `RELEASE.md`
+matches the shipped tooling; the tag points at the commit whose evidence is
+archived.
+
+### F1 — Reliability and correctness
+
+**State:** Planned. This phase closes the largest remaining correctness gaps in
+the kernel rather than adding features.
+
+Scheduler and synchronization:
+
+- [ ] Add mutex/semaphore contention stress, sleep/wakeup ordering, and
+  priority selection under load.
+- [ ] Run a 60 s soak with IRQ0, keyboard input, and storage I/O active.
+- [ ] Audit preemption boundaries and blocking syscalls; fix every path that can
+  sleep with a lock held.
+- [ ] Extend `make scheduler-test` to both the PIT (`pc`) and LAPIC (`q35`)
+  profiles and keep it a CI gate.
+
+Memory and fault handling:
+
+- [ ] Implement real VMA policy: arbitrary grow-down mappings, split/merge on
+  partial `munmap`, and file-backed `MAP_PRIVATE`.
+- [ ] Decide and document the kernel page-table exhaustion policy (panic or
+  recoverable), then test the chosen behavior.
+- [ ] Add heap fragmentation/leak accounting and a debug-build heap canary.
+- [ ] Extend `make memory-test` with ENOMEM injection at VFS open/read, pipe
+  creation, and the exec path.
+
+Filesystem durability:
+
+- [ ] Promote the host `--verify-extents` walk into a first-class
+  `make btrfs-fsck` diagnostic and reuse it in recovery instructions.
+- [ ] Add parser fuzzing for Btrfs and ACPI and keep every malformed fixture as
+  a regression case.
+- [ ] Extend the crash matrix: a multi-chunk write interrupted at each chunk,
+  unlink under ENOSPC, truncate during OOM, and replay after each.
+- [ ] Audit EIO/ENOSPC/ENOMEM returns so files stay consistent and the shell
+  survives every failure path.
+
+Concurrency and error paths:
+
+- [ ] Run storage, USB, networking, and keyboard concurrently and require no
+  lost IRQs, hangs, or counter drift.
+- [ ] Add a watchdog/diagnostic dump on stall.
+- [ ] Audit `ioctl`, DevFS stubs, and syscall argument validation.
+
+**Acceptance:** scheduler/sync gate green under stress on `pc` and `q35`; no
+unchecked allocation on any tested syscall path; the expanded crash matrix and
+fsck walk stay green; the shell survives every injected fault.
+
+### F2 — Usability and userland
+
+**State:** Planned. The console userland is usable for create/open/edit/save and
+file management; this phase makes it comfortable without changing the T3 model.
+
+- [ ] Shell: command history, tab completion, pipes/redirection, `cp`, `chmod`,
+  `du`, `find`, `grep`, and simple scripting. Keep the recovery shell behavior.
+- [ ] Editor: search, undo, line numbers, and reliable large-file save within
+  the supported cap.
+- [ ] Init/service manager: configuration file, start/stop/restart, log capture,
+  and clean shutdown; keep the `/persist` workflow documented.
+- [ ] Decide the persistent-root question: implement a bootable system volume,
+  or explicitly keep `/persist` plus host-managed upgrade as the supported model.
+- [ ] Packaging: document a reproducible path for adding user programs; consider
+  signed bundles only after G19 is defined.
+
+**Acceptance:** a user can edit, copy, move, inspect, run programs, and recover
+from faults entirely inside the VM; `make vm-userland-test` is extended to the
+new commands.
+
+### F3 — Storage scale and interoperability
+
+**State:** Planned. A1 kept the whole-tree rebuild and capped files at 8 MiB;
+A2b and broader extent-tree coverage remain the scaling work.
+
+- [ ] Implement A2b path-copy leaf updates and remove the global tree-item
+  budget from the write path.
+- [ ] Raise the 8 MiB file cap and prove multi-megabyte writes with bounded
+  memory and journal use.
+- [ ] Extend extent-tree coverage to the SYSTEM chunk and full ref semantics;
+  pursue `btrfs check` interoperability where feasible.
+- [ ] Add fsck/repair, then snapshots and compression only after repair exists.
+- [ ] Add GPT/partition discovery, mount options, and trim/discard if the VM
+  profile needs them.
+- [ ] Benchmark throughput and latency under TCG and KVM; tune chunk size,
+  journal batching, and the block cache.
+
+**Acceptance:** a large-file gate verifies exact host-side bytes and checksums;
+the extent tree agrees with the allocator after every crash scenario; the
+interoperability boundary is documented and tested, not implied.
+
+### F4 — Security and release hardening
+
+**State:** Planned and gated by a T3 revision. The current model is offline,
+single-user, and trusted-console; stronger claims require a decision first.
+
+- [ ] G17 identity and permissions, G18 secret storage/encryption, and G19
+  signed release manifests, each after its T3 revision and threat review.
+- [ ] Add ASLR, stack canaries, SMAP where supported, and syscall fuzzing.
+- [ ] Harden release artifacts: signed manifests, key rotation, and periodic
+  backup/restore drills.
+- [ ] Keep H0/H1 physical-machine validation optional research, not a release
+  dependency.
+
+**Acceptance:** every new security gate has an explicit threat statement, a
+documented key/identity model, and run evidence; no control is described as
+present before its gate passes.
+
+### F5 — Continuous quality
+
+**State:** Ongoing; items are picked up alongside the phase that touches the
+code.
+
+- [ ] Enable and enforce stricter compiler warnings.
+- [ ] Run static analysis (`cppcheck`/`clang-tidy`) on host tools and firmware
+  shims.
+- [ ] Add sanitizer builds for host-side fixture and verifier code.
+- [ ] Add coverage reporting for host tests and parser fuzzing.
+- [ ] Split oversized units (`kernel/shell/shell.c`,
+  `kernel/fs/btrfs/btrfs_mutate.c`) along clear boundaries when touching them.
+- [ ] Treat documentation drift as a bug: update `STATUS_MATRIX.md`, this
+  roadmap, `AGENTS.md`, and the decision log with each change.
+
+### Refinement sequencing
+
+The estimates are rough, exclude review time, and assume one active engineer.
+
+| Milestone | Content | Target |
+| --- | --- | --- |
+| F0 | Committed baseline, every gate in CI, `make check`, `RELEASE.md`, tag | 1 week |
+| F1 | Scheduler/sync stress, VMA policy, fsck seed, crash-matrix expansion | 3-4 weeks after F0 |
+| F2 | Shell, editor, init/service manager, packaging path | 3-5 weeks, parallel with F1 |
+| F3 | A2b, larger files, SYSTEM-chunk extents, benchmarks | 4-8 weeks after F1 |
+| F4 | G17-G19 and runtime hardening | gated by T3 revisions |
+
+F0 is the only prerequisite for the rest. F1 and F2 can overlap once F0 is
+tagged. F3 depends on F1's fsck and crash-matrix work. F4 is independent of F3
+but needs a security-scope decision before any implementation.
+
+### Explicit non-goals for this track
+
+GUI, SMP, RAID, physical-machine certification, and general Btrfs write
+interoperability stay out until a decision-log entry promotes them. They remain
+tracked in [Deferred Features Tracking](#deferred-features-tracking) and
+[Deferred, but committed later](#deferred-but-committed-later).
 
 ## P — Platform and boot
 
@@ -538,8 +772,11 @@ than a panic; invalid user faults never panic the kernel.
 
 ### K1 — Scheduler and core services
 
-**State:** Complete for the documented QEMU profiles. Scheduler timing, preemption,
-storage-absent boot, and the 60-second scheduler stress profile pass.
+**State:** Complete for the documented QEMU profiles. Scheduler timing,
+preemption, storage-absent boot, and the 60-second scheduler stress profile pass.
+`make scheduler-test` and `make storage-absent-test` are CI jobs (2026-12-15);
+the scheduler profile keeps only the `u0test` package so the embedded `stest`
+image stays below the BIOS 512 KiB staging window.
 
 - [x] Deadline-based `task_sleep_ms()` with a timer wake.
 - [x] Fairness audit and preemption tests across priorities.
@@ -1207,27 +1444,132 @@ user-facing target is a shell with serial/framebuffer console output.
 
 ## Known gaps and quick wins
 
-Small, well-scoped items that improve correctness or remove documentation drift:
+Small, well-scoped items that improve correctness or remove documentation drift.
+The active sequence is the [F track](#f--refinement-plan); this list holds items
+that do not yet have a phase or have just been closed.
 
-**Completed but not removed from backlog:**
+**Closed in Phase 0 (F0):**
 
-- Deadline-based `task_sleep_ms()` (K1) - implemented but needs acceptance test update
-- Btrfs extent-tree maintenance (A3): `EXTENT_ITEM`/`METADATA_ITEM` with inline
-  refs and mixed-chunk `BLOCK_GROUP_ITEM` accounting, rebuilt and journaled with
-  each commit (evidence in `make btrfs-mutate-test`, `make btrfs-data-test`, and
-  `make storage-crash-test`)
+- OOM recovery verification (B): post-OOM frame reclamation, CoW OOM,
+  kernel-heap `fail_after` injection, and shell survival are verified at 64 MiB
+  and 32 MiB.
+- Btrfs extent-tree maintenance (A3), range writes (A1), and raised mutation
+  budgets (A2a) are verified by host walks in the mutation, data, and crash
+  gates.
+- Reproducible apt inputs (C): the Docker image resolves from a dated Ubuntu
+  snapshot and `toolchain.lock` records the stamp.
+- Release-tool format drift: `vm-release.py` now requires `NVTALLOC` version 2,
+  matching `BTRFS_ALLOC_VERSION`.
 
 **Pending work:**
 
-- Verify OOM recovery end-to-end: post-OOM frame reclamation, CoW OOM, kernel-heap callers, and shell survival (plan: [`docs/plans/NEXT_WORK.md`](plans/NEXT_WORK.md))
-- Map P1 framebuffer record through VMM direct-map alias, not huge page overlay (P2 edge case)
-- Fix H0/H1 hardware matrix: document recovery path and firmware settings per machine (blocked on H0 acceptance)
-- Update decision log entries with timestamps and change IDs for audit trail
+- Deadline-based `task_sleep_ms()` (K1): implemented, but its acceptance test
+  still needs to assert the deadline directly (F1).
+- Map the P1 framebuffer record through the VMM direct-map alias instead of a
+  huge-page overlay (P2 edge case, F1).
+- Fix the H0/H1 hardware matrix: document recovery paths and firmware settings
+  per machine (blocked on H0 acceptance; optional research).
+- Update decision-log entries with timestamps and change IDs for the audit trail.
+- Promote the extent verifier to a first-class `make btrfs-fsck` (F1).
 
 **Documentation drift:**
 
-- Keep `docs/archived/` clearly marked as historical; do not cite archived plans as current requirements
-- CI job descriptions kept in sync with actual gate coverage (see CI Test Coverage Mapping)
+- Keep `docs/archived/` clearly marked as historical; do not cite archived plans
+  as current requirements.
+- Keep CI job descriptions in sync with actual gate coverage (see CI Test
+  Coverage Mapping); `make check` is the local equivalent.
+
+## Completed work plans and evidence (A/B/C)
+
+The former `docs/plans/NEXT_WORK.md` is folded into this section so the roadmap
+is the single planning document. It recorded three workstreams selected after
+U2/G16 and the P6/G15 re-certification (`da83e43`). All three are complete; the
+only remaining item from those plans is the deferred A2b redesign, now in
+[F3](#f3--storage-scale-and-interoperability).
+
+### A — Btrfs large files and extent tree
+
+**State:** A1, A2a, and A3 implemented 2026-12-14/15 and covered by
+`make btrfs-data-test`, `make btrfs-mutate-test`, `make btrfs-trans-test`,
+`make storage-crash-test`, and `make vm-storage-test`. A2b remains deferred.
+
+The original 128 KiB per-file cap had three causes, all verified in code before
+the work: the whole-file read/merge/rewrite buffer in `btrfs_data.c`, a
+64-entry journal, and the whole-tree rebuild budget (`MUT_MAX_ITEMS` 512 and a
+128 KiB payload shared across trees). The extent tree was never loaded or
+updated; allocation lived only in `NVTALLOC`.
+
+- **A1 — range writes.** A write is split into 64 KiB commits, each expanded
+  over the extents it overlaps (up to 192 KiB) and rewritten as one contiguous
+  run with one `EXTENT_DATA` item and one batched `EXTENT_CSUM` item. Extents
+  are capped at 128 KiB and 256 per inode; files at 8 MiB. An append that
+  continues an extent rewrites the merged range instead of reusing stale blocks.
+  Truncate keeps extents below the new size and rewrites only the tail.
+- **A2a — raised budgets.** `MUT_MAX_ITEMS` is 1024 with a 256 KiB per-tree
+  payload, the journal holds 128 entries, and the allocator state moved to
+  on-disk version 2 with 250 coalesced `(start, blocks)` free ranges folded
+  back into the cursor at `prepare_commit`.
+- **A3 — extent tree.** Every committed writable transaction rebuilds the
+  extent tree from the new filesystem tree and the allocator log. Data extents
+  get `EXTENT_ITEM` plus an inline `EXTENT_DATA_REF`; live tree blocks get
+  `METADATA_ITEM` plus `TREE_BLOCK_REF`; the mixed chunk gets one
+  `BLOCK_GROUP_ITEM` whose `used` is the sum of tracked extents. The planner
+  allocates root-tree blocks first, iterates the extent tree's own block count
+  with real addresses to a fixed point, then builds both trees from
+  preallocated blocks and checks the records against the allocation/free log.
+  A writable mount creates the root item on the first commit and requires
+  `SKINNY_METADATA`.
+- **Tests.** `make btrfs-data-test` boots four times and covers a 1 MiB file
+  with offset overwrite/truncate/append, an 8 MiB file that is truncated and
+  unlinked, and a staged final chunk of a three-chunk file. The host walks the
+  filesystem, checksum, extent, and root trees after applied commits and
+  validates every extent record, inline ref, block-group value, overlap, free
+  range, and cursor.
+- **Scope.** The extent tree covers only the `NVTALLOC` mixed chunk, with one
+  ref per extent; the SYSTEM chunk stays untracked. The journal is not a Btrfs
+  log tree, so images are not claimed to mount in another implementation.
+  A2b (path-copy leaf updates) is deferred to F3.
+
+### B — OOM recovery verification
+
+**Result (2026-12-13).** `make memory-test` boots 64 MiB and 32 MiB profiles.
+`user_prog/mtest.c` adds a CoW-OOM child (fork with a shared writable page,
+exhaust every frame, write the page, require SIGBUS) and a post-OOM reclamation
+check that allocates and touches eight fresh pages after each OOM kill, so a
+leaked frame or page table fails the gate. OOM cases stay last in their group.
+
+`kernel/mm/heap.c` gained a `MEMORY_TEST`-only `fail_after` countdown in
+`malloc()`. `memory_heap_failure_selftest()` forces NULL at `task_create` (task
+struct), `task_create` (kernel stack), a memfs `vfs_write`, and
+`elf_read_image`, and requires a clean error, unchanged heap accounting, and a
+working allocation afterwards. The harness opens a QEMU monitor socket, waits
+for every marker, then injects `help` and requires the shell's `Commands:`
+output. `MEMORY_TEST_LOW_MEMORY` overrides the second size; set it empty to run
+only 64 MiB.
+
+Verified: `make memory-test` at 64 MiB and 32 MiB with allocator, injection,
+ring-3, reclamation, CoW-OOM, and shell-survival markers; `make test` also
+passes. Not covered: kernel page-table exhaustion still panics by design; there
+is no OOM killer, per-task reserve, or swapping; 32 MiB is a tighter gate than
+the 24 MiB boot-contract floor.
+
+### C — Reproducible apt inputs
+
+**Result (2026-12-12).** The Docker image installs from `snapshot.ubuntu.com` at
+`UBUNTU_SNAPSHOT=20261206T152000Z` instead of the live archive, records the
+stamp at `/etc/novatos/apt-snapshot`, and writes it to `toolchain.lock` as
+`apt_snapshot=`. The minimal base image has no CA bundle, so
+`ca-certificates=20260223` is bootstrapped by version from the base image's
+release pocket before switching to the HTTPS snapshot; re-validate that version
+on a digest bump. A missing or malformed `UBUNTU_SNAPSHOT` fails the build.
+
+`make toolchain-lock` refuses to run outside the pinned image, and
+`check-toolchain-lock.sh` compares the snapshot field only inside it. Two
+independent no-cache builds produced identical lock files, and the snapshot
+image's 253 dpkg package/version entries matched the earlier live-archive image.
+`.github/workflows/reproducibility.yml` rebuilds without cache weekly and runs
+the lock check. Not covered: byte-identical kernel/images, a mirrored snapshot,
+and automated snapshot-bump pull requests.
 
 ## Mapping from the previous milestone numbering
 
@@ -1256,6 +1598,7 @@ of truth for what is implemented and tested.
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-15 | Started the F refinement track and completed F0. `make check` runs the full active gate matrix, with `CHECK_TARGETS` for a subset. CI now includes `vm-lifecycle` (G11), `vm-storage` (G12), `scheduler-test`, and `storage-absent-test`; `make test` continues to cover G1/G4. Added root `RELEASE.md` for the host-managed q35/OVMF/TCG baseline. Fixed release-tool drift: the release manifest and `vm-release.py` now require `NVTALLOC` version 2, matching `BTRFS_ALLOC_VERSION`; the incompatible-format case claims version 3. The new scheduler job exposed a post-A3 BIOS staging-window regression (`SCHEDULER_TEST` plus the full archive reached 538,112 bytes), so the scheduler profile now packages only `u0test` and builds at 413,368 bytes; every other profile still fits (tightest: `STORAGE_TEST` at 517,112 bytes). Made the previously unreachable `release` job trigger by adding `v*` tag pushes to the workflow, so a tag reruns the matrix and publishes artifacts only when it passes. The baseline tag waits for a green `main` CI run because CI does not run on `dev` pushes. |
 | 2026-12-15 | Completed Btrfs A3 (extent tree): each committed writable transaction rebuilds the extent tree from the new filesystem tree and allocator log. Data extents get an `EXTENT_ITEM` with an inline `EXTENT_DATA_REF`; live tree blocks get `METADATA_ITEM` with a `TREE_BLOCK_REF`; the mixed chunk gets one `BLOCK_GROUP_ITEM` whose `used` is the sum of tracked extents. The planner allocates the root tree first, iterates the extent tree's own block count with real addresses to a fixed point, then builds both trees from preallocated blocks and checks the records against the allocation/free log. Writable mounts create the root item on the first commit and require `SKINNY_METADATA`. The host `--verify-extents` walk runs in the mutation, data, and crash gates after applied commits and checks every record, inline ref, block-group value, and free-range/cursor agreement. Scope is the `NVTALLOC` mixed chunk with one ref per extent; snapshots, the SYSTEM chunk, and general Btrfs interoperability remain out of scope. |
 | 2026-12-14 | Completed Btrfs A1 (range writes) and A2a (raised budgets): a write is split into 64 KiB commits, each expanded over the extents it overlaps (up to 192 KiB) and rewritten as one contiguous run with one `EXTENT_DATA` item and one batched `EXTENT_CSUM` item. Extents are capped at 128 KiB and 256 per inode, and files at 8 MiB; an append that continues an extent rewrites the merged range instead of merging stale blocks. The allocator state moves to on-disk version 2 (250 coalesced `(start, blocks)` free ranges, folded back into the cursor at `prepare_commit`), and the journal holds up to 128 entries. `make btrfs-data-test` now boots four times and covers a 1 MiB file with an offset overwrite/truncate/append, an 8 MiB file that is truncated and unlinked, and a staged final chunk of a three-chunk file. Path-copy leaf updates (A2b) remain deferred. |
 | 2026-12-12 | Completed the P0 reproducibility item: the Docker image resolves build packages from `snapshot.ubuntu.com` at `UBUNTU_SNAPSHOT=20261206T152000Z` instead of the live archive, writes the stamp to `/etc/novatos/apt-snapshot`, and `toolchain.lock` records it as `apt_snapshot=`. The minimal base image has no CA bundle, so `ca-certificates=20260223` is bootstrapped by version from the base image's release pocket before switching to the HTTPS snapshot. `make toolchain-lock` now refuses to run outside the pinned image, and `check-toolchain-lock.sh` compares the snapshot only inside it. `.github/workflows/reproducibility.yml` rebuilds without cache weekly and runs the lock check. Two independent no-cache builds produced identical locks; kernel/image bytes are still not normalized. |
@@ -1303,6 +1646,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-15 | Added the F refinement track (F0-F5) and its sequencing table, and folded the completed A/B/C workstreams into [Completed work plans and evidence](#completed-work-plans-and-evidence-abc) so this roadmap is the single planning document; `docs/plans/NEXT_WORK.md` is removed. Completed F0: `make check` aggregate target, G11/G12/scheduler/storage-absent CI jobs, root `RELEASE.md`, the `NVTALLOC` version-2 fix in the release tooling, and the scheduler-profile archive trim that keeps the `SCHEDULER_TEST` image below the BIOS staging window. The changed gates were rerun on 2026-12-15. The baseline tag remains pending a green `main` run. |
 | 2026-12-12 | Completed the P0 reproducibility item: apt installs now resolve from a dated Ubuntu snapshot pinned by `UBUNTU_SNAPSHOT`, the stamp is recorded in the image and in `toolchain.lock`, and a weekly no-cache CI workflow verifies the lock. P0 is fully checked; byte-identical kernel artifacts remain out of scope. |
 | 2026-12-09 | Decided T3 and added `docs/reference/SECURITY_MODEL.md`: the supported release is an offline, single-user VM with a trusted console. The document records the decision, assets, trust boundaries, what the guest does and does not protect, operating assumptions, explicitly out-of-scope features, and proposed gates G17–G19. Updated the T3 checklist/acceptance, personal-use guidance, security indicator, deferred-feature tracking, and status matrix. No runtime control or gate claim is added. |
 | 2026-12-08 | Completed the personal-use G15 workflow: release manifests now include source/build provenance and the required NVTALLOC format, and install/upgrade/rollback validate the data-volume marker before changing the boot image. Added an incompatible-format rejection case to `make vm-release-test`; G16 is active with partial userland coverage. |
