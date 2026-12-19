@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <capability/capability.h>
+#include <mm/vma.h>
 
 /* User segment selectors (GDT entries: user code = index 3, user data = index 4) */
 #define USER_CS_SELECTOR 0x1B
@@ -96,6 +97,7 @@ typedef struct task {
     int exit_code;             /* Exit status code when EXITING */
     uint64_t user_stack_top;   /* User-mode stack top address */
     uint64_t user_stack_base;  /* User-mode stack base (lowest address) */
+    vma_table_t vmas;          /* Per-task mmap region policy table */
 
     /* User resume context captured at `syscall` entry. A ring-3 task that
      * yields or blocks inside a syscall is resumed at the instruction after
@@ -165,6 +167,7 @@ void task_unblock(task_t* task);
 /* Scheduler hooks */
 task_t* task_pick_next(task_t* current);
 void task_wake_expired(uint64_t now);
+void task_request_yield(void);
 uint64_t scheduler_tick(irq_frame_t* frame);
 void scheduler_start(task_t* first_task);
 task_t* task_next_ready_after(task_t* start);

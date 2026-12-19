@@ -171,6 +171,11 @@ records provenance, the full `test` matrix must pass, and only then does the
 - No persistent system root.
 - `NVTALLOC`, the NovaT journal, and NovaT-created images are not generally
   interoperable with other Btrfs implementations; `btrfs check` is not claimed.
+  The project's own read-only `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` walk
+  reports extent/allocator disagreement without modifying the image, and there is
+  no repair path; Btrfs/ACPI parser fuzzing and the twelve-scenario
+  `make storage-crash-test` gate (including ENOSPC/OOM and multi-chunk
+  interruption) are the durability evidence.
 - Physical disks, physical power loss, and physical firmware/TPM are unverified.
 - Files written through the NovaT path are capped at 8 MiB, with at most 256
   extents per inode; the extent tree covers only the NovaT mixed chunk.

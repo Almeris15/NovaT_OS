@@ -102,6 +102,9 @@ jobs:
           - name: Scheduler deadlines (make scheduler-test)
             target: scheduler-test
             timeout: 25
+          - name: Concurrency and error paths (make concurrency-test)
+            target: concurrency-test
+            timeout: 30
           - name: Storage transports (make storage-test)
             target: storage-test
             timeout: 25
@@ -185,6 +188,7 @@ jobs:
             build/interrupt/log/
             build/memory/log/
             build/scheduler/log/
+            build/concurrency-test/log/
             build/storage/log/
             build/storage-test/log/
             build/btrfs-test/log/

@@ -6,6 +6,7 @@
 #include <mm/paging.h>
 #include <mm/vmm.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #ifndef STORAGE_ABSENT
 #define STORAGE_ABSENT 0
@@ -351,7 +352,7 @@ static int ahci_port_init(ahci_port_t* p) {
     return 0;
 }
 
-int ahci_init(void) {
+static int ahci_init_locked(void) {
     port_count = 0;
     memset(port_slots, 0, sizeof(port_slots));
     memset(ports, 0, sizeof(ports));
@@ -468,6 +469,13 @@ int ahci_init(void) {
     return port_count;
 }
 
+int ahci_init(void) {
+    io_lock();
+    int rc = ahci_init_locked();
+    io_unlock();
+    return rc;
+}
+
 int ahci_get_port_count(void) {
     return port_count;
 }
@@ -543,19 +551,28 @@ static int ahci_transfer(ahci_port_t* p, uint32_t lba, uint16_t count,
 
 int ahci_read(int index, uint32_t lba, uint16_t count, void* buffer) {
     if (index < 0 || index >= port_count) return -1;
-    return ahci_transfer(ports[index], lba, count, buffer, 0);
+    io_lock();
+    int rc = ahci_transfer(ports[index], lba, count, buffer, 0);
+    io_unlock();
+    return rc;
 }
 
 int ahci_write(int index, uint32_t lba, uint16_t count, const void* buffer) {
     if (index < 0 || index >= port_count) return -1;
-    return ahci_transfer(ports[index], lba, count, (void*)buffer, 1);
+    io_lock();
+    int rc = ahci_transfer(ports[index], lba, count, (void*)buffer, 1);
+    io_unlock();
+    return rc;
 }
 
 int ahci_flush(int index) {
     if (index < 0 || index >= port_count) return -1;
+    io_lock();
     ahci_port_t* p = ports[index];
     uint8_t command = p->lba48 ? AHCI_CMD_FLUSH_CACHE_EXT : AHCI_CMD_FLUSH_CACHE;
-    return ahci_issue(p, command, 0, 0, NULL, 0, 0);
+    int rc = ahci_issue(p, command, 0, 0, NULL, 0, 0);
+    io_unlock();
+    return rc;
 }
 
 static int ahci_ops_read(void* ctx, uint32_t lba, uint16_t count, void* buffer) {

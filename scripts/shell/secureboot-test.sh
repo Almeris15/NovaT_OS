@@ -191,11 +191,19 @@ make_image "$TEMP_DIR/truncated.img" "$KERNEL_BIN" "$TEMP_DIR/truncated.sig"
 run_rejection truncated-signature "$TEMP_DIR/truncated.img" \
     "kernel signature is missing or unreadable" || failures=1
 
-# 3. Modified kernel: one byte flipped after signing.
+# 3. Modified kernel: one byte flipped after signing. XOR the byte so the
+# mutation changes the image even when it already contains 0xff.
 cp "$KERNEL_BIN" "$TEMP_DIR/tampered.bin"
 kernel_size="$(wc -c < "$TEMP_DIR/tampered.bin")"
-printf '\xff' | dd of="$TEMP_DIR/tampered.bin" bs=1 \
-    seek=$((kernel_size / 2)) conv=notrunc status=none
+python3 - "$TEMP_DIR/tampered.bin" "$((kernel_size / 2))" <<'PY'
+import sys
+path, offset = sys.argv[1], int(sys.argv[2])
+with open(path, "r+b") as handle:
+    handle.seek(offset)
+    original = handle.read(1)
+    handle.seek(offset)
+    handle.write(bytes([original[0] ^ 0xFF]))
+PY
 make_image "$TEMP_DIR/tampered.img" "$TEMP_DIR/tampered.bin" "$KERNEL_SIG"
 run_rejection modified-kernel "$TEMP_DIR/tampered.img" \
     "kernel signature verification failed" || failures=1

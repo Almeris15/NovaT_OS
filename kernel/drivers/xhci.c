@@ -23,6 +23,7 @@
 #include <drivers/serial.h>
 #include <drivers/usb.h>
 #include <drivers/usbhid.h>
+#include <task/io_lock.h>
 #include <drivers/usbmsc.h>
 #include <drivers/xhci.h>
 #include <mm/paging.h>
@@ -968,8 +969,11 @@ static int xhci_transport_control(void* ctx, uint8_t request_type,
                                   uint8_t request, uint16_t value,
                                   uint16_t index, void* data,
                                   uint16_t length) {
-    return xhci_control((xhci_device_t*)ctx, request_type, request, value,
-                        index, data, length);
+    io_lock();
+    int rc = xhci_control((xhci_device_t*)ctx, request_type, request, value,
+                          index, data, length);
+    io_unlock();
+    return rc;
 }
 
 static int xhci_bulk_transfer(xhci_device_t* dev, uint8_t ep_addr, void* data,
@@ -1041,7 +1045,10 @@ static int xhci_bulk_transfer(xhci_device_t* dev, uint8_t ep_addr, void* data,
 
 static int xhci_transport_bulk(void* ctx, uint8_t ep_addr, void* data,
                                uint32_t length) {
-    return xhci_bulk_transfer((xhci_device_t*)ctx, ep_addr, data, length);
+    io_lock();
+    int rc = xhci_bulk_transfer((xhci_device_t*)ctx, ep_addr, data, length);
+    io_unlock();
+    return rc;
 }
 
 static int xhci_msc_setup(xhci_device_t* dev) {
@@ -1812,7 +1819,7 @@ static int xhci_map_mmio(uint8_t bus, uint8_t device, uint8_t func) {
     return 0;
 }
 
-int xhci_init(void) {
+static int xhci_init_locked(void) {
     memset(&xhci, 0, sizeof(xhci));
     memset(devices, 0, sizeof(devices));
     controller_found = 0;
@@ -1875,6 +1882,13 @@ int xhci_init(void) {
     return 0;
 }
 
+int xhci_init(void) {
+    io_lock();
+    int rc = xhci_init_locked();
+    io_unlock();
+    return rc;
+}
+
 int xhci_ready(void) {
     return controller_found && xhci.running;
 }
@@ -1896,7 +1910,11 @@ int xhci_hub_count(void) {
 }
 
 void xhci_poll(void) {
-    if (!xhci.running || poll_active) return;
+    io_lock();
+    if (!xhci.running || poll_active) {
+        io_unlock();
+        return;
+    }
     poll_active = 1;
 
     for (int round = 0; round < XHCI_POLL_ROUNDS; round++) {
@@ -1928,4 +1946,5 @@ void xhci_poll(void) {
     }
 
     poll_active = 0;
+    io_unlock();
 }

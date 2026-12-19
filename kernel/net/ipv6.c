@@ -9,6 +9,7 @@
 #include <drivers/e1000.h>
 #include <drivers/timer.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #define ETH_HDR 14
 #define IPV6_HDR 40
@@ -100,10 +101,14 @@ static int icmp6_checksum_ok(const uint8_t* src, const uint8_t* dst,
 }
 
 void net6_init(void) {
+    net_lock();
     const uint8_t* mac = e1000_mac();
     ip6_initialized = mac != 0;
     ip6_gateway_valid = 0;
-    if (!mac) return;
+    if (!mac) {
+        net_unlock();
+        return;
+    }
     /* Modified EUI-64 link-local address derived from the station MAC. */
     ip6_link_local[8] = mac[0] ^ 0x02;
     ip6_link_local[9] = mac[1];
@@ -113,12 +118,15 @@ void net6_init(void) {
     ip6_link_local[13] = mac[3];
     ip6_link_local[14] = mac[4];
     ip6_link_local[15] = mac[5];
+    net_unlock();
 }
 
 const uint8_t* net6_address(void) { return ip6_local; }
 const uint8_t* net6_gateway(void) { return ip6_gateway; }
-int net6_ready(void) { return ip6_initialized; }
-uint64_t net6_udp_echo_count(void) { return echo_count; }
+int net6_ready(void) { net_lock(); int v = ip6_initialized; net_unlock(); return v; }
+uint64_t net6_udp_echo_count(void) {
+    net_lock(); uint64_t v = echo_count; net_unlock(); return v;
+}
 
 static void ip6_multicast_mac(const uint8_t address[16], uint8_t mac[6]) {
     mac[0] = 0x33;
@@ -196,20 +204,33 @@ static void ip6_send_neighbor_advert(const uint8_t* dst_ip,
 }
 
 static int ip6_resolve_gateway(uint32_t timeout_ms) {
-    if (ip6_gateway_valid) return 0;
+    net_lock();
+    if (ip6_gateway_valid) {
+        net_unlock();
+        return 0;
+    }
+    net_unlock();
     /* QEMU SLIRP does not consistently answer IPv6 Neighbor Solicitations.
      * Its IPv4 and IPv6 gateway share the e1000 next-hop MAC, so use the
      * already-supported ARP path as a VM-profile fallback while retaining NDP
-     * for ordinary IPv6 neighbors. */
+     * for ordinary IPv6 neighbors. Never hold the net lock across ARP/poll
+     * waits: those paths sleep. */
     if (net_arp_resolve(NET_DEFAULT_GATEWAY, ip6_gateway_mac, timeout_ms) == 0) {
+        net_lock();
         ip6_gateway_valid = 1;
+        net_unlock();
         return 0;
     }
+    net_lock();
     ip6_send_neighbor_solicit(ip6_gateway);
+    net_unlock();
     uint64_t deadline = timer_get_ticks() + (timeout_ms + 9) / 10 + 1;
     while (timer_get_ticks() <= deadline) {
         net_poll();
-        if (ip6_gateway_valid) return 0;
+        net_lock();
+        int valid = ip6_gateway_valid;
+        net_unlock();
+        if (valid) return 0;
         timer_sleep_ms(1);
     }
     return -1;
@@ -299,11 +320,21 @@ static void ip6_handle_udp(const uint8_t* src_ip, const uint8_t* dst_ip,
 }
 
 void net6_handle_frame(const uint8_t* frame, uint16_t len) {
-    if (!ip6_initialized || len < ETH_HDR + IPV6_HDR) return;
+    net_lock();
+    if (!ip6_initialized || len < ETH_HDR + IPV6_HDR) {
+        net_unlock();
+        return;
+    }
     const uint8_t* h = frame + ETH_HDR;
-    if ((h[0] >> 4) != 6) return;
+    if ((h[0] >> 4) != 6) {
+        net_unlock();
+        return;
+    }
     uint16_t plen = rd16(h + 4);
-    if ((uint32_t)IPV6_HDR + plen > (uint32_t)len - ETH_HDR) return;
+    if ((uint32_t)IPV6_HDR + plen > (uint32_t)len - ETH_HDR) {
+        net_unlock();
+        return;
+    }
     const uint8_t* src = h + 8;
     const uint8_t* dst = h + 24;
     uint8_t next = h[6];
@@ -311,7 +342,10 @@ void net6_handle_frame(const uint8_t* frame, uint16_t len) {
     /* Extension headers are deliberately rejected rather than misparsed. */
     if (next == IP6_NEXT_HOP_BY_HOP || next == IP6_NEXT_ROUTING ||
         next == IP6_NEXT_FRAGMENT || next == IP6_NEXT_ESP ||
-        next == IP6_NEXT_AH || next == IP6_NEXT_DEST) return;
+        next == IP6_NEXT_AH || next == IP6_NEXT_DEST) {
+        net_unlock();
+        return;
+    }
     if (next == IP6_ICMP) {
         ip6_handle_icmp(src, dst, frame + 6, payload, plen, h[7]);
     } else if (next == IP6_UDP &&
@@ -319,6 +353,7 @@ void net6_handle_frame(const uint8_t* frame, uint16_t len) {
                 (dst[0] == 0xFF && dst[1] == 0x02))) {
         ip6_handle_udp(src, dst, frame + 6, payload, plen);
     }
+    net_unlock();
 }
 
 int net6_ping(const uint8_t destination[NET6_ADDR_LEN], uint32_t timeout_ms,
@@ -328,6 +363,7 @@ int net6_ping(const uint8_t destination[NET6_ADDR_LEN], uint32_t timeout_ms,
     uint8_t msg[40];
     memset(msg, 0, sizeof(msg));
     msg[0] = ICMP6_ECHO_REQUEST;
+    net_lock();
     ping_id++;
     ping_seq++;
     wr16(msg + 4, ping_id);
@@ -338,15 +374,22 @@ int net6_ping(const uint8_t destination[NET6_ADDR_LEN], uint32_t timeout_ms,
         msg, sizeof(msg))));
     ping_done = 0;
     ping_start = timer_get_ticks();
-    if (ip6_send(ip6_gateway_mac, ip6_local, destination, IP6_ICMP, msg,
-                 sizeof(msg), 64) != 0) return -1;
-    uint64_t deadline = ping_start + (timeout_ms + 9) / 10 + 1;
+    uint64_t start = ping_start;
+    int sent = ip6_send(ip6_gateway_mac, ip6_local, destination, IP6_ICMP, msg,
+                        sizeof(msg), 64);
+    net_unlock();
+    if (sent != 0) return -1;
+    uint64_t deadline = start + (timeout_ms + 9) / 10 + 1;
     while (timer_get_ticks() <= deadline) {
         net_poll();
+        net_lock();
         if (ping_done) {
-            if (rtt_ms) *rtt_ms = (uint32_t)(ping_ticks * 10);
+            uint32_t rtt = (uint32_t)(ping_ticks * 10);
+            net_unlock();
+            if (rtt_ms) *rtt_ms = rtt;
             return 0;
         }
+        net_unlock();
         timer_sleep_ms(1);
     }
     return -1;

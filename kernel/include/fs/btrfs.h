@@ -326,6 +326,7 @@ typedef struct {
     uint64_t position;        /* Current read position */
     uint64_t size;            /* File size */
     int in_use;               /* Whether this FD is open */
+    int refs;                 /* Descriptor references (open/dup/dup2) */
 } btrfs_file_t;
 
 /* Open file table */
@@ -393,6 +394,8 @@ int btrfs_resolve_path(const char* path, uint64_t* inode_out);
 
 /* Close file descriptor */
 void btrfs_close_file(int fd);
+/* Take another reference to an open file descriptor (dup/dup2). */
+int btrfs_dup_file(int fd);
 
 /* Flush pending writes. Every write commits synchronously, so this is a
  * durability barrier with nothing left to do (S3). */

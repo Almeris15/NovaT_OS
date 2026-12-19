@@ -13,6 +13,7 @@
 #endif
 
 static devfs_entry_t devfs_devices[DEVFS_MAX_DEVS];
+static devfs_entry_t* devfs_find(const char* path);
 
 /* ============================================================
  * VFS operations for devfs (formal registration under VFS)
@@ -31,40 +32,43 @@ static int devfs_vfs_unmount(void) {
 }
 
 static int devfs_vfs_open(const char* path) {
-    (void)path;
-    /* Device lookup is handled by vfs_open via devfs_is_device */
-    return 0;
+    if (!path) return -1;
+    /* Device lookup is handled by vfs_open via devfs_is_device; this hook keeps
+     * the registered filesystem callable on its own and rejects missing nodes. */
+    return devfs_find(path) ? 0 : -1;
 }
 
 static int devfs_vfs_read(int fd, void* buffer, uint32_t size) {
-    (void)fd;
-    (void)buffer;
-    (void)size;
-    return -1;
+    char path[256];
+    if (vfs_fd_path(fd, path, sizeof(path)) != 0) return -1;
+    return devfs_read(path, buffer, size);
 }
 
 static int devfs_vfs_write(int fd, const void* buffer, uint32_t size) {
-    (void)fd;
-    (void)buffer;
-    (void)size;
-    return -1;
+    char path[256];
+    if (vfs_fd_path(fd, path, sizeof(path)) != 0) return -1;
+    return devfs_write(path, buffer, size);
 }
 
 static int devfs_vfs_stat(const char* path, vfs_stat_t* stat) {
-    (void)path;
-    (void)stat;
-    return -1;
+    if (!path || !stat) return -1;
+    devfs_entry_t* dev = devfs_find(path);
+    if (!dev) return -1;
+    memset(stat, 0, sizeof(*stat));
+    stat->mode = VFS_TYPE_CHAR | (dev->mode & 0777U);
+    stat->nlink = 1;
+    return 0;
 }
 
 static int devfs_vfs_readdir(const char* path) {
     (void)path;
+    /* /dev is a flat device namespace; directory enumeration is not exposed. */
     return -1;
 }
 
 static int devfs_vfs_mkdir(const char* path, uint32_t mode) {
-    (void)path;
-    (void)mode;
-    return -1;
+    (void)path; (void)mode;
+    return -1; /* Device nodes are registered by drivers, not created via VFS */
 }
 
 static int devfs_vfs_rmdir(const char* path) {
@@ -74,12 +78,11 @@ static int devfs_vfs_rmdir(const char* path) {
 
 static int devfs_vfs_unlink(const char* path) {
     (void)path;
-    return -1;
+    return -1; /* Registered device nodes cannot be removed from userland */
 }
 
 static int devfs_vfs_close(int fd) {
-    (void)fd;
-    return -1;
+    return fd < 0 ? -1 : 0; /* Devices hold no per-descriptor state */
 }
 
 static vfs_ops_t devfs_ops = {
@@ -113,39 +116,60 @@ static uint32_t next_urandom(void) {
     return urandom_seed;
 }
 
+/* Protect the entropy pool and PRNG state against the keyboard/timer IRQs. */
+static inline uint64_t devfs_irq_save(void) {
+    uint64_t flags;
+    __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static inline void devfs_irq_restore(uint64_t flags) {
+    __asm__ __volatile__("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
 /* Add entropy to the pool (called from interrupt handlers, etc.) */
 void devfs_add_entropy(uint32_t entropy) {
     /* Mix entropy into pool */
     uint8_t* bytes = (uint8_t*)&entropy;
+    uint64_t flags = devfs_irq_save();
     for (int i = 0; i < 4; i++) {
         entropy_pool[entropy_pool_pos] ^= bytes[i];
         entropy_pool_pos = (entropy_pool_pos + 1) % ENTROPY_POOL_SIZE;
     }
     /* Conservatively estimate 1 bit of entropy per interrupt */
     entropy_estimate = entropy_estimate < 256 ? entropy_estimate + 1 : 256;
+    devfs_irq_restore(flags);
 }
 
 int devfs_get_entropy_estimate(void) {
-    return entropy_estimate;
+    uint64_t flags = devfs_irq_save();
+    int estimate = entropy_estimate;
+    devfs_irq_restore(flags);
+    return estimate;
 }
 
 /* Extract random bytes from entropy pool */
 static int extract_entropy(uint8_t* out, uint32_t size) {
-    if (entropy_estimate < 8) {
-        /* Not enough entropy - would block in real implementation */
-        return -1;
+    uint32_t done = 0;
+    while (done < size) {
+        uint32_t chunk = size - done;
+        if (chunk > 256) chunk = 256;
+        uint64_t flags = devfs_irq_save();
+        if (entropy_estimate < 8) {
+            devfs_irq_restore(flags);
+            return -1;
+        }
+        for (uint32_t i = 0; i < chunk; i++) {
+            /* Simple hash of pool position for output */
+            uint32_t idx = (entropy_pool_pos + (done + i) * 7) % ENTROPY_POOL_SIZE;
+            out[done + i] = entropy_pool[idx] ^ (uint8_t)(next_urandom() & 0xFF);
+        }
+        /* Consume entropy estimate */
+        entropy_estimate -= (int)(chunk * 8);
+        if (entropy_estimate < 0) entropy_estimate = 0;
+        devfs_irq_restore(flags);
+        done += chunk;
     }
-    
-    for (uint32_t i = 0; i < size; i++) {
-        /* Simple hash of pool position for output */
-        uint32_t idx = (entropy_pool_pos + i * 7) % ENTROPY_POOL_SIZE;
-        out[i] = entropy_pool[idx] ^ (uint8_t)(next_urandom() & 0xFF);
-    }
-    
-    /* Consume entropy estimate */
-    entropy_estimate -= (size * 8);
-    if (entropy_estimate < 0) entropy_estimate = 0;
-    
     return (int)size;
 }
 
@@ -201,6 +225,8 @@ void devfs_init(void) {
 
 int devfs_register(const char* name, devfs_type_t type, int minor) {
     if (!name) return -1;
+    if (type == DEV_TTY &&
+        (minor < 0 || minor >= DEVFS_MAX_TTYS)) return -1;
     
     for (int i = 0; i < DEVFS_MAX_DEVS; i++) {
         if (!devfs_devices[i].in_use) {
@@ -230,7 +256,8 @@ static devfs_entry_t* devfs_find(const char* path) {
 }
 
 int devfs_read(const char* path, void* buffer, uint32_t size) {
-    if (!path || !buffer || size == 0) return -1;
+    if (!path || !buffer) return -1;
+    if (size == 0) return 0;
     
     devfs_entry_t* dev = devfs_find(path);
     if (!dev) return -1;
@@ -248,19 +275,25 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
             return (int)size;
         
         case DEV_RANDOM:
-            /* Return entropy-based random bytes (blocks if not enough entropy) */
-            if (extract_entropy(buf, size) < 0) {
-                /* Not enough entropy - block until available (simplified: return partial) */
-                return 0;
+            /* Block cooperatively until the timer/keyboard entropy estimate
+             * covers this request; bounded so a broken entropy source cannot
+             * hang the caller forever. */
+            for (int attempts = 0; attempts < 1000; attempts++) {
+                if (extract_entropy(buf, size) >= 0) return (int)size;
+                timer_sleep_ms(1);
             }
-            return (int)size;
+            return -1; /* Entropy source unavailable/timeout */
         
         case DEV_URANDOM:
+        {
             /* Return non-blocking PRNG bytes */
+            uint64_t flags = devfs_irq_save();
             for (uint32_t i = 0; i < size; i++) {
                 buf[i] = (uint8_t)(next_urandom() & 0xFF);
             }
+            devfs_irq_restore(flags);
             return (int)size;
+        }
         
         case DEV_TTY:
             /* Read from console (stdin) - only from active TTY */
@@ -291,10 +324,11 @@ int devfs_read(const char* path, void* buffer, uint32_t size) {
 }
 
 int devfs_write(const char* path, const void* buffer, uint32_t size) {
-    if (!path || !buffer) return 0; /* Silently discard on null args */
+    if (!path || !buffer) return -1;
     
     devfs_entry_t* dev = devfs_find(path);
     if (!dev) return -1;
+    if (size == 0) return 0;
     
     const uint8_t* buf = (const uint8_t*)buffer;
     
@@ -337,8 +371,13 @@ int devfs_write(const char* path, const void* buffer, uint32_t size) {
             return (int)size;
         
         case DEV_FB:
-            /* Framebuffer write - requires width/height/pitch/bpp */
-            return devfs_fb_write(buf, size, 0, 0, 0, 0);
+        {
+            /* Framebuffer write - pass the active mode's geometry/bpp. */
+            framebuffer_info_t* info = framebuffer_get_info();
+            if (!info || !info->base) return -1;
+            return devfs_fb_write(buf, size, info->width, info->height,
+                                  info->pitch, info->bpp);
+        }
 
         case DEV_FAULT_WRITE:
             serial_printf("[devfs] injected write fault: %s\n", path);

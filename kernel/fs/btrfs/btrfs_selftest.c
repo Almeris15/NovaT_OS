@@ -12,8 +12,10 @@
 #include <drivers/block.h>
 #include <drivers/serial.h>
 #include <fs/btrfs.h>
+#include <fs/btrfs_tree.h>
 #include <fs/btrfs_selftest.h>
 #include <lib/string.h>
+#include <crypto.h>
 
 #if defined(BTRFS_TEST) && BTRFS_TEST
 
@@ -228,6 +230,100 @@ static void test_valid_image(const char* device) {
     result("sparse hole", sparse_ok);
 }
 
+/* Deterministic parser fuzz loop. It mutates a real superblock and a synthetic
+ * valid leaf node in memory, sometimes recomputing the checksum so the deeper
+ * validation paths run, and requires every mutated buffer to be rejected or
+ * accepted cleanly without hanging or faulting. */
+static void test_parser_fuzz(const char* device) {
+    static uint8_t super_src[BTRFS_SUPER_INFO_SIZE];
+    static uint8_t super_work[BTRFS_SUPER_INFO_SIZE];
+    static btrfs_node_t node_src;
+    static btrfs_node_t node_work;
+    uint32_t rng = 0x9E3779B9u;
+    int fuzz_ok = 1;
+    int super_rejected = 0;
+    int node_rejected = 0;
+
+    for (uint32_t i = 0; i < BTRFS_SUPER_INFO_SIZE / 512; i++) {
+        if (block_read(device, (uint32_t)SUPER_LBA + i, 1,
+                       super_src + i * 512) != 1) {
+            fuzz_ok = 0;
+            break;
+        }
+    }
+    btrfs_superblock_t sb;
+    if (fuzz_ok && btrfs_verify_superblock(super_src, &sb) != 0) {
+        fuzz_ok = 0;
+    }
+
+    if (fuzz_ok) {
+        for (int i = 0; i < 256; i++) {
+            memcpy(super_work, super_src, sizeof(super_work));
+            rng = rng * 1664525u + 1013904223u;
+            uint32_t offset = 32u + (rng >> 8) % (BTRFS_SUPER_INFO_SIZE - 32u);
+            rng = rng * 1664525u + 1013904223u;
+            super_work[offset] ^= (uint8_t)(1u << (rng & 7u));
+            int recompute = (i % 3) == 0;
+            if (recompute) {
+                blake2b(super_work, BTRFS_CSUM_SIZE,
+                        super_work + BTRFS_CSUM_SIZE,
+                        BTRFS_SUPER_INFO_SIZE - BTRFS_CSUM_SIZE);
+            }
+            btrfs_superblock_t mutated;
+            int rc = btrfs_verify_superblock(super_work, &mutated);
+            if (rc != 0) super_rejected++;
+            if (!recompute && rc == 0) fuzz_ok = 0;
+        }
+        if (super_rejected == 0) fuzz_ok = 0;
+    }
+
+    if (fuzz_ok) {
+        memset(&node_src, 0, sizeof(node_src));
+        node_src.hdr = (btrfs_node_header_t*)node_src.buf;
+        memcpy(node_src.hdr->fsid, sb.fsid, BTRFS_FSID_SIZE);
+        node_src.hdr->bytenr = sb.root;
+        node_src.hdr->generation = sb.generation;
+        node_src.hdr->owner = BTRFS_FS_TREE_OBJECTID;
+        node_src.hdr->nritems = 1;
+        node_src.hdr->level = 0;
+        btrfs_item_t* item = (btrfs_item_t*)(node_src.buf + BTRFS_HEADER_SIZE);
+        item->key.objectid = BTRFS_FIRST_FREE_OBJECTID;
+        item->key.type = BTRFS_INODE_ITEM;
+        item->key.offset = 0;
+        item->offset = (uint32_t)sizeof(btrfs_item_t);
+        item->size = BTRFS_NODE_SIZE - BTRFS_HEADER_SIZE -
+                     (uint32_t)sizeof(btrfs_item_t);
+        blake2b(node_src.buf, BTRFS_CSUM_SIZE,
+                node_src.buf + BTRFS_CSUM_SIZE,
+                BTRFS_NODE_SIZE - BTRFS_CSUM_SIZE);
+
+        if (btrfs_verify_node(&node_src) != 0) fuzz_ok = 0;
+    }
+
+    if (fuzz_ok) {
+        for (int i = 0; i < 256; i++) {
+            memcpy(node_work.buf, node_src.buf, BTRFS_NODE_SIZE);
+            node_work.hdr = (btrfs_node_header_t*)node_work.buf;
+            rng = rng * 1664525u + 1013904223u;
+            uint32_t offset = (rng >> 8) % BTRFS_NODE_SIZE;
+            rng = rng * 1664525u + 1013904223u;
+            node_work.buf[offset] ^= (uint8_t)(1u << (rng & 7u));
+            int recompute = (i % 3) == 0;
+            if (recompute) {
+                blake2b(node_work.buf, BTRFS_CSUM_SIZE,
+                        node_work.buf + BTRFS_CSUM_SIZE,
+                        BTRFS_NODE_SIZE - BTRFS_CSUM_SIZE);
+            }
+            int rc = btrfs_verify_node(&node_work);
+            if (rc != 0) node_rejected++;
+            if (!recompute && rc == 0) fuzz_ok = 0;
+        }
+        if (node_rejected == 0) fuzz_ok = 0;
+    }
+
+    result("parser fuzz", fuzz_ok);
+}
+
 static void expect_mount_rejected(const char* device, const char* name,
                                   const char* marker) {
     int rc = btrfs_mount(device);
@@ -272,6 +368,7 @@ void btrfs_selftest_run(void) {
         return;
     }
     test_valid_image(good);
+    test_parser_fuzz(good);
 
     const char* bad_super = find_fixture("NOVATBTRFSSUPER");
     if (bad_super) {

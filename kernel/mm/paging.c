@@ -222,9 +222,34 @@ static void paging_puthex64(uint64_t v) {
     serial_puts(buf);
 }
 
+#if MEMORY_TEST
+/* Test-only deterministic frame-allocation failure injection. This lets the
+ * memory gate drive page-table allocation failures that would otherwise need
+ * every physical frame in the machine. -1 disables injection. */
+static int paging_test_fail_countdown = -1;
+
+void paging_test_fail_after(int allocations) {
+    paging_test_fail_countdown = allocations < 0 ? 0 : allocations;
+}
+
+void paging_test_clear_failure(void) {
+    paging_test_fail_countdown = -1;
+}
+
+static int paging_should_fail(void) {
+    if (paging_test_fail_countdown < 0) return 0;
+    if (paging_test_fail_countdown == 0) return 1;
+    paging_test_fail_countdown--;
+    return 0;
+}
+#endif
+
 /* Allocate a physical page frame */
 /* Initialize frames only from enabled, firmware-reported usable regions. */
 uint64_t paging_alloc_frame(void) {
+#if MEMORY_TEST
+    if (paging_should_fail()) return 0;
+#endif
     /* Find first free bit */
     for (uint32_t i = 0; i < MAX_FRAMES; i++) {
         uint32_t byte_idx = i / 8;

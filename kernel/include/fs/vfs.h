@@ -123,6 +123,7 @@ int64_t vfs_lseek(int fd, int64_t offset, int whence);
 int vfs_fstat(int fd, vfs_stat_t* stat);
 int vfs_dup(int oldfd);
 int vfs_dup2(int oldfd, int newfd);
+int vfs_fsync(int fd);
 
 /* File-backed mmap helpers: copy the open descriptor's path and perform
  * position-independent reads/writes without disturbing the shared offset. */
@@ -130,5 +131,6 @@ int vfs_fd_path(int fd, char* out, uint32_t capacity);
 int vfs_pread(int fd, void* buffer, uint32_t size, uint64_t offset);
 int vfs_pwrite(int fd, const void* buffer, uint32_t size, uint64_t offset);
 int vfs_fd_is_writable(int fd);
+int vfs_fd_is_readable(int fd);
 
 #endif

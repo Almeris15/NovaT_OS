@@ -6,6 +6,7 @@
 #include <mm/paging.h>
 #include <mm/vmm.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #define ATA_MAX_DRIVES 4
 #define ATA_TIMEOUT    1000000
@@ -210,10 +211,12 @@ static int ata_probe(ata_drive_t* d) {
 }
 
 int ata_dma_init(void) {
+    io_lock();
     uint8_t bus, device, func;
     if (pci_find_device(PCI_CLASS_STORAGE, 0x01,
                         &bus, &device, &func) != 0) {
         serial_puts("[ata] No IDE controller found on PCI\n");
+        io_unlock();
         return -1;
     }
 
@@ -221,6 +224,7 @@ int ata_dma_init(void) {
     bmide_base = pci_get_bmide_base(bus, device, func);
     if (!bmide_base) {
         serial_puts("[ata] BMIDE base address not found\n");
+        io_unlock();
         return -1;
     }
 
@@ -230,6 +234,7 @@ int ata_dma_init(void) {
         prd_phys = paging_alloc_frame();
         if (!prd_phys) {
             serial_puts("[ata] Failed to allocate PRD table frame\n");
+            io_unlock();
             return -1;
         }
     }
@@ -246,10 +251,12 @@ int ata_dma_init(void) {
         serial_printf("[ata] %s DMA %s\n", d->name, d->dma ? "available" : "unavailable");
     }
 
+    io_unlock();
     return 0;
 }
 
 int ata_init(void) {
+    io_lock();
     memset(drive_slots, 0, sizeof(drive_slots));
     memset(drives, 0, sizeof(drives));
     drive_count = 0;
@@ -259,6 +266,7 @@ int ata_init(void) {
 
     if (STORAGE_ABSENT) {
         serial_puts("[ata] storage absent (STORAGE_ABSENT=1), skipping IDENTIFY\n");
+        io_unlock();
         return 0;
     }
 
@@ -295,12 +303,15 @@ int ata_init(void) {
 
     if (drive_count == 0) {
         serial_puts("[ata] No ATA drives found\n");
+        io_unlock();
         return 0;
     }
 
     ata_dma_init();
 
-    return drive_count;
+    int rc = drive_count;
+    io_unlock();
+    return rc;
 }
 
 void ata_set_mode(ata_mode_t mode) {
@@ -334,7 +345,6 @@ static int ata_pio_read(ata_drive_t* d, uint32_t lba, uint16_t count, void* buff
     if (!d->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
     if ((uint64_t)lba + count > d->sectors) return -1;
 
-    if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, lba);
     if (ata_wait_ready(d) != 0) return -1;
 
@@ -359,7 +369,6 @@ static int ata_pio_write(ata_drive_t* d, uint32_t lba, uint16_t count, const voi
     if (!d->lba48 && ((uint64_t)lba + count) > (1ULL << 28)) return -1;
     if ((uint64_t)lba + count > d->sectors) return -1;
 
-    if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, lba);
     if (ata_wait_ready(d) != 0) return -1;
 
@@ -473,7 +482,6 @@ static int ata_dma_transfer_inner(ata_drive_t* d, uint32_t lba, uint16_t count,
     outb(bm + BMIDE_STATUS_REG, BMIDE_STATUS_ERROR | BMIDE_STATUS_INTERRUPT);
     outl(bm + BMIDE_PRD_ADDR_REG, (uint32_t)prd_phys);
 
-    if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, lba);
     if (ata_wait_ready(d) != 0) return -1;
 
@@ -536,33 +544,47 @@ static int ata_dma_transfer(ata_drive_t* d, uint32_t lba, uint16_t count,
 
 int ata_read_pio(int index, uint32_t lba, uint16_t count, void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_pio_read(drives[index], lba, count, buffer);
+    io_lock();
+    int rc = ata_pio_read(drives[index], lba, count, buffer);
+    io_unlock();
+    return rc;
 }
 
 int ata_write_pio(int index, uint32_t lba, uint16_t count, const void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_pio_write(drives[index], lba, count, buffer);
+    io_lock();
+    int rc = ata_pio_write(drives[index], lba, count, buffer);
+    io_unlock();
+    return rc;
 }
 
 int ata_read_dma(int index, uint32_t lba, uint16_t count, void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_dma_transfer(drives[index], lba, count, buffer, 0);
+    io_lock();
+    int rc = ata_dma_transfer(drives[index], lba, count, buffer, 0);
+    io_unlock();
+    return rc;
 }
 
 int ata_write_dma(int index, uint32_t lba, uint16_t count, const void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_dma_transfer(drives[index], lba, count, (void*)buffer, 1);
+    io_lock();
+    int rc = ata_dma_transfer(drives[index], lba, count, (void*)buffer, 1);
+    io_unlock();
+    return rc;
 }
 
 int ata_flush(int index) {
     if (index < 0 || index >= drive_count) return -1;
+    io_lock();
     ata_drive_t* d = drives[index];
-    if (ata_wait_ready(d) != 0) return -1;
     ata_select(d, 0);
-    if (ata_wait_ready(d) != 0) return -1;
+    if (ata_wait_ready(d) != 0) { io_unlock(); return -1; }
     outb(d->io_base + ATA_REG_COMMAND,
          d->lba48 ? ATA_CMD_FLUSH_CACHE_EXT : ATA_CMD_FLUSH_CACHE);
-    return ata_wait_ready(d);
+    int rc = ata_wait_ready(d);
+    io_unlock();
+    return rc;
 }
 
 static int ata_transfer_chunks(ata_drive_t* d, int index, uint32_t lba,
@@ -614,12 +636,18 @@ static int ata_transfer_chunks(ata_drive_t* d, int index, uint32_t lba,
 
 int ata_read_sectors(int index, uint32_t lba, uint16_t count, void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_transfer_chunks(drives[index], index, lba, count, buffer, 0);
+    io_lock();
+    int rc = ata_transfer_chunks(drives[index], index, lba, count, buffer, 0);
+    io_unlock();
+    return rc;
 }
 
 int ata_write_sectors(int index, uint32_t lba, uint16_t count, const void* buffer) {
     if (index < 0 || index >= drive_count) return -1;
-    return ata_transfer_chunks(drives[index], index, lba, count, (void*)buffer, 1);
+    io_lock();
+    int rc = ata_transfer_chunks(drives[index], index, lba, count, (void*)buffer, 1);
+    io_unlock();
+    return rc;
 }
 
 static int ata_ops_read(void* ctx, uint32_t lba, uint16_t count, void* buffer) {

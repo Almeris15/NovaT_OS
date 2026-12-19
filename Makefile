@@ -50,6 +50,7 @@ VM_LIFECYCLE_BUILD_DIR ?= $(BUILD_DIR)/vm-lifecycle
 VM_STORAGE_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-storage
 VM_TIME_TEST_BUILD_DIR ?= $(BUILD_DIR)/vm-time-test
 NET_TEST_BUILD_DIR ?= $(BUILD_DIR)/net-test
+CONCURRENCY_BUILD_DIR ?= $(BUILD_DIR)/concurrency-test
 U1_TEST_BUILD_DIR ?= $(BUILD_DIR)/u1-test
 VM_USERLAND_BUILD_DIR ?= $(BUILD_DIR)/vm-userland
 VM_RELEASE_BUILD_DIR ?= $(BUILD_DIR)/vm-release
@@ -177,6 +178,10 @@ NET_TEST ?= 0
 ifneq ($(filter 0 1,$(NET_TEST)),$(NET_TEST))
 $(error NET_TEST must be 0 or 1)
 endif
+CONCURRENCY_TEST ?= 0
+ifneq ($(filter 0 1,$(CONCURRENCY_TEST)),$(CONCURRENCY_TEST))
+$(error CONCURRENCY_TEST must be 0 or 1)
+endif
 TPM_TEST ?= 0
 ifneq ($(filter 0 1,$(TPM_TEST)),$(TPM_TEST))
 $(error TPM_TEST must be 0 or 1)
@@ -203,6 +208,12 @@ VM_MATRIX_DOCKER_IMAGE ?= novatos-build:latest
 VM_MATRIX_VBOX_VM_NAME ?= NovaT_OS-VM-Matrix-Runner-VirtualBox-BIOS
 DOCKER ?= docker
 INTERRUPT_STRESS_SECONDS ?= 60
+SCHEDULER_STRESS_SECONDS ?= 60
+ifeq ($(shell test '$(SCHEDULER_STRESS_SECONDS)' -ge 1 2>/dev/null && test '$(SCHEDULER_STRESS_SECONDS)' -le 180 2>/dev/null && echo ok),ok)
+else
+$(error SCHEDULER_STRESS_SECONDS must be an integer between 1 and 180)
+endif
+SCHED_TRACE ?= 0
 
 # Compiler flags - add include paths for all subsystems
 CFLAGS := $(KERNEL_CFLAGS) \
@@ -221,10 +232,13 @@ CFLAGS := $(KERNEL_CFLAGS) \
 	-I$(MM_DIR) -I$(TASK_DIR) -I$(FS_DIR) -I$(FS_DIR)/btrfs -I$(DRIVERS_DIR) \
 	-I$(EXEC_DIR) -I$(LIB_DIR) -I$(INIT_DIR) -I$(ARCH_DIR) -I$(SHELL_DIR) -I$(IPC_DIR)
 CFLAGS += -DUSERMODE_TEST=$(USERMODE_TEST)
+ifeq ($(SCHED_TRACE),1)
 CFLAGS += -DSCHED_TRACE=1
+endif
 CFLAGS += -DINTERRUPT_TEST=$(INTERRUPT_TEST)
 CFLAGS += -DMEMORY_TEST=$(MEMORY_TEST)
 CFLAGS += -DSCHEDULER_TEST=$(SCHEDULER_TEST)
+CFLAGS += -DSCHEDULER_STRESS_SECONDS=$(SCHEDULER_STRESS_SECONDS)
 CFLAGS += -DSTORAGE_ABSENT=$(STORAGE_ABSENT)
 CFLAGS += -DSTORAGE_TEST=$(STORAGE_TEST)
 CFLAGS += -DUSB_TEST=$(USB_TEST)
@@ -239,6 +253,7 @@ CFLAGS += -DVM_STORAGE_READONLY=$(VM_STORAGE_READONLY)
 CFLAGS += -DVM_TIME_TEST=$(VM_TIME_TEST)
 CFLAGS += -DVM_TIME_TEST_RTC_FAULT=$(VM_TIME_TEST_RTC_FAULT)
 CFLAGS += -DNET_TEST=$(NET_TEST)
+CFLAGS += -DCONCURRENCY_TEST=$(CONCURRENCY_TEST)
 CFLAGS += -DTPM_TEST=$(TPM_TEST)
 CFLAGS += -DU2_TEST=$(U2_TEST)
 ifeq ($(MINIMAL),1)
@@ -260,9 +275,9 @@ ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 
 # C source files organized by subsystem
 MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
-	$(MM_DIR)/oom_handler.c $(MM_DIR)/memtest.c
+	$(MM_DIR)/oom_handler.c $(MM_DIR)/vma.c $(MM_DIR)/memtest.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
-	$(TASK_DIR)/schedtest.c
+	$(TASK_DIR)/schedtest.c $(TASK_DIR)/watchdog.c $(TASK_DIR)/concurrencytest.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
 	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
@@ -360,6 +375,45 @@ else ifeq ($(SCHEDULER_TEST),1)
 # The scheduler profile embeds stest directly. Keep only the tiny packaged
 # launch smoke binary so the kernel stays below the BIOS 512 KiB staging limit.
 PACKAGED_USER_PROGS := u0test
+else ifeq ($(STORAGE_CRASH_TEST),1)
+# The crash profile boots directly into the self-test and never launches a
+# packaged program; keep the image below the BIOS staging limit.
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(CONCURRENCY_TEST),1)
+# Keep the concurrency profile below the BIOS staging limit as well.
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(STORAGE_TEST),1)
+# The storage self-test boots directly into the kernel test and never launches
+# a packaged program; retain only the tiny launch smoke binary.
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(STORAGE_ABSENT),1)
+# The absence profile only proves that the shell starts without storage.
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(BTRFS_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(BTRFS_TRANS_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(BTRFS_MUTATE_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(BTRFS_DATA_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(USB_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(TPM_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(NET_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(INTERRUPT_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(VM_TIME_TEST),1)
+PACKAGED_USER_PROGS := timecheck
+else ifeq ($(VM_STORAGE_TEST),1)
+PACKAGED_USER_PROGS := persist_init
+else ifeq ($(USERMODE_TEST),1)
+# The ring-3 integration profile launches hello and the injected u0test
+# binary; omit the other archive entries so the hardened hello image stays
+# below the BIOS staging limit.
+PACKAGED_USER_PROGS := hello u0test
 else
 PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
 endif
@@ -503,6 +557,8 @@ RECORD_VERSIONS_VM_STORAGE = BUILD_DIR='$(VM_STORAGE_TEST_BUILD_DIR)' $(RECORD_V
 RECORD_VERSIONS_VM_TIME = BUILD_DIR='$(VM_TIME_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_NET = BUILD_DIR='$(NET_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_CONCURRENCY = BUILD_DIR='$(CONCURRENCY_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_U1 = BUILD_DIR='$(U1_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
@@ -787,7 +843,7 @@ memory-test:
 scheduler-test:
 	@$(MAKE) BUILD_DIR='$(SCHEDULER_BUILD_DIR)' SCHEDULER_TEST=1 all
 	@TEST_TARGET=scheduler-test $(RECORD_VERSIONS_SCHEDULER)
-	@BUILD_DIR='$(SCHEDULER_BUILD_DIR)' OS_IMG='$(SCHEDULER_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/scheduler-test.sh
+	@BUILD_DIR='$(SCHEDULER_BUILD_DIR)' OS_IMG='$(SCHEDULER_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' SCHEDULER_STRESS_SECONDS='$(SCHEDULER_STRESS_SECONDS)' bash $(SCRIPTS_SH_DIR)/scheduler-test.sh
 
 # K1 optional-storage boot. A BIOS-visible virtio disk provides boot media while
 # no IDE device is exposed; the kernel has no virtio block driver and reports
@@ -820,6 +876,23 @@ usb-test:
 	@$(MAKE) BUILD_DIR='$(USB_TEST_BUILD_DIR)' USB_TEST=1 all
 	@TEST_TARGET=usb-test $(RECORD_VERSIONS_USB_TEST)
 	@BUILD_DIR='$(USB_TEST_BUILD_DIR)' OS_IMG='$(USB_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/usb-test.sh
+
+# F1 concurrency/error-path gate. Rebuilds with CONCURRENCY_TEST=1 and boots
+# q35 with AHCI storage, xHCI (hub, HID keyboard, USB mass storage) and e1000;
+# separate kernel tasks drive storage, cache, USB, network echo and pings while
+# the host injects keyboard input and UDP echo traffic under the watchdog.
+.PHONY: concurrency-test
+concurrency-test:
+	@$(MAKE) BUILD_DIR='$(CONCURRENCY_BUILD_DIR)' CONCURRENCY_TEST=1 all
+	@TEST_TARGET=concurrency-test $(RECORD_VERSIONS_CONCURRENCY)
+	@BUILD_DIR='$(CONCURRENCY_BUILD_DIR)' OS_IMG='$(CONCURRENCY_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/concurrency-test.sh
+
+# F1 host-side Btrfs diagnostic. Runs the same extent-tree/allocator walk the
+# Btrfs gates use against an existing image (read-only; never modifies it).
+BTRFS_FSCK_IMAGE ?=
+.PHONY: btrfs-fsck
+btrfs-fsck:
+	@BTRFS_FSCK_IMAGE='$(BTRFS_FSCK_IMAGE)' bash $(SCRIPTS_SH_DIR)/btrfs-fsck.sh
 
 # S0 Btrfs read-path test. Rebuilds with BTRFS_TEST=1 and boots q35/AHCI with
 # one valid fixture plus four fault-injected images. The kernel mounts the
@@ -1220,7 +1293,7 @@ CHECK_TARGETS ?= smoke-test test u0-test bootloader-test acpi-test \
 	platform-test interrupt-test memory-test scheduler-test \
 	storage-test storage-absent-test btrfs-test btrfs-trans-test \
 	btrfs-mutate-test btrfs-data-test storage-crash-test usb-test \
-	tpm-test secureboot-test measured-boot-test uefi-smoke-test \
+	concurrency-test tpm-test secureboot-test measured-boot-test uefi-smoke-test \
 	uefi-map-test vm-lifecycle-test vm-storage-test vm-time-test \
 	vm-network-test u1-test vm-userland-test vm-release-test
 

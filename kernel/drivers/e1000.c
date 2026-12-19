@@ -12,6 +12,7 @@
 #include <mm/paging.h>
 #include <mm/vmm.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #define E1000_VENDOR_INTEL 0x8086
 #define E1000_DEV_82540EM  0x100E
@@ -264,7 +265,7 @@ static int e1000_probe(void) {
     return -1;
 }
 
-int e1000_init(void) {
+static int e1000_init_locked(void) {
     if (e1000_ready) return 0;
 
     if (e1000_probe() != 0) {
@@ -328,15 +329,25 @@ int e1000_init(void) {
     return 0;
 }
 
+int e1000_init(void) {
+    net_lock();
+    int rc = e1000_init_locked();
+    net_unlock();
+    return rc;
+}
+
 int e1000_present(void) {
     return e1000_ready;
 }
 
 int e1000_link_up(void) {
+    net_lock();
     if (e1000_ready) {
         e1000_link = (reg_read(E1000_STATUS) & E1000_STATUS_LU) != 0;
     }
-    return e1000_link;
+    int link = e1000_link;
+    net_unlock();
+    return link;
 }
 
 const uint8_t* e1000_mac(void) {
@@ -358,6 +369,7 @@ int e1000_send(const void* frame, uint16_t len) {
         return -1;
     }
 
+    net_lock();
     uint32_t index = tx_cur;
     e1000_tx_desc_t* desc = &tx_ring[index];
     if (desc->status & E1000_TX_STATUS_DD) {
@@ -381,20 +393,26 @@ int e1000_send(const void* frame, uint16_t len) {
 
     if (e1000_tx_complete(index) != 0) {
         tx_errors++;
+        net_unlock();
         return -1;
     }
     desc->status = 0;
     tx_cur = (index + 1) % E1000_TX_DESC_COUNT;
     tx_frames++;
+    net_unlock();
     return 0;
 }
 
 int e1000_receive(void* frame, uint16_t cap, uint16_t* out_len) {
     if (!e1000_ready || !frame || !out_len) return 0;
 
+    net_lock();
     uint32_t index = rx_cur;
     volatile e1000_rx_desc_t* desc = &rx_ring[index];
-    if (!(desc->status & E1000_RX_STATUS_DD)) return 0;
+    if (!(desc->status & E1000_RX_STATUS_DD)) {
+        net_unlock();
+        return 0;
+    }
 
     uint16_t length = desc->length;
     uint8_t errors = desc->errors;
@@ -407,6 +425,7 @@ int e1000_receive(void* frame, uint16_t cap, uint16_t* out_len) {
     if (errors || !(status & E1000_RX_STATUS_EOP) || length == 0 ||
         length > cap) {
         rx_errors++;
+        net_unlock();
         return -1;
     }
 
@@ -414,10 +433,11 @@ int e1000_receive(void* frame, uint16_t cap, uint16_t* out_len) {
     __asm__ __volatile__("mfence" ::: "memory");
     *out_len = length;
     rx_frames++;
+    net_unlock();
     return 1;
 }
 
-uint64_t e1000_rx_frames(void) { return rx_frames; }
-uint64_t e1000_tx_frames(void) { return tx_frames; }
-uint64_t e1000_rx_errors(void) { return rx_errors; }
-uint64_t e1000_tx_errors(void) { return tx_errors; }
+uint64_t e1000_rx_frames(void) { net_lock(); uint64_t v = rx_frames; net_unlock(); return v; }
+uint64_t e1000_tx_frames(void) { net_lock(); uint64_t v = tx_frames; net_unlock(); return v; }
+uint64_t e1000_rx_errors(void) { net_lock(); uint64_t v = rx_errors; net_unlock(); return v; }
+uint64_t e1000_tx_errors(void) { net_lock(); uint64_t v = tx_errors; net_unlock(); return v; }

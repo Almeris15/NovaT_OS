@@ -63,7 +63,10 @@ replaceable boot image; user-created files live on `/persist`.
    the ELF loader or `mprotect` grants execute, writable+executable mappings are
    rejected, SMEP is enabled when the CPU reports it, user pointers are
    validated page by page before kernel copies, and the user stack has a guard
-   page and an 8 MiB limit. Evidence: `make test`, `make memory-test`.
+   page and an 8 MiB limit; each task also has a fixed 32-region VMA table
+   supporting grow-down mappings, split/merge on partial `munmap`/`mprotect`, and
+   file-backed `MAP_PRIVATE` private copies. Evidence: `make test`,
+   `make memory-test`.
 2. **Address-space isolation between user tasks.** Each user task has its own
    page table, `fork` uses copy-on-write, and task teardown reclaims user pages.
    Evidence: `make test` (fork/CoW isolation, 16 teardown cycles).
@@ -81,7 +84,7 @@ replaceable boot image; user-created files live on `/persist`.
    images are rejected without modification, and the recovery shell keeps
    running. Evidence: `make btrfs-test`, `make btrfs-trans-test`,
    `make btrfs-mutate-test`, `make btrfs-data-test`,
-   `make storage-crash-test`, `make vm-storage-test`.
+   `make storage-crash-test`, `make btrfs-fsck`, `make vm-storage-test`.
 6. **Release-artifact integrity and host-workflow safety.** Bundle install,
    upgrade, and restore verify SHA-256 digests, refuse to overwrite existing
    disks, require a matching `NVTALLOC` data format, and are host-side
@@ -101,10 +104,10 @@ replaceable boot image; user-created files live on `/persist`.
 | Host process or hypervisor | The host can read and write guest RAM and disks, inject console input, snapshot or roll back the VM, and inspect `swtpm` state. No guest mechanism can prevent this; the model assumes a trusted host. |
 | Host user who can modify VM files | Boot image, `/persist`, OVMF variables, and backups are ordinary host files. SHA-256 manifests detect corruption, not deliberate substitution. |
 | Console observer or operator | There is no login. Anyone who can type into the guest (physical keyboard, host display, or QEMU monitor) can run the kernel shell, mount a writable filesystem, delete files, or reboot. The KGDB stub is compiled in and may read COM1 when a break is triggered, but remote KGDB is unverified. |
-| One program against another | Every task runs with `uid`/`gid` 0 (`kernel/include/task/task.h` marks both as stubs). VFS mode bits do not provide an ownership model: opens do not check them, and only memfs applies a coarse write-bit check; `SYS_ACCESS` ignores its mode argument. Any task can signal any PID (`sys_kill` has no ownership check), and every program shares `/persist`. |
+| One program against another | Every task runs with `uid`/`gid` 0 (`kernel/include/task/task.h` marks both as stubs). VFS mode bits do not provide an ownership model: opens do not check them, and only memfs applies a coarse write-bit check; `SYS_ACCESS` validates mode bits and an execute permission bit, but there is no complete ownership model. Any task can signal any PID (`sys_kill` has no ownership check), and every program shares `/persist`. |
 | Accidental or malicious file damage by a program | A user program has full access to every file on the mounted volume and to permissive device nodes (`/dev/*` register as mode `0666`). The editor and file tools are not sandboxed. |
 | Offline disk attacker | `/persist` is plaintext and its checksums (BLAKE2b data/metadata and CRC32C directory hashes) are unkeyed. An attacker can modify data and recompute checksums; there is no encryption-at-rest key. |
-| Resource exhaustion | There is no OOM killer, swapping, or CPU quota. User faults can receive `SIGBUS`, but kernel heap and page-table exhaustion still panic; any program can consume memory or CPU. |
+| Resource exhaustion | There is no OOM killer, swapping, or CPU quota. User faults can receive `SIGBUS`, and user-facing page-table construction allocation failures are recoverable (newly allocated page-table frames are released and the error is propagated); structural kernel-heap accounting corruption, kernel page-table corruption, and kernel faults still panic, and any program can consume memory or CPU. |
 | Rollback to an older valid image | The loader verifies integrity, not freshness. A validly signed older `kernel.bin` plus `kernel.sig` pair still boots. There are no TPM NV counters or anti-rollback state. |
 | Release substitution | Bundle manifests are unsigned SHA-256 lists. Anyone who can replace the bundle can replace its manifest; the documented model is local builds or a trusted transfer. |
 | A trusted program that is compromised | Compromise of any program the owner runs is equivalent to compromising the owner's data; there is no privilege boundary to stop it. |
@@ -197,7 +200,8 @@ model is the only supported claim.
   any revision trigger above.
 - Supporting gates: `make test`, `make memory-test`, `make secureboot-test`,
   `make tpm-test`, `make measured-boot-test`, `make btrfs-test`,
-  `make storage-crash-test`, `make vm-storage-test`, `make vm-release-test`,
+  `make storage-crash-test`, `make btrfs-fsck`, `make scheduler-test`,
+  `make concurrency-test`, `make vm-storage-test`, `make vm-release-test`,
   `make vm-userland-test`, `make vm-network-test`.
 - Evidence caveat: `make vm-release-test` is the G15 gate for the release
   workflow, but the release hardening changes in the current revision have not

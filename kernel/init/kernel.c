@@ -9,6 +9,9 @@
 #include <drivers/keyboard.h>
 #include <task/task.h>
 #include <task/schedtest.h>
+#include <task/watchdog.h>
+#include <task/concurrencytest.h>
+#include <task/io_lock.h>
 #include <arch/x86_64/gdt.h>
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/apic.h>
@@ -369,6 +372,7 @@ void kmain_init(const boot_params_t* boot_params) {
     console_init();
     console_set_color(VGA_WHITE, VGA_BLACK);
     serial_puts("kmain_init: start\r\n");
+    io_lock_init();
 
     /* Mask ALL PIC IRQs first to prevent spurious interrupts */
     __asm__ __volatile__(
@@ -829,6 +833,31 @@ void scheduler_bootstrap(void) {
     if (nettest) {
         task_set_entry(nettest, vm_network_selftest_task);
         nettest->priority = 36;
+    }
+#endif
+
+    /* F1: post-scheduler contention and soak test with a progress watchdog. */
+#if SCHEDULER_TEST
+    watchdog_init();
+    task_t* watchdog = task_create("watchdog");
+    if (watchdog) {
+        task_set_entry(watchdog, watchdog_task);
+        watchdog->priority = 13;
+    }
+    task_t* schedstress = task_create("schedstress");
+    if (schedstress) {
+        task_set_entry(schedstress, scheduler_stress_task);
+        schedstress->priority = 12;
+    }
+#endif
+
+    /* F1: concurrent storage, USB, networking and keyboard stress task. It
+     * arms the progress watchdog itself before spawning its workers. */
+#if CONCURRENCY_TEST
+    task_t* concurrency = task_create("concurrency");
+    if (concurrency) {
+        task_set_entry(concurrency, concurrency_selftest_task);
+        concurrency->priority = 12;
     }
 #endif
 

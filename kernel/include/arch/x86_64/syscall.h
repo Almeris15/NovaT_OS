@@ -139,6 +139,7 @@ uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uin
 #define MAP_PRIVATE    0x02
 #define MAP_ANONYMOUS  0x20
 #define MAP_FIXED      0x10
+#define MAP_GROWSDOWN  0x100   /* region may grow downward on demand faults */
 #define MAP_FIXED_NOREPLACE 0x100000  /* fail instead of replacing a mapping */
 #define MAP_FAILED     ((void*)-1)
 

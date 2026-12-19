@@ -1,4 +1,5 @@
 #include <task/sync.h>
+#include <task/io_lock.h>
 #include <task/task.h>
 #include <drivers/serial.h>
 #include <arch/x86_64/syscall.h>
@@ -45,10 +46,25 @@ void spin_unlock(spinlock_t* l) {
     __asm__ __volatile__("movb $0, %0" : "=m"(l->locked) : : "memory");
 }
 
+/* Shared driver-stack locks (see task/io_lock.h). */
+static mutex_t io_stack_mutex;
+static mutex_t net_stack_mutex;
+
+void io_lock_init(void) {
+    mutex_init(&io_stack_mutex);
+    mutex_init(&net_stack_mutex);
+}
+
+void io_lock(void) { mutex_lock(&io_stack_mutex); }
+void io_unlock(void) { mutex_unlock(&io_stack_mutex); }
+void net_lock(void) { mutex_lock(&net_stack_mutex); }
+void net_unlock(void) { mutex_unlock(&net_stack_mutex); }
+
 /* Mutex (binary lock) built on spinlock */
 void mutex_init(mutex_t* m) {
     spinlock_init(&m->lock);
     m->owner = NULL;
+    m->depth = 0;
     m->wait_head = NULL;
     m->wait_tail = NULL;
 }
@@ -58,13 +74,17 @@ void mutex_lock(mutex_t* m) {
         uint64_t flags = irq_save_disable();
         spin_lock(&m->lock);
         task_t* current = task_current();
-        if (m->owner == current && current) {
+        if (m->owner != NULL &&
+            ((current && m->owner == current) ||
+             (!current && m->owner == (task_t*)1))) {
+            m->depth++;
             spin_unlock(&m->lock);
             irq_restore(flags);
             return;
         }
         if (m->owner == NULL) {
             m->owner = current ? current : (task_t*)1; /* Sentinel when scheduler not ready */
+            m->depth = 1;
             spin_unlock(&m->lock);
             irq_restore(flags);
             return;
@@ -98,6 +118,7 @@ int mutex_try_lock(mutex_t* m) {
     if (m->owner == NULL) {
         task_t* current = task_current();
         m->owner = current ? current : (task_t*)1;
+        m->depth = 1;
         ret = 0;
     }
     spin_unlock(&m->lock);
@@ -120,6 +141,12 @@ void mutex_unlock(mutex_t* m) {
         }
         return;
     }
+    if (m->depth > 1) {
+        m->depth--;
+        spin_unlock(&m->lock);
+        irq_restore(flags);
+        return;
+    }
     
     if (m->wait_head) {
         task_t* t = m->wait_head;
@@ -128,12 +155,17 @@ void mutex_unlock(mutex_t* m) {
             m->wait_tail = NULL;
         }
         t->wait_next = NULL;
-        m->owner = t;
+        /* Clear ownership before waking the waiter: the waiter retries
+         * mutex_lock() and must acquire at depth 1, not observe itself as the
+         * recursive owner and bump the depth to 2. */
+        m->owner = NULL;
+        m->depth = 0;
         spin_unlock(&m->lock);
         task_unblock(t);
         irq_restore(flags);
     } else {
         m->owner = NULL;
+        m->depth = 0;
         spin_unlock(&m->lock);
         irq_restore(flags);
     }

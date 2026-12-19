@@ -79,9 +79,20 @@ void btrfs_data_test_set_commit_apply(int apply) {
 
 #if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
 static int data_crash_commit_mode = 1;
+static int data_crash_target_chunk = 0;
+static int data_crash_chunks_seen = 0;
 
 void btrfs_data_crash_set_commit_mode(int mode) {
     data_crash_commit_mode = mode;
+    data_crash_target_chunk = 0;
+    data_crash_chunks_seen = 0;
+}
+
+/* Select which 64 KiB chunk of a multi-chunk write receives the crash commit
+ * mode (1-based); earlier chunks commit normally. */
+void btrfs_data_crash_set_chunk(int chunk) {
+    data_crash_target_chunk = chunk < 1 ? 1 : chunk;
+    data_crash_chunks_seen = 0;
 }
 #endif
 
@@ -316,10 +327,13 @@ int btrfs_write(int fd, const void* buffer, uint32_t size) {
     }
 
     int apply = data_commit_mode();
-    if (apply != 1 && (end - pos) > DATA_CHUNK_BYTES) {
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+    if (apply != 1 && data_crash_target_chunk == 0 &&
+        (end - pos) > DATA_CHUNK_BYTES) {
         serial_puts("[btrfs] write: a staged write must fit one chunk\n");
         return -1;
     }
+#endif
 
     uint32_t done = 0;
     while (done < size) {
@@ -393,16 +407,25 @@ int btrfs_write(int fd, const void* buffer, uint32_t size) {
         if (num_bytes == 0) return -1;
         if (chunk_size > nbytes) nbytes = chunk_size;
 
+        int chunk_apply = apply;
+#if defined(STORAGE_CRASH_TEST) && STORAGE_CRASH_TEST
+        if (apply != 1 && data_crash_target_chunk > 0) {
+            data_crash_chunks_seen++;
+            if (data_crash_chunks_seen < data_crash_target_chunk) {
+                chunk_apply = 1;
+            }
+        }
+#endif
         if (data_commit_range(inode, data_inode_item, inode_size, chunk_size,
                               nbytes, covered_start, covered_len, num_bytes,
                               data_extents, extent_count, data_rmw,
-                              apply) != 0) {
+                              chunk_apply) != 0) {
             return -1;
         }
 
         open_files[fd].size = chunk_size;
         done += (uint32_t)(wend - wpos);
-        if (apply != 1) break;
+        if (chunk_apply != 1) break;
     }
 
     open_files[fd].position = end;

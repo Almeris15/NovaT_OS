@@ -183,7 +183,7 @@ The root build compiles `kernel/ipc/capability.c`, but does not include the sepa
 │  │  ─────────────────────────────────────────────────  │    │
 │  │ Enforced stack guard page at the growth limit       │    │
 │  │  ─────────────────────────────────────────────────  │    │
-│  │ Other user addresses (no VMA policy)                │    │
+│  │ Other user addresses (32-region VMA table)           │    │
 │  │  ─────────────────────────────────────────────────  │    │
 │  │ BSS / Data / Text (ELF segments)                    │    │
 │  └─────────────────────────────────────────────────────┘    │
@@ -643,10 +643,12 @@ Per-Task Page Tables (kernel/mm/vmm.c)
 ### 6.4 Page Fault Handling
 
 For a non-present fault, the handler allocates and zeroes a writable, non-executable
-page only when it is within the current task's declared downward-growing stack
-range. Stack growth is limited to 8 MiB, with a guard page at the lower boundary.
-Other absent user addresses terminate the faulting task; this is not a full VMA
-policy for `mmap` or other arbitrary regions.
+page only when it falls inside the current task's VMA table: an arbitrary
+grow-down mapping or the declared downward-growing stack range (stack growth is
+limited to 8 MiB with a guard page at the lower boundary). The fixed 32-region
+VMA table supports split/merge on partial `munmap`/`mprotect` and file-backed
+`MAP_PRIVATE` private copies. Other absent user addresses terminate the faulting
+task; structural page-table corruption remains fatal.
 
 ```bash
 vmm_page_fault_handler(err_code, cr2)

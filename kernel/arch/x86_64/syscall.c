@@ -242,7 +242,6 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return sys_signal((int)arg1, (void*)arg2, (void*)arg3);
         
         case SYS_PIPE:
-            if (prepare_user_output((void*)arg1, sizeof(int)*2) != 0) return -1;
             return sys_pipe((int*)arg1);
         
         case SYS_MMAP:
@@ -331,10 +330,10 @@ static uint64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t a
             return vfs_mkdir(path, (uint32_t)arg2);
         }
         case SYS_FSYNC:
-            /* The current writable filesystem is Btrfs and transactions commit
-             * synchronously; sync the filesystem for any valid descriptor. */
-            if (vfs_fstat((int)arg1, &(vfs_stat_t){0}) != 0) return -1;
-            return btrfs_sync();
+            /* Flush the specific descriptor; Btrfs commits synchronously, so
+             * vfs_fsync validates the descriptor and invokes btrfs_sync for
+             * Btrfs-backed files (devices/memfs have nothing to flush). */
+            return vfs_fsync((int)arg1);
 
         /* musl port syscalls */
         case SYS_BRK:
@@ -565,6 +564,10 @@ uint32_t sys_getpid(void) {
 }
 
 void sys_yield(void) {
+    /* Mark this as a voluntary yield so the scheduler may switch to a
+     * lower-priority ready task as well as an equal/higher one. */
+    extern void task_request_yield(void);
+    task_request_yield();
     /* Force a context switch by triggering scheduler */
     __asm__ __volatile__("int $0x20"); /* Timer interrupt */
 }
@@ -628,8 +631,10 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
     uint64_t old_stack_top = t->user_stack_top;
     uint64_t old_stack_base = t->user_stack_base;
     context_t old_context = t->context;
+    vma_table_t old_vmas = t->vmas;
     /* Prepare user mode */
     if (task_set_usermode(t) != 0) {
+        t->vmas = old_vmas;
         dynlink_restore_snapshot(t, old_objs);
         exec_leave_critical(flags);
         return -1;
@@ -641,6 +646,7 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
         t->user_stack_top = old_stack_top;
         t->user_stack_base = old_stack_base;
         t->context = old_context;
+        t->vmas = old_vmas;
         dynlink_restore_snapshot(t, old_objs);
         if (new_pt && new_pt != old_pt) vmm_destroy_page_table(new_pt);
         exec_leave_critical(flags);
@@ -653,6 +659,7 @@ static int sys_exec_common(const char* path, int argc, const char** argv,
         t->user_stack_top = old_stack_top;
         t->user_stack_base = old_stack_base;
         t->context = old_context;
+        t->vmas = old_vmas;
         /* The failed attempt's objects live in new_pt: release them against
          * that table so their pages are unmapped there, not in the restored
          * old address space. The pre-existing objects stay valid, so a
@@ -726,6 +733,7 @@ int sys_fork(const syscall_saved_context_t* saved_context, uint64_t user_rsp_val
     child->priority = parent->priority;
     child->user_stack_top = parent->user_stack_top;
     child->user_stack_base = parent->user_stack_base;
+    vma_table_copy(&child->vmas, &parent->vmas);
 
     child->context.r15 = saved_context->r15;
     child->context.r14 = saved_context->r14;
@@ -988,8 +996,8 @@ void sys_mmap_forget_task(struct task* task) {
     }
 }
 
-static int mmap_find_free_vaddr(page_table_t* pt, uint64_t page_len,
-                                uint64_t* out) {
+static int mmap_find_free_vaddr(page_table_t* pt, vma_table_t* vmas,
+                                uint64_t page_len, uint64_t* out) {
     static const uint64_t mmap_base = 0x000040000000ULL; /* 4GB */
     static uint64_t mmap_hint = 0x000040000000ULL; /* 4GB */
     uint64_t candidate = (mmap_hint + 4095) & ~4095ULL;
@@ -1003,6 +1011,10 @@ static int mmap_find_free_vaddr(page_table_t* pt, uint64_t page_len,
             if (restarted) return -1;
             restarted = 1;
             candidate = mmap_base;
+        }
+        if (vma_range_overlaps(vmas, candidate, candidate + page_len)) {
+            candidate = (candidate + page_len + 4095) & ~4095ULL;
+            continue;
         }
         int available = 1;
         for (uint64_t offset = 0; offset < page_len; offset += 4096) {
@@ -1021,14 +1033,28 @@ static int mmap_find_free_vaddr(page_table_t* pt, uint64_t page_len,
 
 /* mmap: anonymous mappings allocate zeroed frames; file-backed MAP_SHARED
  * mappings share one physical frame per (path, page offset) and write changes
- * back on msync/munmap. Executable and writable at once stays rejected. */
+ * back on msync/munmap. File-backed MAP_PRIVATE mappings get private copies
+ * loaded from the descriptor and are never written back. Every mapping is
+ * recorded in the task VMA table so partial munmap, grow-down faults, and
+ * fork inheritance have a consistent policy view. */
 void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
                int64_t offset) {
     const int file_backed = (flags & MAP_ANONYMOUS) == 0;
+    const int supported_flags = MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS |
+                                MAP_FIXED | MAP_FIXED_NOREPLACE |
+                                MAP_GROWSDOWN;
+    const int mapping_type = flags & (MAP_SHARED | MAP_PRIVATE);
 
     /* Enforce user W^X: a writable page must not also be executable. */
     if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) {
         serial_puts("[mmap] Rejecting writable+executable mapping (W^X)\n");
+        return MAP_FAILED;
+    }
+    if (flags & ~supported_flags) return MAP_FAILED;
+    if (mapping_type == (MAP_SHARED | MAP_PRIVATE)) return MAP_FAILED;
+    /* Grow-down needs anonymous zero-fill demand pages below the region. */
+    if ((flags & MAP_GROWSDOWN) &&
+        ((flags & MAP_ANONYMOUS) == 0 || (flags & MAP_SHARED))) {
         return MAP_FAILED;
     }
 
@@ -1041,18 +1067,20 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
 
     char file_path[SYSCALL_PATH_MAX];
     uint64_t file_size = 0;
+    const int shared_file = file_backed && (flags & MAP_SHARED);
     if (file_backed) {
-        if (!(flags & MAP_SHARED) || (flags & MAP_PRIVATE) ||
-            fd < 0 || offset < 0 || (offset & 4095) != 0) {
-            serial_puts("[mmap] only file-backed MAP_SHARED is supported\n");
+        if (mapping_type == 0 || fd < 0 || offset < 0 ||
+            ((uint64_t)offset & 4095) != 0) {
+            serial_puts("[mmap] file mapping needs MAP_SHARED or MAP_PRIVATE\n");
             return MAP_FAILED;
         }
-        if ((prot & PROT_WRITE) && !vfs_fd_is_writable(fd)) {
+        if (!vfs_fd_is_readable(fd)) return MAP_FAILED;
+        if (shared_file && (prot & PROT_WRITE) && !vfs_fd_is_writable(fd)) {
             serial_puts("[mmap] writable mapping needs a writable fd\n");
             return MAP_FAILED;
         }
         vfs_stat_t st;
-        if (vfs_fd_path(fd, file_path, sizeof(file_path)) != 0 ||
+        if ((shared_file && vfs_fd_path(fd, file_path, sizeof(file_path)) != 0) ||
             vfs_fstat(fd, &st) != 0) return MAP_FAILED;
         file_size = st.size;
     } else if (fd != -1 || offset != 0) {
@@ -1079,7 +1107,15 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
                 break;
             }
         }
-        if (occupied && (flags & MAP_FIXED_NOREPLACE)) return MAP_FAILED;
+        int vma_overlap = vma_range_overlaps(&current->vmas, vaddr,
+                                             vaddr + page_len);
+        if ((flags & MAP_FIXED_NOREPLACE) && (occupied || vma_overlap)) {
+            return MAP_FAILED;
+        }
+        if (vma_overlap &&
+            vma_remove_range(&current->vmas, vaddr, vaddr + page_len) != 0) {
+            return MAP_FAILED;
+        }
         if (occupied) {
             /* POSIX MAP_FIXED replaces what is already there. Release shared
              * file references before the page table entries disappear. */
@@ -1089,8 +1125,28 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
                 vmm_unmap_page(pt, v);
             }
         }
-    } else if (mmap_find_free_vaddr(pt, page_len, &vaddr) != 0) {
-        return MAP_FAILED;
+    } else {
+        int used_hint = 0;
+        if (addr) {
+            uint64_t hint = (uint64_t)addr & ~4095ULL;
+            if (hint >= 0x10000ULL &&
+                hint < 0x0000800000000000ULL &&
+                page_len <= 0x0000800000000000ULL - hint &&
+                !vma_range_overlaps(&current->vmas, hint, hint + page_len)) {
+                used_hint = 1;
+                for (uint64_t offset = 0; offset < page_len; offset += 4096) {
+                    if (vmm_get_physical(pt, hint + offset) != 0) {
+                        used_hint = 0;
+                        break;
+                    }
+                }
+            }
+            if (used_hint) vaddr = hint;
+        }
+        if (!used_hint &&
+            mmap_find_free_vaddr(pt, &current->vmas, page_len, &vaddr) != 0) {
+            return MAP_FAILED;
+        }
     }
 
     /* Determine page protection flags */
@@ -1104,7 +1160,7 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
         mmap_file_page_t* file_page = NULL;
         int new_file_page = 0;
 
-        if (file_backed) {
+        if (shared_file) {
             uint64_t file_offset = (uint64_t)offset + (v - vaddr);
             file_page = mmap_file_find(file_path, file_offset);
             if (file_page) {
@@ -1138,13 +1194,26 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
             paddr = paging_alloc_frame();
             if (!paddr) goto rollback;
             memset((void*)(paddr + KERNEL_BASE), 0, 4096);
+            if (file_backed) {
+                uint64_t file_offset = (uint64_t)offset + (v - vaddr);
+                if (file_offset < file_size) {
+                    uint64_t want = file_size - file_offset;
+                    if (want > 4096) want = 4096;
+                    int n = vfs_pread(fd, (void*)(paddr + KERNEL_BASE),
+                                      (uint32_t)want, file_offset);
+                    if (n != (int)want) {
+                        paging_free_frame(paddr);
+                        goto rollback;
+                    }
+                }
+            }
         }
 
-        int map_rc = file_backed
+        int map_rc = shared_file
                          ? vmm_map_shared_page(pt, v, paddr, pte_flags)
                          : vmm_map_page(pt, v, paddr, pte_flags);
         if (map_rc != 0) {
-            if (file_backed) {
+            if (shared_file) {
                 if (new_file_page) {
                     mmap_release_file_page(mmap_file_find(
                         file_path, (uint64_t)offset + (v - vaddr)));
@@ -1158,11 +1227,18 @@ void* sys_mmap(void* addr, uint64_t len, int prot, int flags, int fd,
         }
     }
 
+    int vma_flags = flags & (MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS |
+                             MAP_GROWSDOWN);
+    if (vma_add(&current->vmas, vaddr, vaddr + page_len, prot, vma_flags,
+                file_backed ? (uint64_t)offset : 0) != 0) {
+        serial_puts("[mmap] VMA table full\n");
+        goto rollback;
+    }
     return (void*)vaddr;
 
 rollback:
     for (uint64_t rollback = vaddr; rollback < v; rollback += 4096) {
-        if (file_backed) mmap_release_page_at(pt, rollback);
+        if (shared_file) mmap_release_page_at(pt, rollback);
         vmm_unmap_page(pt, rollback);
     }
     return MAP_FAILED;
@@ -1182,6 +1258,8 @@ int sys_munmap(void* addr, uint64_t len) {
 
     task_t* current = task_current();
     if (!current || !current->page_table) return -1;
+
+    if (vma_remove_range(&current->vmas, start, end) != 0) return -1;
 
     page_table_t* pt = (page_table_t*)current->page_table;
 
@@ -1249,26 +1327,31 @@ uint32_t sys_setsid(void) {
 }
 
 int sys_setpgid(uint32_t pid, uint32_t pgid) {
-    task_t* target = task_get(pid ? pid : task_current()->pid);
-    if (!target) return -1;
-    
     task_t* current = task_current();
-    
+    if (!current) return -1;
+    task_t* target = task_get(pid ? pid : current->pid);
+    if (!target) return -1;
+
     /* Only allow setting pgid for self or children */
     if (target != current && target->parent != current) {
         return -1;
     }
-    
-    /* If pgid is 0, use target's pid */
-    if (pgid == 0) {
-        pgid = target->pid;
-    }
-    
-    /* pgid must be a valid pid in the same session */
+
+    /* pgid must be in the same session as the target/current process. */
     if (target->sid != current->sid) {
         return -1;
     }
-    
+
+    /* If pgid is 0, use target's pid */
+    if (pgid == 0) {
+        pgid = target->pid;
+    } else if (pgid != target->pid && pgid != current->pid) {
+        /* A nonzero pgid must name an existing process group leader in the
+         * same session. */
+        task_t* group = task_get(pgid);
+        if (!group || group->sid != current->sid) return -1;
+    }
+
     target->pgid = pgid;
     
     serial_printf("[syscall] setpgid: pid=%u, pgid=%u\n", target->pid, target->pgid);
@@ -1345,15 +1428,25 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
     
     page_table_t* pt = (page_table_t*)current->page_table;
     
+    if (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
+
+    /* Every page in the range must belong to a recorded mapping and be
+     * present. Compute the new VMA table first so a full table cannot leave
+     * PTE permissions and VMA policy out of sync. */
+    for (uint64_t v = start; v < end; v += 4096) {
+        if (!vma_find(&current->vmas, v) || !vmm_is_user_accessible(pt, v)) {
+            return -1;
+        }
+    }
+    vma_table_t updated_vmas = current->vmas;
+    if (vma_protect_range(&updated_vmas, start, end, prot) != 0) return -1;
+
     uint64_t pte_flags = PTE_PRESENT | PTE_USER;
     if (prot & PROT_WRITE) pte_flags |= PTE_WRITE;
     if ((prot & PROT_EXEC) == 0) pte_flags |= PAGE_NX;
     
     for (uint64_t v = start; v < end; v += 4096) {
-        if (!vmm_is_user_accessible(pt, v) ||
-            vmm_protect_user_page(pt, v, pte_flags) != 0) {
-            return -1;
-        }
+        if (vmm_protect_user_page(pt, v, pte_flags) != 0) return -1;
         if (prot & PROT_WRITE) {
             /* A shared file page that becomes writable only now must still be
              * written back on msync/munmap. */
@@ -1362,7 +1455,7 @@ int sys_mprotect(void* addr, uint64_t len, int prot) {
             if (page) page->writable = 1;
         }
     }
-    
+    current->vmas = updated_vmas;
     return 0;
 }
 
@@ -1769,18 +1862,60 @@ int sys_rt_sigprocmask(int how, const void* set, void* oldset, uint64_t sigsetsi
     return 0;
 }
 
+/* Minimal tty window-size ioctl (Linux-compatible TIOCGWINSZ = 0x5413).
+ * Unknown requests are rejected without logging on every call. */
+struct novatos_winsize {
+    uint16_t ws_row;
+    uint16_t ws_col;
+    uint16_t ws_xpixel;
+    uint16_t ws_ypixel;
+};
+#define NOVAT_TIOCGWINSZ 0x5413u
+
 int sys_ioctl(int fd, uint64_t request, void* argp) {
-    (void)fd; (void)request; (void)argp;
-    /* Phase 1: unimplemented (TIOCGWINSZ + tty ioctls are Phase 2). */
-    serial_puts("[syscall] ioctl: stub (ENOSYS path)\n");
+    if (fd < 0) return -1;
+    if (fd > 2) {
+        /* Reject ioctls on descriptors that are not open (devices/pipes). */
+        char path[SYSCALL_PATH_MAX];
+        if (vfs_fd_path(fd, path, sizeof(path)) != 0) return -1;
+    }
+    if (request == NOVAT_TIOCGWINSZ) {
+        if (!argp) return -1;
+        if (fd > 2) {
+            char path[SYSCALL_PATH_MAX];
+            if (vfs_fd_path(fd, path, sizeof(path)) != 0 ||
+                strncmp(path, "/dev/tty", 8) != 0) return -1;
+        }
+        if (prepare_user_output(argp, sizeof(struct novatos_winsize)) != 0)
+            return -1;
+        struct novatos_winsize ws = {
+            .ws_row = 25, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0
+        };
+        if (safe_memcpy(argp, sizeof(ws), &ws, sizeof(ws)) != 0) return -1;
+        return 0;
+    }
+    /* Phase 1/2 unsupported request: ENOTTY-like failure. */
     return -1;
 }
 
 int sys_access(const char* path, int mode) {
-    (void)mode;
-    if (!path) return -1;
+    if (!path || mode < 0 || (mode & ~7)) return -1;
     vfs_stat_t st;
-    return vfs_stat(path, &st);
+    if (vfs_stat(path, &st) != 0) return -1;
+    if (mode == 0) return 0; /* F_OK: existence checked above */
+
+    task_t* current = task_current();
+    if (!current || current->uid == 0) {
+        /* Trusted-console root model: root may read/write any existing node,
+         * but execute still requires at least one execute bit to be set. */
+        if ((mode & 1) && !(st.mode & 0111U)) return -1;
+        return 0;
+    }
+    uint32_t perm;
+    if (current->uid == st.uid) perm = (st.mode >> 6) & 7U;
+    else if (current->gid == st.gid) perm = (st.mode >> 3) & 7U;
+    else perm = st.mode & 7U;
+    return ((uint32_t)mode & perm) == (uint32_t)mode ? 0 : -1;
 }
 
 int sys_dup(int oldfd) {
@@ -1791,12 +1926,50 @@ int sys_dup2(int oldfd, int newfd) {
     return vfs_dup2(oldfd, newfd);
 }
 
-int sys_futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout, uint32_t* uaddr2, uint32_t val3) {
-    (void)uaddr; (void)op; (void)val; (void)timeout; (void)uaddr2; (void)val3;
-    /* Phase 1: single-threaded; FUTEX_WAIT -> yield, FUTEX_WAKE -> 0. */
+int sys_futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout,
+              uint32_t* uaddr2, uint32_t val3) {
+    /* Phase 1 single-threaded support: FUTEX_WAIT checks the expected value
+     * and yields (or sleeps through a validated timeout); FUTEX_WAKE is a
+     * no-op. All pointer arguments and flags are validated so a bad futex
+     * address cannot be dereferenced. */
+    if ((op & ~(0xF | 0x80)) != 0) return -1; /* only PRIVATE flag allowed */
     int cmd = op & 0xF;
-    if (cmd == 0) { sys_yield(); return 0; } /* FUTEX_WAIT */
-    return 0; /* FUTEX_WAKE and others: nothing to wake */
+    if (cmd != 0 && cmd != 1) return -1;
+    if (!uaddr || !is_user_ptr(uaddr, sizeof(uint32_t))) return -1;
+
+    if (cmd == 1) {
+        if (timeout || uaddr2 || val3) return -1;
+        return 0; /* FUTEX_WAKE: nothing to wake in single-threaded model */
+    }
+    if (uaddr2 || val3) return -1;
+    uint32_t current_val = 0;
+    memcpy(&current_val, uaddr, sizeof(current_val));
+    if (current_val != val) return -1; /* EAGAIN-like: value changed */
+    if (timeout) {
+        struct novatos_timespec ts;
+        if (!is_user_ptr(timeout, sizeof(ts))) return -1;
+        memcpy(&ts, timeout, sizeof(ts));
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000) {
+            return -1;
+        }
+        uint64_t seconds = (uint64_t)ts.tv_sec;
+        if (seconds > UINT32_MAX / 1000U) return -1;
+        uint64_t ms = seconds * 1000U;
+        uint64_t frac = ((uint64_t)ts.tv_nsec + 999999) / 1000000;
+        if (ms > UINT32_MAX - frac) return -1;
+        ms += frac;
+        /* A ring-3 syscall that sleeps/yields resumes at the instruction
+         * after syscall with task->syscall_retval in RAX. Publish the
+         * timeout result before scheduling so the user sees -1, not the
+         * default 0. */
+        task_t* current = task_current();
+        if (current) current->syscall_retval = (uint64_t)-1;
+        if (ms > 0) timer_sleep_ms((uint32_t)ms);
+        else sys_yield();
+        return -1; /* timed out: no waker in the single-threaded model */
+    }
+    sys_yield();
+    return 0;
 }
 
 int sys_uname(void* user_buf) {
@@ -1857,8 +2030,32 @@ uint32_t sys_gettid(void) {
 }
 
 int sys_madvise(void* addr, uint64_t len, int advice) {
-    (void)addr; (void)len; (void)advice;
-    return 0; /* always succeed: hints only */
+    /* No-op memory advice with POSIX-style argument validation. */
+    if (len == 0) return 0;
+    if (!addr) return -1;
+    uint64_t vaddr = (uint64_t)addr;
+    if ((vaddr & 4095ULL) != 0 ||
+        vaddr >= 0x0000800000000000ULL ||
+        len > 0x0000800000000000ULL - vaddr) {
+        return -1;
+    }
+    switch (advice) {
+        case 0:  /* MADV_NORMAL */
+        case 1:  /* MADV_RANDOM */
+        case 2:  /* MADV_SEQUENTIAL */
+        case 3:  /* MADV_WILLNEED */
+        case 4:  /* MADV_DONTNEED */
+        case 8:  /* MADV_FREE */
+        case 9:  /* MADV_REMOVE */
+        case 10: /* MADV_DONTFORK */
+        case 11: /* MADV_DOFORK */
+        case 12: /* MADV_MERGEABLE (accepted as hint) */
+        case 14: /* MADV_HUGEPAGE */
+        case 15: /* MADV_NOHUGEPAGE */
+            return 0;
+        default:
+            return -1;
+    }
 }
 
 int sys_sigaltstack(const void* ss, void* oss) {

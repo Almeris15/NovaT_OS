@@ -544,6 +544,112 @@ static void test_non_rsdp_candidate(void) {
     expect_contains("signature mismatch", "signature rejection reason");
 }
 
+/* Deterministic mutation fuzzing over the ACPI parser entry points. Every
+ * mutation must be accepted or rejected cleanly; bounds checks must keep the
+ * parser from reading past the fixture or looping on malformed entries. */
+static void test_parser_fuzz(void) {
+    fx_reset();
+    reset_output();
+
+    uint32_t rng = 0x13579BDFu;
+    const char* reason = "";
+    int fuzz_ok = 1;
+    int rejected = 0;
+
+    rsdp_v2_t* rsdp = fx_rsdp(ACPI_RSDP_REVISION_2, 0, 1, 0);
+    rsdp_v2_t rsdp_orig = *rsdp;
+    for (int i = 0; i < 300; i++) {
+        *rsdp = rsdp_orig;
+        rng = rng * 1664525u + 1013904223u;
+        uint32_t offset = (rng >> 8) % sizeof(rsdp_v2_t);
+        rng = rng * 1664525u + 1013904223u;
+        ((uint8_t*)rsdp)[offset] ^= (uint8_t)(1u << (rng & 7u));
+        reset_output();
+        if (acpi_validate_rsdp(rsdp, sizeof(rsdp_v2_t), &reason) !=
+            ACPI_SUCCESS) {
+            rejected++;
+        }
+    }
+    *rsdp = rsdp_orig;
+    if (rejected == 0) fuzz_ok = 0;
+
+    /* High-level init: mutate only non-address bytes so the root table stays
+     * mapped, plus the root header while leaving the XSDT entries intact. */
+    madt_t* madt = fx_madt(MADT_NORMAL);
+    acpi_table_header_t* tables[1] = {(acpi_table_header_t*)madt};
+    acpi_table_header_t* xsdt = fx_xsdt(tables, 1);
+    rsdp = fx_rsdp(ACPI_RSDP_REVISION_2, (uint64_t)(uintptr_t)xsdt, 1, 0);
+    rsdp_orig = *rsdp;
+    for (int i = 0; i < 300; i++) {
+        *rsdp = rsdp_orig;
+        rng = rng * 1664525u + 1013904223u;
+        uint32_t offset = (rng >> 8) % sizeof(rsdp_v2_t);
+        if (offset < 16) {
+            rng = rng * 1664525u + 1013904223u;
+            ((uint8_t*)rsdp)[offset] ^= (uint8_t)(1u << (rng & 7u));
+        } else if (offset >= 20 && offset < 24) {
+            ((uint8_t*)rsdp)[offset] ^= 0xFF;
+        }
+        reset_output();
+        int rc = acpi_init_with_rsdp(rsdp);
+        if (rc != ACPI_SUCCESS && rc != ACPI_ERROR) fuzz_ok = 0;
+    }
+    *rsdp = rsdp_orig;
+
+    /* Mutate the root table header while preserving the entry area. */
+    acpi_table_header_t xsdt_orig = *xsdt;
+    for (int i = 0; i < 200; i++) {
+        *xsdt = xsdt_orig;
+        rng = rng * 1664525u + 1013904223u;
+        uint32_t offset = (rng >> 8) % sizeof(acpi_table_header_t);
+        rng = rng * 1664525u + 1013904223u;
+        ((uint8_t*)xsdt)[offset] ^= (uint8_t)(1u << (rng & 7u));
+        reset_output();
+        int rc = acpi_init_with_rsdp(rsdp);
+        if (rc != ACPI_SUCCESS && rc != ACPI_ERROR) fuzz_ok = 0;
+    }
+    *xsdt = xsdt_orig;
+    if (acpi_init_with_rsdp(rsdp) != ACPI_SUCCESS) fuzz_ok = 0;
+
+    /* Mutate the MADT body, sometimes with a repaired checksum so the entry
+     * walk runs on malformed entry tables. */
+    madt_t* fuzz_madt = fx_madt(MADT_NORMAL);
+    uint32_t madt_len = fuzz_madt->header.length;
+    uint8_t madt_orig[512];
+    if (madt_len > sizeof(madt_orig) || madt_len < sizeof(madt_t)) {
+        fuzz_ok = 0;
+    } else {
+        memcpy(madt_orig, fuzz_madt, madt_len);
+        for (int i = 0; i < 400; i++) {
+            memcpy(fuzz_madt, madt_orig, madt_len);
+            rng = rng * 1664525u + 1013904223u;
+            uint32_t offset = (rng >> 8) % madt_len;
+            rng = rng * 1664525u + 1013904223u;
+            ((uint8_t*)fuzz_madt)[offset] ^= (uint8_t)(1u << (rng & 7u));
+            int recompute = (i % 2) == 0;
+            if (recompute) {
+                uint32_t length = fuzz_madt->header.length;
+                if (length < sizeof(acpi_table_header_t) ||
+                    length > (1024u * 1024u)) {
+                    length = madt_len;
+                }
+                fx_table_checksum(fuzz_madt, length);
+            }
+            reset_output();
+            int rc = acpi_parse_madt_entries(fuzz_madt);
+            if (rc == ACPI_ERROR) rejected++;
+        }
+    }
+    if (rejected == 0) fuzz_ok = 0;
+
+    if (fuzz_ok) {
+        printf("[acpi-fuzz] deterministic mutations PASS\n");
+    } else {
+        printf("[acpi-fuzz] deterministic mutations FAIL\n");
+        failures++;
+    }
+}
+
 int main(void) {
     fixture_memory = mmap(NULL, FX_CAPACITY, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -562,6 +668,7 @@ int main(void) {
     test_madt_truncated_header();
     test_table_length_limit();
     test_non_rsdp_candidate();
+    test_parser_fuzz();
 
     if (failures != 0) {
         printf("[acpi-test] FAIL: %d fixture check(s) failed\n", failures);

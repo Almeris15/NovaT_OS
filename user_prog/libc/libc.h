@@ -61,8 +61,43 @@ typedef uint32_t pid_t;
 #define SYS_FSYNC 65
 #define SYS_MSYNC 66
 #define SYS_READDIR 68
+#define SYS_LSEEK 37
+#define SYS_IOCTL 45
+#define SYS_ACCESS 46
+#define SYS_DUP 47
+#define SYS_DUP2 48
+#define SYS_FUTEX 49
+#define SYS_MADVISE 57
 
 typedef int64_t off_t;
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+
+#define MADV_NORMAL     0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3
+#define MADV_DONTNEED   4
+
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+#define FUTEX_PRIVATE_FLAG 0x80
+#define FUTEX_WAIT_PRIVATE (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAKE_PRIVATE (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+
+#define TIOCGWINSZ 0x5413u
+struct winsize {
+    uint16_t ws_row;
+    uint16_t ws_col;
+    uint16_t ws_xpixel;
+    uint16_t ws_ypixel;
+};
 #define PROT_NONE   0x0
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -72,6 +107,7 @@ typedef int64_t off_t;
 #define MAP_PRIVATE    0x02
 #define MAP_ANONYMOUS  0x20
 #define MAP_FIXED      0x10
+#define MAP_GROWSDOWN  0x100
 #define MAP_FAILED     ((void*)-1)
 
 /* Standard file descriptors */
@@ -207,6 +243,13 @@ typedef struct {
 int readdir(const char* path, vfs_dirent_t* entries, size_t capacity);
 int stat(const char* path, vfs_stat_t* st);
 int fstat(int fd, vfs_stat_t* st);
+off_t lseek(int fd, off_t offset, int whence);
+int ioctl(int fd, uint64_t request, void* arg);
+int access(const char* path, int mode);
+int dup(int oldfd);
+int dup2(int oldfd, int newfd);
+int futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout,
+          uint32_t* uaddr2, uint32_t val3);
 #ifdef NOVAT_USERMODE_TEST
 uint32_t test_free_frames(void);
 #endif
@@ -227,6 +270,7 @@ int pipe(int fds[2]);
 void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset);
 int munmap(void* addr, size_t len);
 int msync(void* addr, size_t len, int flags);
+int madvise(void* addr, size_t len, int advice);
 #define MS_ASYNC 1
 #define MS_SYNC  4
 
@@ -301,6 +345,7 @@ size_t strlen(const char* s);
 char* strcpy(char* dest, const char* src);
 void* memcpy(void* dest, const void* src, size_t n);
 void* memset(void* s, int c, size_t n);
+int memcmp(const void* a, const void* b, size_t n);
 
 /* Environment variables */
 const char* getenv(const char* name);

@@ -205,7 +205,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'cycle boot 1'
 check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4a
-python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$cycle_img" >/dev/null
 
 log="$log_dir/cycle-boot2.log"
 boot_wait "$cycle_img" 1 2 "$log" '[btrfs-storage-crash-test] PASS' \
@@ -220,7 +220,7 @@ check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4b
 python3 "$fixture_generator" --verify-alloc "$cycle_img" \
   --min-generation 2 --require-commit >/dev/null
-python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$cycle_img" >/dev/null
 
 log="$log_dir/cycle-boot3.log"
 boot_wait "$cycle_img" 1 3 "$log" '[btrfs-storage-crash-test] PASS' \
@@ -230,7 +230,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'cycle boot 3'
 check_no_selftest_failure "$log"
 verify_data "$cycle_img" s4b
-python3 "$fixture_generator" --verify-extents "$cycle_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$cycle_img" >/dev/null
 
 # --- Scenario 2: interrupt before the journal commit point -----------------
 before_img="$fixture_dir/crash-before.img"
@@ -286,7 +286,7 @@ check_no_selftest_failure "$log"
 verify_data "$after_img" s4b
 python3 "$fixture_generator" --verify-journal "$after_img" \
   --expect-journal applied >/dev/null
-python3 "$fixture_generator" --verify-extents "$after_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$after_img" >/dev/null
 
 # --- Scenario 4: torn newest journal header --------------------------------
 torn_img="$fixture_dir/torn-header.img"
@@ -311,7 +311,7 @@ require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
 check_no_fatal "$log" 'torn-header boot 2'
 check_no_selftest_failure "$log"
 verify_data "$torn_img" s4a
-python3 "$fixture_generator" --verify-extents "$torn_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$torn_img" >/dev/null
 
 # --- Scenario 5: corrupt superblock ----------------------------------------
 super_img="$fixture_dir/bad-superblock.img"
@@ -341,7 +341,7 @@ require_marker "$log" '[btrfs-storage-crash-test] create A PASS'
 require_marker "$log" '[btrfs-storage-crash-test] read back A PASS'
 check_no_fatal "$log" 'bad-data boot 1'
 verify_data "$data_img" s4a
-python3 "$fixture_generator" --verify-extents "$data_img" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$data_img" >/dev/null
 
 python3 "$fixture_generator" --corrupt-data "$data_img" \
   --data-name s4data.bin >/dev/null
@@ -378,8 +378,117 @@ require_marker "$log" '[btrfs-storage-crash-test] filesystem not mounted PASS'
 check_no_fatal "$log" 'bad-tree boot'
 check_no_selftest_failure "$log"
 
+# --- Scenario 8: unlink/create under ENOSPC --------------------------------
+enospc_img="$fixture_dir/enospc-unlink.img"
+echo "[storage-crash-test] Scenario 8: unlink and create under ENOSPC"
+make_fixture "$enospc_img" mutable
+python3 "$fixture_generator" --exhaust-allocator "$enospc_img" >/dev/null
+
+log="$log_dir/enospc-boot1.log"
+boot_wait "$enospc_img" 8 1 "$log" '[btrfs-storage-crash-test] PASS' \
+  'the ENOSPC unlink/create phase'
+require_marker "$log" '[btrfs-storage-crash-test] mount with exhausted allocator PASS'
+require_marker "$log" '[btrfs-storage-crash-test] unlink under ENOSPC rejected PASS'
+require_marker "$log" '[btrfs-storage-crash-test] hello survives rejected unlink PASS'
+require_marker "$log" '[btrfs-storage-crash-test] create under ENOSPC rejected PASS'
+require_marker "$log" '[btrfs-storage-crash-test] rejected create leaves tree intact PASS'
+check_no_fatal "$log" 'enospc boot 1'
+check_no_selftest_failure "$log"
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$enospc_img" >/dev/null
+
+log="$log_dir/enospc-boot2.log"
+boot_wait "$enospc_img" 8 2 "$log" '[btrfs-storage-crash-test] PASS' \
+  'the ENOSPC cold-boot check'
+require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
+check_no_fatal "$log" 'enospc boot 2'
+check_no_selftest_failure "$log"
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$enospc_img" >/dev/null
+
+# --- Scenario 9: truncate during allocator exhaustion (OOM) ----------------
+trunc_img="$fixture_dir/truncate-oom.img"
+echo "[storage-crash-test] Scenario 9: truncate under OOM remains consistent"
+make_fixture "$trunc_img" mutable
+
+log="$log_dir/truncate-oom-boot1.log"
+boot_wait "$trunc_img" 9 1 "$log" '[btrfs-storage-crash-test] PASS' \
+  'the truncate OOM setup phase'
+require_marker "$log" '[btrfs-storage-crash-test] create A PASS'
+require_marker "$log" '[btrfs-storage-crash-test] read back A PASS'
+check_no_fatal "$log" 'truncate-oom boot 1'
+check_no_selftest_failure "$log"
+verify_data "$trunc_img" s4a
+python3 "$fixture_generator" --exhaust-allocator "$trunc_img" >/dev/null
+
+log="$log_dir/truncate-oom-boot2.log"
+boot_wait "$trunc_img" 9 2 "$log" '[btrfs-storage-crash-test] PASS' \
+  'the truncate-under-OOM rejection'
+require_marker "$log" '[btrfs-storage-crash-test] truncate under OOM rejected PASS'
+require_marker "$log" '[btrfs-storage-crash-test] data intact after rejected truncate PASS'
+require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
+check_no_fatal "$log" 'truncate-oom boot 2'
+check_no_selftest_failure "$log"
+verify_data "$trunc_img" s4a
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$trunc_img" >/dev/null
+
+log="$log_dir/truncate-oom-boot3.log"
+boot_wait "$trunc_img" 9 3 "$log" '[btrfs-storage-crash-test] PASS' \
+  'the truncate-under-OOM cold-boot check'
+require_marker "$log" '[btrfs-storage-crash-test] data intact after reboot PASS'
+require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
+check_no_fatal "$log" 'truncate-oom boot 3'
+check_no_selftest_failure "$log"
+verify_data "$trunc_img" s4a
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$trunc_img" >/dev/null
+
+# --- Scenarios 10-12: multi-chunk write interrupted at each chunk ----------
+for chunk in 1 2 3; do
+  scenario=$((9 + chunk))
+  pattern="s4c${chunk}"
+  multi_img="$fixture_dir/multi-chunk-${chunk}.img"
+  echo "[storage-crash-test] Scenario $scenario: multi-chunk write interrupted at chunk $chunk"
+  make_fixture "$multi_img" mutable
+
+  log="$log_dir/multi-chunk-${chunk}-boot1.log"
+  boot_wait "$multi_img" "$scenario" 1 "$log" \
+    '[btrfs-storage-crash-test] CRASH_AFTER_CHUNK' \
+    "the chunk $chunk commit-point interruption"
+  require_marker "$log" '[btrfs-storage-crash-test] create multi-chunk file PASS'
+  require_marker "$log" '[btrfs-storage-crash-test] multi-chunk crash point staged PASS'
+  check_no_fatal "$log" "multi-chunk $chunk boot 1"
+  check_no_selftest_failure "$log"
+  python3 "$fixture_generator" --verify-journal "$multi_img" \
+    --expect-journal committed >/dev/null
+
+  log="$log_dir/multi-chunk-${chunk}-boot2.log"
+  boot_wait "$multi_img" "$scenario" 2 "$log" \
+    '[btrfs-storage-crash-test] PASS' \
+    "the chunk $chunk replay"
+  require_marker "$log" '[btrfs] journal replay: applied'
+  require_marker "$log" '[btrfs-storage-crash-test] multi-chunk content matches committed prefix PASS'
+  require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
+  check_no_fatal "$log" "multi-chunk $chunk boot 2"
+  check_no_selftest_failure "$log"
+  python3 "$fixture_generator" --verify-journal "$multi_img" \
+    --expect-journal applied >/dev/null
+  python3 "$fixture_generator" --verify-data "$multi_img" \
+    --data-name s4data.bin --data-pattern "$pattern" >/dev/null
+  bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$multi_img" >/dev/null
+
+  log="$log_dir/multi-chunk-${chunk}-boot3.log"
+  boot_wait "$multi_img" "$scenario" 3 "$log" \
+    '[btrfs-storage-crash-test] PASS' \
+    "the chunk $chunk cold-boot check"
+  require_marker "$log" '[btrfs-storage-crash-test] multi-chunk content matches committed prefix PASS'
+  require_marker "$log" '[btrfs-storage-crash-test] originals intact PASS'
+  check_no_fatal "$log" "multi-chunk $chunk boot 3"
+  check_no_selftest_failure "$log"
+  python3 "$fixture_generator" --verify-data "$multi_img" \
+    --data-name s4data.bin --data-pattern "$pattern" >/dev/null
+  bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$multi_img" >/dev/null
+done
+
 for log in "${all_logs[@]}"; do
   check_no_selftest_failure "$log"
 done
 
-echo "[storage-crash-test] PASS: create/update/reboot, pre-commit interruption, post-commit replay, torn-header fallback, and superblock/data/tree corruption rejection verified"
+echo "[storage-crash-test] PASS: create/update/reboot, pre-commit interruption, post-commit replay, torn-header fallback, superblock/data/tree corruption rejection, ENOSPC unlink/create, truncate-under-OOM consistency, and per-chunk multi-chunk replay verified"

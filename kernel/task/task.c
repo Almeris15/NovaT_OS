@@ -21,6 +21,14 @@ static task_t* task_tail = NULL;
 static task_t* current_task = NULL;
 static uint32_t next_pid = 1;
 static volatile int scheduler_waiting_for_wakeup;
+/* Set by sys_yield() before triggering the scheduler interrupt. A voluntary
+ * yield must let lower-priority ready tasks run; the priority guard below is
+ * only for timer preemption of a running task. */
+static volatile int scheduler_yield_requested;
+
+void task_request_yield(void) {
+    scheduler_yield_requested = 1;
+}
 
 /* Task creation */
 task_t* task_create(const char* name) {
@@ -81,6 +89,7 @@ int task_set_usermode(task_t* task) {
     task->page_table = page_table;
     task->user_stack_top = 0x7FFFFFF000ULL;
     task->user_stack_base = task->user_stack_top;
+    vma_table_init(&task->vmas);
     return 0;
 }
 
@@ -354,6 +363,8 @@ static void task_reap_pending(void) {
 uint64_t scheduler_tick(irq_frame_t* frame) {
     if (!current_task) return 0;
 
+    int yield_requested = scheduler_yield_requested;
+    scheduler_yield_requested = 0;
     task_reap_pending();
     task_wake_expired(timer_get_ticks());
 
@@ -479,7 +490,7 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
         return 0;
     }
 
-    if (current_task->state == TASK_RUNNING &&
+    if (!yield_requested && current_task->state == TASK_RUNNING &&
         next->priority < current_task->priority) {
         return 0;
     }
@@ -549,7 +560,7 @@ uint64_t scheduler_tick(irq_frame_t* frame) {
 
     current_task = next_task;
 
-#ifdef SCHED_TRACE
+#if defined(SCHED_TRACE) && SCHED_TRACE
     serial_printf("[sched] -> %s pid=%d ring=%d stack=%lx-%lx ctxrsp=%lx frame=%lx rip=%lx cs=%lx rflags=%lx\n",
                   next_task->name, (int)next_task->pid, (int)next_task->ring,
                   (uint64_t)next_task->stack,

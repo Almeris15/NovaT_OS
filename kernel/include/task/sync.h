@@ -14,10 +14,14 @@ void spin_lock(spinlock_t* l);
 void spin_unlock(spinlock_t* l);
 int  spin_try_lock(spinlock_t* l);
 
-/* Mutex with blocking waiters (owner tracked) */
+/* Mutex with blocking waiters (owner tracked). Mutexes are recursive for the
+ * owning task: mutex_lock() increments depth and mutex_unlock() drops one
+ * level, releasing the mutex only when depth reaches zero. try_lock remains
+ * non-recursive so callers can probe ownership. */
 typedef struct {
     spinlock_t lock;
     task_t* owner;
+    uint32_t depth;
     task_t* wait_head;
     task_t* wait_tail;
 } mutex_t;

@@ -88,9 +88,11 @@ Numbers are stable once released. The complete list lives in
 | 62 | `SYS_EXEC_WITH_ARGS_ENV`, a NovaT extension |
 | 63–66 | File operations and synchronization (`rename`, `mkdir`, `fsync`, `msync`) |
 
-File-backed `mmap` currently supports `MAP_SHARED` only. Mappings share frames
-by file path and page offset; `msync` and `munmap` write writable pages back.
-File-backed `MAP_PRIVATE` is not implemented.
+File-backed `mmap` supports both `MAP_SHARED` and `MAP_PRIVATE`.
+`MAP_SHARED` mappings share frames by file path and page offset; `msync` and
+`munmap` write writable pages back. `MAP_PRIVATE` mappings take private copies
+that never write back to the file. Each task has a fixed 32-region VMA table
+supporting grow-down mappings and split/merge on partial `munmap`/`mprotect`.
 
 `SYS_EXEC_WITH_ARGS_ENV` takes `path`, `argc`, `argv`, `envc`, `envp` in
 `RDI`, `RSI`, `RDX`, `R10`, `R8`. `SYS_EXEC` and `SYS_EXEC_WITH_ARGS` are the
@@ -101,9 +103,10 @@ short forms with no environment (and, for `SYS_EXEC`, no arguments).
 The ABI exposes `SYS_GETUID`, `SYS_GETEUID`, `SYS_GETGID`, and `SYS_GETEGID`,
 and `vfs_stat_t` carries `mode`, `uid`, and `gid` fields. They are not a
 security boundary today: every task reports `0`, VFS opens do not check owner or
-mode, `SYS_ACCESS` ignores its mode argument, and only memfs applies a coarse
-write-bit check. The T3 model is a single-user, trusted console; programs must
-not use these values for authorization. See
+mode, `SYS_ACCESS` validates that the mode argument is in range and checks the
+execute bit (but does not enforce full ownership semantics), and only memfs
+applies a coarse write-bit check. The T3 model is a single-user, trusted
+console; programs must not use these values for authorization. See
 [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 ## Initial process image

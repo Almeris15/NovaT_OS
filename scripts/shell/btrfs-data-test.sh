@@ -209,7 +209,7 @@ python3 "$fixture_generator" --absent-data "$fixture_path" \
   --data-name s3huge.bin >/dev/null
 python3 "$fixture_generator" --verify-alloc "$fixture_path" \
   --require-commit >/dev/null
-python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$fixture_path" >/dev/null
 
 boot3_log="$log_dir/boot3.log"
 echo "[btrfs-data-test] Boot 3: replay the staged chunk and verify"
@@ -238,7 +238,7 @@ python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3staged.bin --data-pattern staged >/dev/null
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3large.bin --data-pattern large >/dev/null
-python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$fixture_path" >/dev/null
 
 boot4_log="$log_dir/boot4.log"
 echo "[btrfs-data-test] Boot 4: final data after a cold boot"
@@ -270,6 +270,6 @@ fi
 
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern final >/dev/null
-python3 "$fixture_generator" --verify-extents "$fixture_path" >/dev/null
+bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$fixture_path" >/dev/null
 
 echo "[btrfs-data-test] PASS: write, fsync ordering, crash replay, range writes, truncate, and reboot persistence verified"

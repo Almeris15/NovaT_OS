@@ -19,6 +19,7 @@
 #include <drivers/usb.h>
 #include <drivers/usbmsc.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #define USBMSC_MAX_DEVICES   4
 #define USBMSC_CHUNK_SECTORS 8u
@@ -234,16 +235,19 @@ static int msc_ops_read(void* ctx, uint32_t lba, uint16_t count,
     uint8_t* out = (uint8_t*)buffer;
     uint16_t done = 0;
 
+    io_lock();
     while (done < count) {
         uint16_t chunk = (uint16_t)(count - done);
         if (chunk > USBMSC_CHUNK_SECTORS) chunk = USBMSC_CHUNK_SECTORS;
         if (msc_read_sectors(m, lba + done, chunk, transfer_buffer) != 0) {
+            io_unlock();
             return -1;
         }
         memcpy(out + (uint32_t)done * USBMSC_SECTOR_SIZE, transfer_buffer,
                (uint32_t)chunk * USBMSC_SECTOR_SIZE);
         done = (uint16_t)(done + chunk);
     }
+    io_unlock();
     return (int)count;
 }
 
@@ -253,16 +257,19 @@ static int msc_ops_write(void* ctx, uint32_t lba, uint16_t count,
     const uint8_t* in = (const uint8_t*)buffer;
     uint16_t done = 0;
 
+    io_lock();
     while (done < count) {
         uint16_t chunk = (uint16_t)(count - done);
         if (chunk > USBMSC_CHUNK_SECTORS) chunk = USBMSC_CHUNK_SECTORS;
         memcpy(transfer_buffer, in + (uint32_t)done * USBMSC_SECTOR_SIZE,
                (uint32_t)chunk * USBMSC_SECTOR_SIZE);
         if (msc_write_sectors(m, lba + done, chunk, transfer_buffer) != 0) {
+            io_unlock();
             return -1;
         }
         done = (uint16_t)(done + chunk);
     }
+    io_unlock();
     return (int)count;
 }
 
@@ -271,7 +278,10 @@ static uint64_t msc_ops_size(void* ctx) {
 }
 
 static int msc_ops_sync(void* ctx) {
-    return msc_synchronize((usbmsc_dev_t*)ctx);
+    io_lock();
+    int rc = msc_synchronize((usbmsc_dev_t*)ctx);
+    io_unlock();
+    return rc;
 }
 
 static block_ops_t msc_block_ops = {
@@ -310,8 +320,9 @@ static void msc_check_fixture(usbmsc_dev_t* m) {
 }
 #endif
 
-void* usbmsc_attach(const usb_msc_transport_t* transport, uint8_t interface,
-                    uint8_t ep_in, uint8_t ep_out) {
+static void* usbmsc_attach_locked(const usb_msc_transport_t* transport,
+                                  uint8_t interface, uint8_t ep_in,
+                                  uint8_t ep_out) {
     if (!transport || !transport->control || !transport->bulk ||
         !transport->ctx || ep_in == 0 || ep_out == 0) {
         return NULL;
@@ -383,15 +394,25 @@ fail:
     return NULL;
 }
 
+void* usbmsc_attach(const usb_msc_transport_t* transport, uint8_t interface,
+                    uint8_t ep_in, uint8_t ep_out) {
+    io_lock();
+    void* handle = usbmsc_attach_locked(transport, interface, ep_in, ep_out);
+    io_unlock();
+    return handle;
+}
+
 void usbmsc_detach(void* handle) {
     usbmsc_dev_t* m = (usbmsc_dev_t*)handle;
     if (!m || !m->in_use) return;
 
+    io_lock();
     block_cache_invalidate(m->name);
     (void)block_unregister(m->name);
     serial_printf("[usbmsc] %s: detached\n", m->name);
     msc_device_count--;
     memset(m, 0, sizeof(*m));
+    io_unlock();
 }
 
 int usbmsc_device_count(void) {

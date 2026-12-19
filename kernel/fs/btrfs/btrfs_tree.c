@@ -183,6 +183,12 @@ static int verify_node_layout(const btrfs_node_t* node) {
     return 0;
 }
 
+int btrfs_verify_node(const btrfs_node_t* node) {
+    if (!node || !node->hdr) return -1;
+    if (btrfs_verify_node_checksum(node) != 0) return -1;
+    return verify_node_layout(node);
+}
+
 int btrfs_load_node(uint64_t bytenr, btrfs_node_t* out) {
     if (!out) return -1;
     btrfs_fs_t* fs = btrfs_get_fs();
@@ -225,8 +231,7 @@ int btrfs_load_node(uint64_t bytenr, btrfs_node_t* out) {
                       (unsigned long long)bytenr);
         return -1;
     }
-    if (btrfs_verify_node_checksum(out) != 0) return -1;
-    if (verify_node_layout(out) != 0) return -1;
+    if (btrfs_verify_node(out) != 0) return -1;
 
     node_cache[node_cache_next].bytenr = bytenr;
     memcpy(node_cache[node_cache_next].buf, out->buf, BTRFS_NODE_SIZE);

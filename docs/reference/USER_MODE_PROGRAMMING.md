@@ -683,7 +683,7 @@ make run-serial
 | --------- | -------- |
 | Dynamic linking | ❌ Not implemented |
 | Threads / pthreads | ❌ Not implemented |
-| `mmap` / `munmap` | ✅ Anonymous mappings via the six-argument ABI; file-backed `mmap` is unverified |
+| `mmap` / `munmap` | ✅ Anonymous mappings via the six-argument ABI; file-backed `MAP_SHARED` and `MAP_PRIVATE` with a fixed 32-region VMA table, grow-down mappings, and partial `munmap`/`mprotect` split/merge |
 | `select` / `poll` | ❌ Not implemented |
 | Networking | ❌ Not implemented |
 | Large file support (>4GB) | ❌ Limited by 32-bit size in some places |

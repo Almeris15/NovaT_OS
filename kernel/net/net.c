@@ -11,6 +11,7 @@
 #include <drivers/serial.h>
 #include <drivers/timer.h>
 #include <lib/string.h>
+#include <task/io_lock.h>
 
 #define ETH_HDR_LEN   14
 #define IPV4_HDR_LEN  20
@@ -365,6 +366,11 @@ static void net_handle_frame(const uint8_t* frame, uint16_t len) {
 
 void net_poll(void) {
     if (!net_initialized || !info.present || net_polling) return;
+    net_lock();
+    if (!net_initialized || !info.present || net_polling) {
+        net_unlock();
+        return;
+    }
     net_polling = 1;
     for (int i = 0; i < 64; i++) {
         uint16_t len = 0;
@@ -377,12 +383,17 @@ void net_poll(void) {
     info.tx_packets = e1000_tx_frames();
     info.rx_errors = e1000_rx_errors();
     info.tx_errors = e1000_tx_errors();
+    net_unlock();
 }
 
 int net_arp_resolve(uint32_t ip, uint8_t mac_out[NET_MAC_LEN],
                     uint32_t timeout_ms) {
     if (!net_initialized || !info.present) return -1;
-    if (arp_lookup(ip, mac_out) == 0) return 0;
+    net_lock();
+    if (arp_lookup(ip, mac_out) == 0) {
+        net_unlock();
+        return 0;
+    }
 
     uint8_t* frame = tx_frame;
     memset(frame, 0xFF, NET_MAC_LEN);
@@ -401,12 +412,19 @@ int net_arp_resolve(uint32_t ip, uint8_t mac_out[NET_MAC_LEN],
     write_be32(arp + 24, ip);
 
     __asm__ __volatile__("mfence" ::: "memory");
-    if (e1000_send(frame, ETH_HDR_LEN + ARP_PKT_LEN) != 0) return -1;
+    if (e1000_send(frame, ETH_HDR_LEN + ARP_PKT_LEN) != 0) {
+        net_unlock();
+        return -1;
+    }
+    net_unlock();
 
     uint64_t deadline = timer_get_ticks() + (timeout_ms + 9) / 10 + 1;
     while (timer_get_ticks() <= deadline) {
         net_poll();
-        if (arp_lookup(ip, mac_out) == 0) return 0;
+        net_lock();
+        int found = arp_lookup(ip, mac_out) == 0;
+        net_unlock();
+        if (found) return 0;
         timer_sleep_ms(1);
     }
     return -1;
@@ -417,14 +435,19 @@ int net_send_udp(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     if (!net_initialized || !info.present) return -1;
 
     if (ip_is_local(dst_ip)) {
+        net_lock();
         net_deliver_udp(0, info.ip, src_port, dst_port,
                         (const uint8_t*)payload, len);
+        net_unlock();
         return 0;
     }
 
     uint8_t mac[NET_MAC_LEN];
     if (net_arp_resolve(next_hop(dst_ip), mac, 2000) != 0) return -1;
-    return net_send_udp_to_mac(mac, dst_ip, dst_port, src_port, payload, len);
+    net_lock();
+    int rc = net_send_udp_to_mac(mac, dst_ip, dst_port, src_port, payload, len);
+    net_unlock();
+    return rc;
 }
 
 int net_ping(uint32_t dst_ip, uint32_t timeout_ms, uint32_t* rtt_ms) {
@@ -433,34 +456,44 @@ int net_ping(uint32_t dst_ip, uint32_t timeout_ms, uint32_t* rtt_ms) {
     uint8_t mac[NET_MAC_LEN];
     if (net_arp_resolve(next_hop(dst_ip), mac, timeout_ms) != 0) return -1;
 
-    ping_ident++;
-    ping_seq++;
-    ping_reply = 0;
-    ping_rtt_ticks = 0;
-
     uint8_t* icmp = icmp_build;
     uint16_t icmp_len = ICMP_HDR_LEN + 32;
+    uint32_t ident, seq;
+    net_lock();
+    ping_ident++;
+    ping_seq++;
+    ident = ping_ident;
+    seq = ping_seq;
+    ping_reply = 0;
+    ping_rtt_ticks = 0;
     icmp[0] = 8;
     icmp[1] = 0;
     write_be16(icmp + 2, 0);
-    write_be16(icmp + 4, ping_ident);
-    write_be16(icmp + 6, ping_seq);
+    write_be16(icmp + 4, (uint16_t)ident);
+    write_be16(icmp + 6, (uint16_t)seq);
     for (uint16_t i = 0; i < 32; i++) icmp[ICMP_HDR_LEN + i] = (uint8_t)i;
     write_be16(icmp + 2, csum_finish(csum_partial(0, icmp, icmp_len)));
 
     ping_sent_ticks = timer_get_ticks();
+    uint64_t sent_ticks = ping_sent_ticks;
     if (net_send_ipv4_to_mac(mac, info.ip, dst_ip, IP_PROTO_ICMP, icmp,
                              icmp_len) != 0) {
+        net_unlock();
         return -1;
     }
+    net_unlock();
 
-    uint64_t deadline = ping_sent_ticks + (timeout_ms + 9) / 10 + 1;
+    uint64_t deadline = sent_ticks + (timeout_ms + 9) / 10 + 1;
     while (timer_get_ticks() <= deadline) {
         net_poll();
+        net_lock();
         if (ping_reply) {
-            if (rtt_ms) *rtt_ms = (uint32_t)(ping_rtt_ticks * 10);
+            uint32_t rtt = (uint32_t)(ping_rtt_ticks * 10);
+            net_unlock();
+            if (rtt_ms) *rtt_ms = rtt;
             return 0;
         }
+        net_unlock();
         timer_sleep_ms(1);
     }
     return -1;
@@ -468,9 +501,11 @@ int net_ping(uint32_t dst_ip, uint32_t timeout_ms, uint32_t* rtt_ms) {
 
 int net_udp_register(uint16_t port, net_udp_handler_t handler) {
     if (!handler) return -1;
+    net_lock();
     for (int i = 0; i < NET_UDP_SERVICES; i++) {
         if (udp_services[i].handler && udp_services[i].port == port) {
             udp_services[i].handler = handler;
+            net_unlock();
             return 0;
         }
     }
@@ -478,20 +513,25 @@ int net_udp_register(uint16_t port, net_udp_handler_t handler) {
         if (!udp_services[i].handler) {
             udp_services[i].port = port;
             udp_services[i].handler = handler;
+            net_unlock();
             return 0;
         }
     }
+    net_unlock();
     return -1;
 }
 
 int net_udp_unregister(uint16_t port) {
+    net_lock();
     for (int i = 0; i < NET_UDP_SERVICES; i++) {
         if (udp_services[i].handler && udp_services[i].port == port) {
             udp_services[i].handler = 0;
             udp_services[i].port = 0;
+            net_unlock();
             return 0;
         }
     }
+    net_unlock();
     return -1;
 }
 
@@ -503,7 +543,10 @@ static void net_echo_handler(uint32_t src_ip, uint16_t src_port,
 }
 
 uint64_t net_udp_echo_count(void) {
-    return echo_count;
+    net_lock();
+    uint64_t v = echo_count;
+    net_unlock();
+    return v;
 }
 
 static void net_loopback_handler(uint32_t src_ip, uint16_t src_port,
@@ -526,18 +569,32 @@ int net_loopback_check(void) {
     }
 
     static const uint8_t message[8] = { 'l', 'o', 'o', 'p', 'b', 'a', 'c', 'k' };
+    net_lock();
     loopback_seen = 0;
     loopback_len = 0;
+    net_unlock();
     int rc = net_send_udp(info.ip, NET_LOOPBACK_TEST_PORT,
                           NET_LOOPBACK_SOURCE_PORT, message, sizeof(message));
     net_udp_unregister(NET_LOOPBACK_TEST_PORT);
 
-    if (rc != 0 || !loopback_seen || loopback_len != sizeof(message)) return -1;
-    return memcmp(loopback_data, message, sizeof(message)) == 0 ? 0 : -1;
+    net_lock();
+    int seen = loopback_seen;
+    uint16_t size = loopback_len;
+    uint8_t copy[128];
+    if (size > sizeof(copy)) size = sizeof(copy);
+    memcpy(copy, loopback_data, size);
+    net_unlock();
+    if (rc != 0 || !seen || size != sizeof(message)) return -1;
+    return memcmp(copy, message, sizeof(message)) == 0 ? 0 : -1;
 }
 
 int net_init(void) {
-    if (net_initialized) return info.present ? 0 : -1;
+    net_lock();
+    if (net_initialized) {
+        int present = info.present;
+        net_unlock();
+        return present ? 0 : -1;
+    }
     net_initialized = 1;
 
     memset(&info, 0, sizeof(info));
@@ -548,12 +605,14 @@ int net_init(void) {
     if (e1000_init() != 0) {
         info.present = 0;
         info.link_up = 0;
+        net_unlock();
         return -1;
     }
 
     const uint8_t* mac = e1000_mac();
     if (!mac) {
         info.present = 0;
+        net_unlock();
         return -1;
     }
     memcpy(info.mac, mac, NET_MAC_LEN);
@@ -577,19 +636,25 @@ int net_init(void) {
     net6_format_address(net6_gateway(), gw6_text, sizeof(gw6_text));
     serial_printf("[net] static IPv6 address=%s/64 gateway=%s\n",
                   ip6_text, gw6_text);
+    net_unlock();
     return 0;
 }
 
 int net_present(void) {
-    return info.present;
+    net_lock();
+    int present = info.present;
+    net_unlock();
+    return present;
 }
 
 const net_info_t* net_info(void) {
+    net_lock();
     info.link_up = info.present ? e1000_link_up() : 0;
     info.rx_packets = e1000_rx_frames();
     info.tx_packets = e1000_tx_frames();
     info.rx_errors = e1000_rx_errors();
     info.tx_errors = e1000_tx_errors();
+    net_unlock();
     return &info;
 }
 

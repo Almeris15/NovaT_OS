@@ -1014,6 +1014,9 @@ def expected_data(pattern: str) -> bytes:
         return pattern_bytes(11, 3, 8192)
     if pattern == "s4b":
         return pattern_bytes(13, 7, 12288)
+    if pattern in ("s4c1", "s4c2", "s4c3"):
+        chunks = int(pattern[-1])
+        return pattern_segment(19, 7, 0, chunks * 65536)
     raise ValueError(f"unknown data pattern {pattern}")
 
 
@@ -1446,7 +1449,8 @@ def main() -> int:
                         help="file name for --verify-data/--absent-data")
     parser.add_argument("--data-pattern",
                         choices=("a", "b", "final", "large", "staged",
-                                 "stagedprefix", "s4a", "s4b"),
+                                 "stagedprefix", "s4a", "s4b",
+                                 "s4c1", "s4c2", "s4c3"),
                         default="final",
                         help="expected content for --verify-data")
     parser.add_argument("--verify-text", metavar="IMAGE",

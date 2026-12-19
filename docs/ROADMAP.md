@@ -1,6 +1,6 @@
 # NovaT_OS Roadmap: Virtual Machines to Bare Metal
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-19
 
 This roadmap is organized as tracks rather than a single milestone sequence. The
 project now carries several committed workstreams at once (boot/platform, storage,
@@ -95,7 +95,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 8 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 extent-tree and mixed-block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; not mounted as root; the extent tree covers only the NovaT mixed chunk with one ref per extent; physical power loss unverified
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 8 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 extent-tree and mixed-block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 twelve-scenario durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; read-only host walk via `make btrfs-fsck`; not mounted as root; the extent tree covers only the NovaT mixed chunk with one ref per extent; physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
@@ -258,12 +258,14 @@ Parallel work:
 | G1c Interrupts and timers | `make interrupt-test` | Active | Exception diagnostics, spurious IRQ7/IRQ15, keyboard end-to-end, 60 s timer stress on the PIT (`pc`) and LAPIC (`q35`) profiles |
 | G2 UEFI boot | `make uefi-smoke-test` | Active | OVMF removable-media shell |
 | G3 Loader faults | `make bootloader-test`, `make uefi-map-test` | Active | Short read, undersized disk, bad signature, malformed maps, oversized image, reserved overlap, low memory |
-| G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, mmap, pipes, signals |
+| G4 User mode | `make test` | Active | Ring 3, fork/CoW, demand paging, VMA split/merge, file-backed `MAP_PRIVATE`, pipes, signals |
+| G4b Concurrency and error paths | `make concurrency-test` | Active | Concurrent AHCI/cache/USB-MSC/UDP/ICMP traffic with USB HID keyboard polling, watchdog progress, counter checks, and unchanged fixtures |
 | G5 Storage read | `make storage-test`, `make storage-absent-test` | Active | Raw fixture read/write through ATA PIO, bus-master DMA and AHCI, multi-chunk transfers, and block-cache assertions on `pc` and `q35`; boot with storage absent |
-| G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, and corrupt/unsupported rejection without panic |
+| G5b Btrfs read path | `make btrfs-test` | Active | Real-format Btrfs fixture mount, chunk mapping, root/FS/csum trees, metadata and data checksum verification, `ls`/`cat`/`stat` over the VFS, parser fuzzing, and corrupt/unsupported rejection without panic |
 | G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
 | G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, host-side data/checksum and extent-tree verification on a disposable writable fixture |
-| G6 Storage durability | `make storage-crash-test` | Active | Create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, and superblock/data/tree corruption rejection |
+| G5e Btrfs host diagnostic | `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` | Active | Read-only filesystem/checksum/extent-tree and allocator walk; the same verifier runs inside G5c/G5d/G6 |
+| G6 Storage durability | `make storage-crash-test` | Active | Twelve-scenario create/update/reboot, pre/post-commit interruption, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and superblock/data/tree corruption rejection |
 | G7 Hardware | Manual, logged | Deferred | Optional physical-machine evidence; not required for VM releases |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
 | G8b TPM driver | `make tpm-test` | Active | Non-fatal no-TPM boot; TIS and CRB PCR read/extend and GetRandom against `swtpm` |
@@ -276,19 +278,22 @@ Parallel work:
 | G15 VM release/install workflow | `make vm-release-test` | Active | QEMU q35/OVMF/TCG release bundle, separate raw boot and `/persist` data disks, manifest verification, safe host-managed install/upgrade/rollback, and complete stopped-VM backup/restore |
 | G16 Usable console userland | `make vm-userland-test` | Active | Editor create/open/edit/save, `fileutil` metadata listing (default `/persist`), copy/move/remove, shell file management, cold-boot persistence, injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, shell recovery after a faulting user image, and missing/rejected/non-writable-volume recovery |
 
-CI runs G0-G4, G1b/G1c, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G11-G16, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G4b, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G11-G16, and the K2b phase-2 USB
 input/enumeration baseline on every push to `main` and every pull request: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-`make scheduler-test`, `make storage-test`, `make storage-absent-test`,
-`make btrfs-test`, `make btrfs-trans-test`,
+`make scheduler-test`, `make concurrency-test`, `make storage-test`,
+`make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`,
 `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
 `make tpm-test`, `make measured-boot-test`, `make usb-test`,
 `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`,
 `make vm-network-test`, `make u1-test`, `make vm-userland-test`,
 `make vm-release-test`,
-and `make secureboot-test`.
-G11 and G12 became CI jobs on 2026-12-15; their acceptance coverage is current.
+and `make secureboot-test`. The host-side `make btrfs-fsck` walk is not a
+separate CI job; the Btrfs transaction/data/crash gates run the same verifier
+against their images.
+G11 and G12 became CI jobs on 2026-12-15, and `make concurrency-test` joined
+the matrix on 2026-12-19; their acceptance coverage is current.
 `make check` runs the same matrix locally in one command (`CHECK_TARGETS`
 selects a subset). Pushing a `v*` tag also runs the full matrix; the `release`
 job publishes `os.img`, `kernel.elf`, the kernel binaries, and `versions.txt`
@@ -303,7 +308,7 @@ only when `build` and every `test` job pass.
 | test-qemu-bios | G1, G4 | Shell readiness, fork/CoW, demand paging, pipes, signals | BIOS shell timeout or a user-mode regression |
 | user-launch-u0 | U0 | `PATH` resolution, rejected-ELF survival | Packaged launch fails or the shell dies after a bad image |
 | test-q35-uefi | G2 | OVMF removable-media boot, framebuffer console | OVMF boot failure or missing console |
-| acpi-fixtures | G1b | RSDP/RSDT/XSDT/MADT/TPM2/HPET parsing, malformed rejection | A malformed table is accepted or the parser faults |
+| acpi-fixtures | G1b | RSDP/RSDT/XSDT/MADT/TPM2/HPET parsing, malformed rejection, deterministic mutation fuzz loop | A malformed or mutated table is accepted, the parser faults, or a fuzz mutation hangs/crashes |
 | platform-discovery | G1b | LAPIC/I/O APIC reporting, PCI completeness on `pc` and `q35` | Discovery incomplete or PCI device missing |
 | interrupt-timers | G1c | Exception diagnostics, spurious IRQ7/IRQ15, injected keyboard, 60 s timer stress | Fatal exception, interrupt storm, or timer regression |
 | u1-dynamic-link | U1 | ET_DYN relocations, `PT_INTERP`, `dlopen`/`dlsym`, `MAP_SHARED` | Dynamic-link or shared-mapping regression |
@@ -311,14 +316,15 @@ only when `build` and every `test` job pass.
 | bootloader-stress | G3 (all fault cases) | Short reads, signature validation | Image too large, missing sectors |
 | storage-io-test | G5 (read/write) | Cache semantics, multi-chunk transfers | Block I/O errors on fixture |
 | storage-absent-boot | G5 (absence) | Optional-storage boot path | Shell does not start with no block device |
-| btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat` | Mount, read, checksum, or rejection path fails |
+| btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat`, parser fuzzing | Mount, read, checksum, fuzz, or rejection path fails |
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
-| btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence | Old state is lost before commit, replay/content/checksum verification fails |
-| storage-crash-test | G6 | Create/update/reboot cycle, pre/post-commit interruption, torn-header fallback, corrupt superblock/data/tree rejection | Persistence, recovery, or safe rejection diverges from the documented behavior |
+| btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence, host fsck walk | Old state is lost before commit, replay/content/checksum verification fails |
+| storage-crash-test | G6 | Twelve scenarios: create/update/reboot, pre/post-commit interruption, torn header, ENOSPC/OOM, multi-chunk interruption, corrupt superblock/data/tree rejection, host fsck walk | Persistence, recovery, or safe rejection diverges from the documented behavior |
 | tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
 | measured-boot-test | G9 | OVMF firmware log, loader PCR 4, kernel PCR 8, sysfs shell dump, fresh-state PCR reproducibility | Event ordering, PCR extension/readback, shell dump, or reproducibility fails |
-| memory-fault-inject | G4/K0 | Guard page, OOM handling, NX violations, heap failure injection, post-OOM reclamation, shell survival | Fault injection suite fails |
-| scheduler-deadlines | K1 | Sleep deadlines, preemption fairness, timer stress | Deadline or fairness regression, or a stall |
+| memory-fault-inject | G4/K0 | Guard page, OOM handling, NX violations, VMA/`MAP_PRIVATE` behavior, heap accounting/canary, VFS/pipe/exec failure injection, post-OOM reclamation, shell survival | Fault injection or accounting check fails |
+| scheduler-deadlines | K1 | PIT and LAPIC profiles, picker/deadline checks, mutex/semaphore contention, sleep ordering, priority under load, 60 s soak with keyboard/storage, watchdog | Deadline, fairness, contention, watchdog, or soak regression |
+| concurrency-error-paths | G4b | Concurrent AHCI/cache/USB-MSC/network traffic, USB HID polling, UDP echo, counter integrity, watchdog, fixture hashes | A worker stalls, counters drift, an IRQ is lost, or a fixture changes |
 | usb-xhci | G10 | Controller bring-up, hub/root-port enumeration, HID input, BOT/SCSI I/O, hotplug | Enumeration, input, storage, or fixture-integrity failure |
 | secureboot-signature | G8 | Loader verification, OVMF key enrollment | Signed image rejected or invalid signature accepted |
 | vm-lifecycle | G11 | Guest-initiated reboot/shutdown and optional-device absence on supported QEMU profiles | Guest hangs, fails to reset/terminate as expected, or optional-device absence prevents shell readiness |
@@ -400,50 +406,110 @@ archived.
 
 ### F1 — Reliability and correctness
 
-**State:** Planned. This phase closes the largest remaining correctness gaps in
-the kernel rather than adding features.
+**State:** Implemented 2026-12-18/19, starting from F0 `59b74c2`. The phase closes
+the largest remaining correctness gaps in the kernel rather than adding
+features. The full gate matrix is run by `make check`; the F1 additions are
+`make scheduler-test` (PIT and LAPIC, contention and soak), `make
+concurrency-test`, the expanded `make memory-test`, `make btrfs-fsck`, the
+twelve-scenario `make storage-crash-test`, and the parser-fuzz cases in `make
+acpi-test`/`make btrfs-test`.
 
 Scheduler and synchronization:
 
-- [ ] Add mutex/semaphore contention stress, sleep/wakeup ordering, and
-  priority selection under load.
-- [ ] Run a 60 s soak with IRQ0, keyboard input, and storage I/O active.
-- [ ] Audit preemption boundaries and blocking syscalls; fix every path that can
-  sleep with a lock held.
-- [ ] Extend `make scheduler-test` to both the PIT (`pc`) and LAPIC (`q35`)
+- [x] Add mutex/semaphore contention stress, sleep/wakeup ordering, and
+  priority selection under load. `make scheduler-test` adds pre-scheduler
+  picker/deadline checks, post-scheduler recursive-mutex and semaphore
+  contention, tick-ordered sleep wakeup, priority selection under load, and
+  storage reads during the soak. Voluntary `sys_yield()` now permits switching
+  to a lower-priority task; timer preemption keeps the priority guard.
+- [x] Run a 60 s soak with IRQ0, keyboard input, and storage I/O active.
+  `SCHEDULER_STRESS_SECONDS` defaults to 60 and the harness injects `help`
+  through the monitor; the watchdog is armed and reports a forced diagnostic
+  before the soak, then disarms on success or failure.
+- [x] Audit preemption boundaries and blocking syscalls; fix every path that can
+  sleep with a lock held. Block, cache, ATA, AHCI, xHCI, and USB-MSC entry
+  points share one recursive I/O mutex; `net.c`, `ipv6.c`, and `e1000.c` share a
+  separate recursive network mutex. ARP/ICMP polling releases the network mutex
+  before `timer_sleep_ms`, so no polling loop sleeps with it held. Recursive
+  waiter handoff clears `owner`/`depth` so a woken waiter re-acquires at depth
+  one.
+- [x] Extend `make scheduler-test` to both the PIT (`pc`) and LAPIC (`q35`)
   profiles and keep it a CI gate.
 
 Memory and fault handling:
 
-- [ ] Implement real VMA policy: arbitrary grow-down mappings, split/merge on
-  partial `munmap`, and file-backed `MAP_PRIVATE`.
-- [ ] Decide and document the kernel page-table exhaustion policy (panic or
-  recoverable), then test the chosen behavior.
-- [ ] Add heap fragmentation/leak accounting and a debug-build heap canary.
-- [ ] Extend `make memory-test` with ENOMEM injection at VFS open/read, pipe
-  creation, and the exec path.
+- [x] Implement real VMA policy: arbitrary grow-down mappings, split/merge on
+  partial `munmap`, and file-backed `MAP_PRIVATE`. Each task carries a fixed
+  32-region VMA table (no heap allocation); grow-down faults allocate zeroed
+  pages, partial `munmap`/`mprotect` split and coalesce regions, and private
+  file mappings receive private copies that never write back. `make test`
+  exercises the ring-3 markers.
+- [x] Decide and document the kernel page-table exhaustion policy (panic or
+  recoverable), then test the chosen behavior. User-facing page-table
+  construction failures are recoverable: `vmm_map_page` releases newly
+  allocated PDPT/PD frames and returns an error, and callers propagate the
+  failure (including `SIGBUS` on a user fault). Structural page-table
+  corruption still panics by design. `kernel/mm/memtest.c` verifies the policy
+  with deterministic `paging_test_fail_after()` injections and checks that no
+  frame leaks.
+- [x] Add heap fragmentation/leak accounting and a debug-build heap canary.
+  `heap_get_stats_ex()` tracks live blocks/bytes, free blocks, and the largest
+  free block; `heap_check_integrity()` and the canary run under `DEBUG_BUILD`
+  or `MEMORY_TEST`, and `make memory-test` requires both accounting and canary
+  detection markers.
+- [x] Extend `make memory-test` with ENOMEM injection at VFS open/read, pipe
+  creation, and the exec path. The kernel self-test injects `fail_after` at
+  `task_create`, the task stack, a memfs write, the ELF image read, VFS
+  open/read, pipe creation, and exec loading, and requires clean errors plus
+  unchanged heap accounting.
 
 Filesystem durability:
 
-- [ ] Promote the host `--verify-extents` walk into a first-class
+- [x] Promote the host `--verify-extents` walk into a first-class
   `make btrfs-fsck` diagnostic and reuse it in recovery instructions.
-- [ ] Add parser fuzzing for Btrfs and ACPI and keep every malformed fixture as
-  a regression case.
-- [ ] Extend the crash matrix: a multi-chunk write interrupted at each chunk,
+  `scripts/shell/btrfs-fsck.sh` wraps the read-only filesystem/checksum/extent
+  and allocator walk; `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` is documented
+  in the recovery procedure and the mutation/data/crash gates use the same
+  verifier.
+- [x] Add parser fuzzing for Btrfs and ACPI and keep every malformed fixture as
+  a regression case. The ACPI host test runs a deterministic mutation loop over
+  RSDP/table parsing; `BTRFS_TEST` mutates node headers/items and requires every
+  mutation to be accepted or rejected cleanly. The existing malformed
+  superblock, feature, node, and data fixtures remain required cases.
+- [x] Extend the crash matrix: a multi-chunk write interrupted at each chunk,
   unlink under ENOSPC, truncate during OOM, and replay after each.
-- [ ] Audit EIO/ENOSPC/ENOMEM returns so files stay consistent and the shell
-  survives every failure path.
+  `make storage-crash-test` now runs twelve scenarios: the original seven plus
+  unlink/create under ENOSPC, truncate under OOM, and a three-chunk write
+  interrupted after chunk 1, 2, or 3, each followed by replay and verification.
+- [x] Audit EIO/ENOSPC/ENOMEM returns so files stay consistent and the shell
+  survives every failure path. The crash matrix, `make memory-test`, and
+  `make vm-userland-test` cover ENOSPC/OOM/device-I/O failures; failed
+  mutations roll the allocator back and leave the previous generation mounted,
+  and the shell answers after each injected fault.
 
 Concurrency and error paths:
 
-- [ ] Run storage, USB, networking, and keyboard concurrently and require no
-  lost IRQs, hangs, or counter drift.
-- [ ] Add a watchdog/diagnostic dump on stall.
-- [ ] Audit `ioctl`, DevFS stubs, and syscall argument validation.
+- [x] Run storage, USB, networking, and keyboard concurrently and require no
+  lost IRQs, hangs, or counter drift. `make concurrency-test` boots `q35` with
+  AHCI, xHCI (hub/HID/mass storage), and e1000; separate kernel workers drive
+  storage, cache, USB-MSC, UDP echo, and ICMP while the shell polls USB HID
+  input and the host injects `help` twice plus UDP echo traffic. The gate
+  requires all workers to finish, the fixture hashes to stay unchanged, the
+  echo/ping counters to advance, and the e1000 error counters not to move.
+- [x] Add a watchdog/diagnostic dump on stall. `kernel/task/watchdog.c` arms a
+  progress watchdog, prints the current task/phase and a forced diagnostic on
+  a stall, and is exercised by `make scheduler-test` and
+  `make concurrency-test`.
+- [x] Audit `ioctl`, DevFS stubs, and syscall argument validation. `SYS_IOCTL`
+  validates the descriptor and implements `TIOCGWINSZ` for tty descriptors;
+  `madvise`, `futex`, `access`, `setpgid`, `fsync`, `pipe`, and `mmap` validate
+  arguments and reject bad pointers/flags; DevFS entropy, `/dev/random`, and
+  `/dev/fb` were hardened. Ring-3 regression markers cover the new paths.
 
 **Acceptance:** scheduler/sync gate green under stress on `pc` and `q35`; no
 unchecked allocation on any tested syscall path; the expanded crash matrix and
-fsck walk stay green; the shell survives every injected fault.
+fsck walk stay green; the shell survives every injected fault. The acceptance
+evidence is the full `make check` matrix (see `docs/STATUS_MATRIX.md`).
 
 ### F2 — Usability and userland
 
@@ -989,11 +1055,13 @@ per extent; the SYSTEM chunk is untracked.
 ### S4 — Durability
 
 **State:** Implemented and covered by `make storage-crash-test` (G6). The gate
-drives seven scenarios over disposable `NVTALLOC` fixtures, selecting the
+drives twelve scenarios over disposable `NVTALLOC` fixtures, selecting the
 scenario and boot phase through a control block in the fixture's reserved
 pre-journal area (0x1F000). The host kills QEMU at each injected interruption and
 independently verifies the on-disk trees, extent tree, journal state, data
-checksums, and superblock generation between boots.
+checksums, and superblock generation between boots. F1 added the ENOSPC, OOM,
+and multi-chunk interruption cases and reuses the read-only `make btrfs-fsck`
+walk.
 
 - [x] create/read/update/reboot cycle: three cold boots create pattern A, read it
   back and update to pattern B, then read B after another reboot.
@@ -1001,6 +1069,12 @@ checksums, and superblock generation between boots.
   header (the previous committed data survives), interrupt after it (the next
   mount replays the update), and tear the newest header (mount falls back to the
   previous applied commit).
+- [x] Error-path matrix: unlink/create under ENOSPC and truncate under OOM must
+  fail cleanly, preserve the previous file state, and remain replayable after a
+  reboot.
+- [x] Multi-chunk write interruption: a three-chunk write is stopped after chunk
+  1, 2, or 3; the next mount must replay the committed prefix and verify every
+  surviving byte and checksum.
 - [x] Corruption detection and a documented recovery strategy: a corrupt
   superblock or metadata tree block is rejected at mount with diagnostics, and a
   corrupt data block fails its BLAKE2b checksum on read while unrelated files
@@ -1016,7 +1090,8 @@ by this gate.
 
 **Limits:** The matrix runs under QEMU/TCG with host-side process kills rather
 than a physical power cut; the control block is a test device outside the on-disk
-format; and the journal is not a Btrfs log tree.
+format; and the journal is not a Btrfs log tree. The fsck diagnostic is read-only:
+there is no repair path.
 
 ### S5 — Persistent VM storage groundwork
 
@@ -1074,9 +1149,10 @@ newer-format media.
 - **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
 - **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
 - **Data path:** `btrfs_data.c` rewrites a file's 4 KiB data blocks with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
-- **Durability matrix:** `make storage-crash-test` interrupts a real data transaction before and after the COMMITTED header, tears the newest header, and corrupts the superblock, metadata, and data blocks; the host verifies the surviving on-disk state and the kernel verifies recovery or safe rejection on reboot
+- **Durability matrix:** `make storage-crash-test` runs twelve scenarios: create/update/reboot, interruption before and after the COMMITTED header, torn-header fallback, unlink/create under ENOSPC, truncate under OOM, a three-chunk write stopped after each chunk, and corrupt superblock/metadata/data rejection. The host verifies the surviving on-disk state and the kernel verifies recovery or safe rejection on reboot
+- **Host diagnostic:** `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only filesystem/checksum/extent-tree and allocator walk used by the mutation, data, and crash gates; it reports and never modifies the image
 - **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
-- **Metadata consistency:** Checksums verify data integrity but cannot repair corrupted trees
+- **Metadata consistency:** Checksums verify data integrity and the fsck walk detects tree/extent disagreement, but there is no repair path
 
 #### Durability Follow-up (Hardware)
 
@@ -1094,8 +1170,12 @@ newer-format media.
   commit point, plus torn-header fallback; scenarios 2-4).
 - [x] Corrupt image and verify safe rejection with diagnostic output (superblock,
   metadata tree, and data checksum; scenarios 5-7).
-- [x] Document recovery procedure in release notes (see below and
-  [`reference/BTRFS_ONDISK_FORMAT.md`](reference/BTRFS_ONDISK_FORMAT.md) §12).
+- [x] Exercise error paths and multi-chunk interruption: unlink/create under
+  ENOSPC, truncate under OOM, and a three-chunk write stopped after each chunk,
+  with replay and content verification (scenarios 8-12).
+- [x] Document recovery procedure and the read-only `make btrfs-fsck` diagnostic
+  (see below and
+  [`reference/BTRFS_ONDISK_FORMAT.md`](reference/BTRFS_ONDISK_FORMAT.md) §12-13).
 
 #### Recovery Procedure
 
@@ -1111,8 +1191,10 @@ newer-format media.
    sector are returned; unrelated files remain accessible.
 5. Blocks freed by a transaction are not reused until the commit point is
    durable, so an interrupted transaction leaves the previous generation intact.
-6. There is no fsck or repair path. Copy the diagnostic output and the image for
-   offline analysis; do not mount a rejected image read-write.
+6. Run `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` for a read-only host-side
+   filesystem/checksum/extent-tree and allocator walk. It reports disagreement
+   but does not repair; copy the diagnostic output and the image for offline
+   analysis, and do not mount a rejected image read-write.
 
 ## U — Userland
 
@@ -1153,7 +1235,8 @@ compatibility.
   TLS, `TEXTREL`, and unsupported relocation types are rejected.
 - [x] Implement file-backed `MAP_SHARED` semantics and test shared mappings.
   Shared frames are keyed by file path and page offset; `msync` and `munmap`
-  write mappings back. `MAP_PRIVATE` file mappings are not implemented.
+  write mappings back. File-backed `MAP_PRIVATE` private-copy mappings were
+  later added and are tested by `make test`.
 - [x] Integrate `PT_INTERP` with `/bin/ld.so`, and implement/test `dlopen`,
   `dlsym`, and `dlclose`.
 
@@ -1461,16 +1544,23 @@ that do not yet have a phase or have just been closed.
 - Release-tool format drift: `vm-release.py` now requires `NVTALLOC` version 2,
   matching `BTRFS_ALLOC_VERSION`.
 
+**Closed in F1 (2026-12-18/19):**
+
+- Deadline-based `task_sleep_ms()`: `make scheduler-test` now asserts the
+  deadline directly, including tick-ordered wakeups and the stress soak.
+- The extent verifier is a first-class read-only
+  `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` diagnostic.
+- VMA split/merge, grow-down mappings, file-backed `MAP_PRIVATE`, heap
+  accounting/canary, ENOMEM injections, parser fuzzing, and the twelve-scenario
+  crash matrix are covered by the named gates.
+
 **Pending work:**
 
-- Deadline-based `task_sleep_ms()` (K1): implemented, but its acceptance test
-  still needs to assert the deadline directly (F1).
 - Map the P1 framebuffer record through the VMM direct-map alias instead of a
-  huge-page overlay (P2 edge case, F1).
+  huge-page overlay (P2 edge case; not scheduled).
 - Fix the H0/H1 hardware matrix: document recovery paths and firmware settings
   per machine (blocked on H0 acceptance; optional research).
 - Update decision-log entries with timestamps and change IDs for the audit trail.
-- Promote the extent verifier to a first-class `make btrfs-fsck` (F1).
 
 **Documentation drift:**
 
@@ -1549,9 +1639,12 @@ only 64 MiB.
 
 Verified: `make memory-test` at 64 MiB and 32 MiB with allocator, injection,
 ring-3, reclamation, CoW-OOM, and shell-survival markers; `make test` also
-passes. Not covered: kernel page-table exhaustion still panics by design; there
-is no OOM killer, per-task reserve, or swapping; 32 MiB is a tighter gate than
-the 24 MiB boot-contract floor.
+passes. Later F1 work added heap accounting/canary checks, VFS open/read, pipe
+creation, and exec injection, and made user-facing page-table construction
+allocation failures recoverable (with a deterministic no-frame-leak test); see
+the F1 section above. Not covered: no OOM killer, per-task reserve, or swapping;
+32 MiB is a tighter gate than the 24 MiB boot-contract floor; structural
+page-table corruption still panics.
 
 ### C — Reproducible apt inputs
 
@@ -1613,7 +1706,7 @@ of truth for what is implemented and tested.
 | 2026-12-06 | Set the committed target to VM-only and proposed a staged VM usability plan: G11 lifecycle, S5/G12 as a persistent-system-disk goal, P5 clock/time (G13), and G14 networking after device/protocol selection. H0/H1 physical validation is optional research, not a VM release dependency. The later G12 implementation did not deliver a persistent system root; see the 2026-12-08 completion entry. |
 | 2026-12-06 | Expanded the proposed VM usability plan: the initial G12 target included boot-to-root, user-mode startup, recovery-shell behavior, and upgrade/rollback data preservation; added G15 image install/release/backup workflow, G16 shell-centered userland tools, T3 security-boundary decision, and R3 GUI feasibility research. These G12 items were planned acceptance, not completed behavior; the 2026-12-08 entry records the implemented `/persist` data-volume scope. GUI and runtime security mechanisms remain uncommitted pending explicit scope/threat decisions. |
 | 2026-12-06 | Added planned G11 VM lifecycle basics: guest reboot/shutdown and successful shell startup when optional storage, TPM, or framebuffer devices are absent. At the time this plan was recorded, the dedicated `make vm-lifecycle-test` target was not yet available; it was later implemented and remains outside CI. This is VM-focused scope, not a physical-laptop support claim. |
-| 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. |
+| 2026-12-06 | Completed S4/G6 with `make storage-crash-test`: the kernel selects one of seven scenarios and a boot phase from a control block in the fixture's reserved pre-journal area (0x1F000), and the host kills QEMU at each interruption point and re-checks the image between boots. Scenarios cover the create/read/update/reboot cycle; interruption before the COMMITTED header (previous data survives, no replay); interruption after it (next mount replays); a torn newest header (fallback to the previous applied commit); and safe rejection of a corrupt superblock, data block, or metadata tree block with diagnostics. The crash hook writes and syncs journal entries before stopping, and corrupt-data detection relies on the existing BLAKE2b `EXTENT_CSUM` check. Physical-media writes remain gated by the `NVTALLOC` state block, so standard and physical images stay read-only; hardware power-loss validation stays under H0/H1. (F1 later expanded the matrix to twelve scenarios, adding ENOSPC/OOM, multi-chunk interruption, and the read-only `make btrfs-fsck` walk.) |
 | 2026-12-06 | Completed T2/G9 for UEFI/OVMF: loader measures the authenticated kernel into PCR 4, the kernel extends PCR 8 and appends the TCG2 event, and the shell/serial expose a bounded log; fresh-state PCR reproducibility is tested with swtpm. BIOS and physical firmware remain unverified. |
 | 2026-12-05 | Completed S3 with a bounded read-modify-write data path: `btrfs_data.c` reads the current file back through the verified read path, merges the new bytes, allocates 4 KiB data blocks, writes each block to the journal, hashes it with BLAKE2b-256, and adds `EXTENT_CSUM` items; `btrfs_mutate.c` now also rebuilds the checksum tree, prunes checksums for freed data ranges, and updates both FS and checksum root items in one transaction. The journal commit point orders data blocks, checksum tree, filesystem tree, root tree, superblock, and allocator state; a crash before it leaves the previous file intact, a crash after it is replayed before the next mount. `fsync`/`sync` is a durability barrier because writes commit synchronously. Added `make btrfs-data-test`: three boots (write/fsync/crash-point, replay/append/truncate/remount, final cold boot), a host-side data/checksum walk, and allocator/generation checks. Writes are bounded to 128 KiB per file (32 data blocks); the extent tree is still not updated. |
 | 2026-12-04 | Completed S2 with a rebuild strategy: the mutation path collects a tree's items in key order, applies insert/replace/delete in memory, repacks leaves and internal nodes bottom-up with greedy packing (splits and merges), CoW-allocates and journals every new block, and only then swaps the FS/root-tree roots and superblock. A failed transaction rolls back the allocator so the previous generation stays mounted. Allocation state is a NovaT `NVTALLOC` block in the mixed chunk (cursor, persisted free list, `next_inode`, `next_dir_index`), so only images carrying it mount read-write. S2 is metadata-only: data writes, extent-tree updates, and checksum-tree pruning remain S3. |
@@ -1646,6 +1739,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-19 | Completed F1 (reliability and correctness). Scheduler/sync: `make scheduler-test` now runs PIT (`pc`) and LAPIC (`q35`), picker/deadline assertions, recursive-mutex and semaphore contention, tick-ordered sleep wakeups, priority under load, storage reads, a 60 s soak with monitor-injected keyboard input, and the stall watchdog. Added one recursive I/O mutex shared by block/cache/ATA/AHCI/xHCI/USB-MSC and a separate recursive network mutex released before polling sleeps. Memory: per-task VMA table with grow-down faults, partial `munmap`/`mprotect` split/merge, file-backed `MAP_PRIVATE`, recoverable user page-table allocation failures, heap accounting/canary checks, and ENOMEM injection at VFS open/read, pipe creation, and exec. Durability: `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the read-only verifier, Btrfs/ACPI parsers have deterministic mutation fuzzing, and `make storage-crash-test` expands to twelve scenarios (ENOSPC unlink/create, OOM truncate, and three-chunk interruption at each chunk). Concurrency: `make concurrency-test` drives AHCI/cache/USB-MSC/UDP/ICMP concurrently with USB HID polling, watchdog progress, counter checks, and unchanged fixtures. Ring-3 regression markers cover `ioctl`/DevFS/syscall argument validation. Test profiles whose gates need no packaged programs keep only `u0test`/their required binary to stay under the BIOS 512 KiB staging window. |
 | 2026-12-15 | Added the F refinement track (F0-F5) and its sequencing table, and folded the completed A/B/C workstreams into [Completed work plans and evidence](#completed-work-plans-and-evidence-abc) so this roadmap is the single planning document; `docs/plans/NEXT_WORK.md` is removed. Completed F0: `make check` aggregate target, G11/G12/scheduler/storage-absent CI jobs, root `RELEASE.md`, the `NVTALLOC` version-2 fix in the release tooling, and the scheduler-profile archive trim that keeps the `SCHEDULER_TEST` image below the BIOS staging window. The changed gates were rerun on 2026-12-15. The baseline tag remains pending a green `main` run. |
 | 2026-12-12 | Completed the P0 reproducibility item: apt installs now resolve from a dated Ubuntu snapshot pinned by `UBUNTU_SNAPSHOT`, the stamp is recorded in the image and in `toolchain.lock`, and a weekly no-cache CI workflow verifies the lock. P0 is fully checked; byte-identical kernel artifacts remain out of scope. |
 | 2026-12-09 | Decided T3 and added `docs/reference/SECURITY_MODEL.md`: the supported release is an offline, single-user VM with a trusted console. The document records the decision, assets, trust boundaries, what the guest does and does not protect, operating assumptions, explicitly out-of-scope features, and proposed gates G17–G19. Updated the T3 checklist/acceptance, personal-use guidance, security indicator, deferred-feature tracking, and status matrix. No runtime control or gate claim is added. |

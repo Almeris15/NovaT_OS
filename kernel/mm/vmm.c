@@ -761,6 +761,55 @@ void vmm_page_fault_handler(uint64_t error_code, uint64_t faulting_addr) {
         serial_puts("\r\n");
     }
     
+    /* Demand-map user pages covered by a VMA (for example a grow-down
+     * region, or a hole left after explicit region expansion). Then fall
+     * through to the fixed task stack policy for addresses outside any VMA. */
+    if (!(error_code & 0x1) && (error_code & 0x4) &&
+        faulting_addr < 0x0000800000000000ULL) {
+        task_t* task = task_current();
+        uint64_t page_addr = faulting_addr & ~0xFFFULL;
+        if (task && task->ring == 3 && page_addr < faulting_addr + 0x1000) {
+            vma_t* vma = vma_find(&task->vmas, page_addr);
+            if (!vma) {
+                vma_t* grow = vma_find_growdown(&task->vmas, page_addr);
+                if (grow &&
+                    vma_expand_down(&task->vmas, grow, page_addr) == 0) {
+                    vma = grow;
+                    serial_printf("[vmm] Grow-down mapping extended to 0x%lx\n",
+                                  (unsigned long)page_addr);
+                }
+            }
+            if (vma) {
+                if (((error_code & 0x2) && !(vma->prot & PROT_WRITE)) ||
+                    ((error_code & 0x10) && !(vma->prot & PROT_EXEC))) {
+                    terminate_user_memory_fault(SIGSEGV,
+                        "[vmm] VMA permission fault\n");
+                }
+                if (oom_check_frames(1) != OOM_OK) {
+                    terminate_user_memory_fault(SIGBUS,
+                        "[vmm] System out of physical frames for VMA page\n");
+                }
+                uint64_t paddr = paging_alloc_frame();
+                if (!paddr) {
+                    terminate_user_memory_fault(SIGBUS,
+                        "[vmm] VMA page allocation exhausted memory\n");
+                }
+                uint64_t flags = PTE_PRESENT | PTE_USER;
+                if (vma->prot & PROT_WRITE) flags |= PTE_WRITE;
+                if (!(vma->prot & PROT_EXEC)) flags |= PAGE_NX;
+                if (vmm_map_page(&pt_wrapper, page_addr, paddr, flags) != 0) {
+                    if (paging_free_frame(paddr) != 0) {
+                        serial_puts("[vmm] Failed to release frame after VMA map failure\n");
+                    }
+                    terminate_user_memory_fault(SIGBUS,
+                        "[vmm] Failed to map VMA page\n");
+                }
+                memset((void*)page_addr, 0, 4096);
+                return;
+            }
+        }
+    }
+
     /* Demand-map only user stack pages inside the task's declared stack range.
      * Arbitrary absent user addresses are faults, not implicit mappings. */
     if (!(error_code & 0x1) && (error_code & 0x4) &&

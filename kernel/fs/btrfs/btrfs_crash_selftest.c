@@ -38,11 +38,17 @@
 #define S4_SCENARIO_BAD_SUPERBLOCK  5u
 #define S4_SCENARIO_BAD_DATA        6u
 #define S4_SCENARIO_BAD_TREE        7u
+#define S4_SCENARIO_ENOSPC_UNLINK   8u
+#define S4_SCENARIO_TRUNCATE_OOM    9u
+#define S4_SCENARIO_MULTI_CHUNK     10u
+#define S4_MULTI_CHUNK_BYTES        65536u
+#define S4_MULTI_CHUNKS             3u
 
 #define S4_CONTROL_MAGIC "NVTS4CTL"
 #define S4_CONTROL_OFFSET 0x1F000ULL
 
 extern void btrfs_data_crash_set_commit_mode(int mode);
+extern void btrfs_data_crash_set_chunk(int chunk);
 
 typedef struct {
     uint8_t magic[8];
@@ -56,6 +62,7 @@ static int s4_failures;
 static char s4_device[BLOCK_NAME_MAX];
 static uint8_t s4_read_buf[S4_BUF_SIZE];
 static uint8_t s4_expect_buf[S4_BUF_SIZE];
+static uint8_t s4_multi_buf[S4_MULTI_CHUNK_BYTES];
 
 static void s4_result(const char* name, int ok) {
     serial_printf("[btrfs-storage-crash-test] %s %s\n", name,
@@ -343,6 +350,163 @@ static void s4_bad_tree(void) {
     s4_result("filesystem not mounted", btrfs_fs.mounted == 0);
 }
 
+/* Scenario 8: a full allocator must reject unlink/create without changing the
+ * visible tree or damaging the originals. Phase 2 is a cold remount check. */
+static void s4_enospc_unlink(uint32_t phase) {
+    if (s4_mount() != 0) {
+        s4_result("mount with exhausted allocator", 0);
+        return;
+    }
+    s4_result("mount with exhausted allocator", 1);
+    s4_result("originals intact", s4_verify_originals());
+    if (phase == 1) {
+        int unlink_rc = btrfs_unlink("/disk/hello.txt");
+        s4_result("unlink under ENOSPC rejected", unlink_rc != 0);
+        s4_result("hello survives rejected unlink",
+                  s4_verify_originals());
+        int create_rc = btrfs_create("/disk/enospc-new.txt", 0644);
+        s4_result("create under ENOSPC rejected", create_rc != 0);
+        s4_result("rejected create leaves tree intact",
+                  s4_verify_originals());
+    }
+    s4_unmount();
+}
+
+/* Scenario 9: a truncate that needs transaction metadata while the allocator
+ * reports no free space must fail cleanly, leaving the file bytes intact.
+ * Phase 1 creates the data; the host exhausts the allocator before phase 2,
+ * then phase 3 proves the recovered bytes after a cold boot. */
+static void s4_truncate_oom(uint32_t phase) {
+    if (phase == 1) {
+        if (!s4_begin_cycle()) return;
+        s4_fill_pattern(s4_expect_buf, S4_A_LEN, 11, 3);
+        if (s4_create_and_write(s4_expect_buf, S4_A_LEN) != 0) {
+            s4_result("create A", 0);
+            s4_unmount();
+            return;
+        }
+        s4_result("create A", 1);
+        s4_result("fsync A", btrfs_sync() == 0);
+        s4_result("read back A", s4_content_matches(s4_expect_buf, S4_A_LEN));
+        s4_unmount();
+        return;
+    }
+
+    if (s4_mount() != 0) {
+        s4_result("mount after allocator exhaustion", 0);
+        return;
+    }
+    s4_result("mount after allocator exhaustion", 1);
+    s4_fill_pattern(s4_expect_buf, S4_A_LEN, 11, 3);
+    s4_result("data intact before truncate",
+              s4_content_matches(s4_expect_buf, S4_A_LEN));
+    if (phase == 2) {
+        int trunc_rc = btrfs_truncate(S4_FILE, 4096);
+        s4_result("truncate under OOM rejected", trunc_rc != 0);
+        s4_result("data intact after rejected truncate",
+                  s4_content_matches(s4_expect_buf, S4_A_LEN));
+    } else {
+        s4_result("data intact after reboot",
+                  s4_content_matches(s4_expect_buf, S4_A_LEN));
+    }
+    s4_result("originals intact", s4_verify_originals());
+    s4_unmount();
+}
+
+static void s4_fill_multi(uint32_t start) {
+    for (uint32_t i = 0; i < S4_MULTI_CHUNK_BYTES; i++) {
+        s4_multi_buf[i] = (uint8_t)(((start + i) * 19u + 7u) & 0xFFu);
+    }
+}
+
+static int s4_multi_matches(uint32_t chunks) {
+    if (chunks == 0 || chunks > S4_MULTI_CHUNKS) return 0;
+    uint32_t total = chunks * S4_MULTI_CHUNK_BYTES;
+    btrfs_inode_item_t st;
+    if (btrfs_stat(S4_FILE, &st) != 0 || st.size != total) return 0;
+    int fd = btrfs_open(S4_FILE);
+    if (fd < 0) return 0;
+    int ok = 1;
+    uint32_t pos = 0;
+    while (pos < total) {
+        uint32_t want = total - pos;
+        if (want > sizeof(s4_read_buf)) want = (uint32_t)sizeof(s4_read_buf);
+        int n = btrfs_read(fd, s4_read_buf, want);
+        if (n != (int)want) {
+            ok = 0;
+            break;
+        }
+        for (uint32_t i = 0; i < want; i++) {
+            if (s4_read_buf[i] !=
+                (uint8_t)(((pos + i) * 19u + 7u) & 0xFFu)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok) break;
+        pos += want;
+    }
+    btrfs_close_file(fd);
+    return ok;
+}
+
+/* Scenarios 10-12: write a three-chunk file and interrupt at chunk 1, 2, or
+ * 3 (scenario id - 9). Phase 1 commits earlier chunks normally and stops after
+ * the selected chunk's journal COMMITTED header without applying; phases 2 and
+ * 3 must replay/verify the committed prefix and survive a cold boot. */
+static void s4_multi_chunk(uint32_t chunk, uint32_t phase) {
+    if (phase == 1) {
+        if (!s4_begin_cycle()) return;
+        if (btrfs_create(S4_FILE, 0644) != 0) {
+            s4_result("create multi-chunk file", 0);
+            s4_unmount();
+            return;
+        }
+        s4_result("create multi-chunk file", 1);
+        int fd = btrfs_open(S4_FILE);
+        if (fd < 0) {
+            s4_result("open multi-chunk file", 0);
+            s4_unmount();
+            return;
+        }
+        btrfs_data_crash_set_commit_mode(0);
+        btrfs_data_crash_set_chunk(chunk);
+        int staged = 0;
+        for (uint32_t c = 1; c <= S4_MULTI_CHUNKS; c++) {
+            s4_fill_multi((c - 1u) * S4_MULTI_CHUNK_BYTES);
+            int n = btrfs_write(fd, s4_multi_buf, S4_MULTI_CHUNK_BYTES);
+            if (n != (int)S4_MULTI_CHUNK_BYTES) {
+                s4_result("multi-chunk write", 0);
+                break;
+            }
+            if (c == chunk) {
+                staged = 1;
+                break;
+            }
+        }
+        btrfs_data_crash_set_commit_mode(1);
+        btrfs_close_file(fd);
+        if (!staged) {
+            s4_result("multi-chunk crash point staged", 0);
+            s4_unmount();
+            return;
+        }
+        s4_result("multi-chunk crash point staged", 1);
+        serial_puts("[btrfs-storage-crash-test] CRASH_AFTER_CHUNK\n");
+        s4_halt();
+    }
+
+    if (s4_mount() != 0) {
+        s4_result("mount after multi-chunk crash", 0);
+        return;
+    }
+    s4_result("mount after multi-chunk crash", 1);
+    s4_result("multi-chunk content matches committed prefix",
+              s4_multi_matches(chunk));
+    s4_result("originals intact", s4_verify_originals());
+    s4_unmount();
+}
+
 void btrfs_crash_selftest_run(void) {
     serial_puts("[btrfs-storage-crash-test] start\n");
     s4_failures = 0;
@@ -378,6 +542,18 @@ void btrfs_crash_selftest_run(void) {
         break;
     case S4_SCENARIO_BAD_TREE:
         s4_bad_tree();
+        break;
+    case S4_SCENARIO_ENOSPC_UNLINK:
+        s4_enospc_unlink(control.phase);
+        break;
+    case S4_SCENARIO_TRUNCATE_OOM:
+        s4_truncate_oom(control.phase);
+        break;
+    case S4_SCENARIO_MULTI_CHUNK:
+    case S4_SCENARIO_MULTI_CHUNK + 1u:
+    case S4_SCENARIO_MULTI_CHUNK + 2u:
+        s4_multi_chunk(control.scenario - (S4_SCENARIO_MULTI_CHUNK - 1u),
+                       control.phase);
         break;
     default:
         s4_result("known scenario", 0);

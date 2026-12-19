@@ -7,9 +7,9 @@
 
 /* Keyboard state */
 static char key_buffer[256];
-static uint8_t buffer_head = 0;
-static uint8_t buffer_tail = 0;
-static uint8_t buffer_count = 0;
+static volatile uint8_t buffer_head = 0;
+static volatile uint8_t buffer_tail = 0;
+static volatile uint8_t buffer_count = 0;
 
 /* Keyboard state flags */
 static uint8_t shift_pressed = 0;
@@ -143,20 +143,21 @@ void keyboard_inject_char(char ch) {
     irq_restore(flags);
 }
 
-/* Get next key (blocking) */
+/* Get next key (blocking). A ring-3 syscall cannot yield from inside the
+ * kernel and resume here because the syscall ABI only preserves the user
+ * frame, so wait for the keyboard IRQ with interrupts enabled. Timer ticks
+ * during the wait are ignored by the priority guard for the running task;
+ * the shell's polling path uses sys_yield() from kernel mode when it wants
+ * lower-priority tasks to run. */
 char keyboard_getchar(void) {
     /* Ensure interrupts are enabled while waiting */
     __asm__ __volatile__("sti");
-    
+
     while (!keyboard_available()) {
         __asm__ __volatile__("hlt");
     }
-    
-    char ch = key_buffer[buffer_head];
-    buffer_head = (buffer_head + 1) % 256;
-    buffer_count--;
-    
-    return ch;
+
+    return keyboard_getchar_nb();
 }
 
 /* Get next key (non-blocking) */
@@ -164,10 +165,16 @@ char keyboard_getchar_nb(void) {
     if (!keyboard_available()) {
         return 0;
     }
-    
+
+    uint64_t flags = irq_save();
+    if (buffer_count == 0) {
+        irq_restore(flags);
+        return 0;
+    }
     char ch = key_buffer[buffer_head];
     buffer_head = (buffer_head + 1) % 256;
     buffer_count--;
-    
+    irq_restore(flags);
+
     return ch;
 }

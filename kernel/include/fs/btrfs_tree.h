@@ -84,6 +84,9 @@ int btrfs_dir_lookup(uint64_t dir_inode, const char* name, uint64_t* child_inode
 /* Checksum helpers */
 int btrfs_verify_superblock(const uint8_t* raw, btrfs_superblock_t* sb);
 int btrfs_verify_node_checksum(const btrfs_node_t* node);
+/* Validate checksum, header fields, and item/key-pointer layout of an
+ * in-memory node without touching the block device. */
+int btrfs_verify_node(const btrfs_node_t* node);
 
 /* Drop the verified-node cache (called when a new filesystem is mounted). */
 void btrfs_tree_cache_reset(void);

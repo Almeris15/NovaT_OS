@@ -42,4 +42,10 @@ uint32_t paging_free_frames(void);
 uint64_t paging_allocate_frame(void);  /* Allocate a physical frame, return physical address */
 int paging_free_frame_at(uint64_t paddr);  /* Free a specific physical frame */
 
+#if MEMORY_TEST
+/* Test-only deterministic frame allocation failure injection. */
+void paging_test_fail_after(int allocations);
+void paging_test_clear_failure(void);
+#endif
+
 #endif

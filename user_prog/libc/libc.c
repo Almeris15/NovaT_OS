@@ -115,6 +115,34 @@ int fstat(int fd, vfs_stat_t* st) {
     return (int)_syscall2(SYS_FSTAT, (uint64_t)fd, (uint64_t)st);
 }
 
+off_t lseek(int fd, off_t offset, int whence) {
+    return (off_t)(int64_t)_syscall3(SYS_LSEEK, (uint64_t)fd, (uint64_t)offset,
+                                     (uint64_t)whence);
+}
+
+int ioctl(int fd, uint64_t request, void* arg) {
+    return (int)_syscall3(SYS_IOCTL, (uint64_t)fd, request, (uint64_t)arg);
+}
+
+int access(const char* path, int mode) {
+    return (int)_syscall2(SYS_ACCESS, (uint64_t)path, (uint64_t)mode);
+}
+
+int dup(int oldfd) {
+    return (int)_syscall1(SYS_DUP, (uint64_t)oldfd);
+}
+
+int dup2(int oldfd, int newfd) {
+    return (int)_syscall2(SYS_DUP2, (uint64_t)oldfd, (uint64_t)newfd);
+}
+
+int futex(uint32_t* uaddr, int op, uint32_t val, const void* timeout,
+          uint32_t* uaddr2, uint32_t val3) {
+    return (int)_syscall6(SYS_FUTEX, (uint64_t)uaddr, (uint64_t)op,
+                          (uint64_t)val, (uint64_t)timeout,
+                          (uint64_t)uaddr2, (uint64_t)val3);
+}
+
 #ifdef NOVAT_USERMODE_TEST
 uint32_t test_free_frames(void) {
     return (uint32_t)_syscall0(SYS_TEST_FREE_FRAMES);
@@ -189,6 +217,11 @@ int munmap(void* addr, size_t len) {
 int msync(void* addr, size_t len, int flags) {
     return (int)_syscall3(SYS_MSYNC, (uint64_t)addr, (uint64_t)len,
                           (uint64_t)flags);
+}
+
+int madvise(void* addr, size_t len, int advice) {
+    return (int)_syscall3(SYS_MADVISE, (uint64_t)addr, (uint64_t)len,
+                          (uint64_t)advice);
 }
 
 /* ============ Dynamic Linking ============ */
@@ -474,6 +507,15 @@ void* memset(void* s, int c, size_t n) {
         p[i] = (uint8_t)c;
     }
     return s;
+}
+
+int memcmp(const void* a, const void* b, size_t n) {
+    const uint8_t* pa = (const uint8_t*)a;
+    const uint8_t* pb = (const uint8_t*)b;
+    for (size_t i = 0; i < n; i++) {
+        if (pa[i] != pb[i]) return (int)pa[i] - (int)pb[i];
+    }
+    return 0;
 }
 
 /* ============ Memory Allocation ============ */

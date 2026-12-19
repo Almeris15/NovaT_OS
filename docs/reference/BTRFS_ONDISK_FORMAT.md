@@ -27,7 +27,7 @@ Supported configuration:
 | Checksum                  | `csum_type = 3` (BLAKE2b-256) for metadata and data                              |
 | Compression               | None (`compression == 0`); compressed extents are rejected                       |
 | Encryption                | None (`encryption == 0`)                                                         |
-| Trees read                | Chunk, root, filesystem (5), checksum (7); extent tree (2) when present    |
+| Trees read                | Chunk, root, filesystem (5), checksum (7); extent tree (2) when present          |
 
 Accepted `incompat_flags` bits: `MIXED_BACKREF`, `MIXED_GROUPS`,
 `EXTENDED_IREF`, `SKINNY_METADATA`, `NO_HOLES`. Any other incompatible bit,
@@ -300,12 +300,12 @@ item, and a digest mismatch, both fail the read with a diagnostic.
 
 ## 6. Trees Read
 
-| Tree            | Object ID | Purpose                                                                       |
-| --------------- | --------- | ----------------------------------------------------------------------------- |
-| Chunk tree      | 3         | Validated at mount; the superblock's system chunk array supplies the mappings |
+| Tree            | Object ID | Purpose                                                                         |
+| --------------- | --------- | ------------------------------------------------------------------------------- |
+| Chunk tree      | 3         | Validated at mount; the superblock's system chunk array supplies the mappings   |
 | Root tree       | 1         | `ROOT_ITEM` for the filesystem tree (5), checksum tree (7), and extent tree (2) |
-| Filesystem tree | 5         | Inodes, directory items, file extents                                         |
-| Checksum tree   | 7         | `EXTENT_CSUM` items for data verification                                     |
+| Filesystem tree | 5         | Inodes, directory items, file extents                                           |
+| Checksum tree   | 7         | `EXTENT_CSUM` items for data verification                                       |
 | Extent tree     | 2         | Allocation records and block-group accounting (loaded when present; section 11) |
 
 `btrfs_mount()` also loads each root's first block and checks its header
@@ -480,19 +480,19 @@ kernel refuses a read-write mount when the block is missing, so a standard
 `mkfs.btrfs` image stays read-only. Section 11 records how the extent tree is
 kept consistent with this state block.
 
-| Offset | Size   | Field                                                             |
-| ------ | ------ | ----------------------------------------------------------------- |
-| `0x00` | 8      | magic `NVTALLOC`                                                  |
-| `0x08` | 4      | version (`2`)                                                     |
-| `0x0C` | 4      | free-range count (pairs in `free[]`)                              |
-| `0x10` | 8      | allocation cursor (next free logical byte)                        |
-| `0x18` | 8      | chunk start                                                       |
-| `0x20` | 8      | chunk length                                                      |
-| `0x28` | 8      | `next_inode`                                                      |
-| `0x30` | 8      | `next_dir_index`                                                  |
-| `0x38` | 8      | `bytes_used`                                                      |
-| `0x40` | 32     | BLAKE2b-256 over the whole 4096-byte block with this field zeroed |
-| `0x60` | 8×500  | 250 free ranges, each `(start logical byte, block count)`         |
+| Offset | Size  | Field                                                             |
+| ------ | ----- | ----------------------------------------------------------------- |
+| `0x00` | 8     | magic `NVTALLOC`                                                  |
+| `0x08` | 4     | version (`2`)                                                     |
+| `0x0C` | 4     | free-range count (pairs in `free[]`)                              |
+| `0x10` | 8     | allocation cursor (next free logical byte)                        |
+| `0x18` | 8     | chunk start                                                       |
+| `0x20` | 8     | chunk length                                                      |
+| `0x28` | 8     | `next_inode`                                                      |
+| `0x30` | 8     | `next_dir_index`                                                  |
+| `0x38` | 8     | `bytes_used`                                                      |
+| `0x40` | 32    | BLAKE2b-256 over the whole 4096-byte block with this field zeroed |
+| `0x60` | 8×500 | 250 free ranges, each `(start logical byte, block count)`         |
 
 Version 2 stores coalesced ranges instead of single blocks, because a range
 write or truncate can release megabytes in one transaction. A contiguous run
@@ -567,11 +567,11 @@ instead of writing a tree that standard readers would misinterpret.
 
 The extent tree holds exactly three kinds of items:
 
-| Record | Key | Payload | Meaning |
-| ------ | --- | ------- | ------- |
-| Data extent | `(disk_bytenr, EXTENT_ITEM(168), disk_num_bytes)` | `btrfs_extent_item_t` (24 bytes, `refs = 1`, `flags = DATA`) + inline `EXTENT_DATA_REF(178)` + `btrfs_extent_data_ref_t` | One regular or prealloc file extent inside the allocator chunk |
-| Metadata extent | `(bytenr, METADATA_ITEM(169), level)` | `btrfs_extent_item_t` (`refs = 1`, `flags = TREE_BLOCK`) + inline `TREE_BLOCK_REF(176, offset = owner)` | One live tree block inside the allocator chunk |
-| Block group | `(chunk_logical, BLOCK_GROUP_ITEM(192), chunk_length)` | `btrfs_block_group_item_t` | Accounting for the allocator's mixed chunk |
+| Record          | Key                                                    | Payload                                                                                                                  | Meaning                                                        |
+| --------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| Data extent     | `(disk_bytenr, EXTENT_ITEM(168), disk_num_bytes)`      | `btrfs_extent_item_t` (24 bytes, `refs = 1`, `flags = DATA`) + inline `EXTENT_DATA_REF(178)` + `btrfs_extent_data_ref_t` | One regular or prealloc file extent inside the allocator chunk |
+| Metadata extent | `(bytenr, METADATA_ITEM(169), level)`                  | `btrfs_extent_item_t` (`refs = 1`, `flags = TREE_BLOCK`) + inline `TREE_BLOCK_REF(176, offset = owner)`                  | One live tree block inside the allocator chunk                 |
+| Block group     | `(chunk_logical, BLOCK_GROUP_ITEM(192), chunk_length)` | `btrfs_block_group_item_t`                                                                                               | Accounting for the allocator's mixed chunk                     |
 
 The data ref's inline hash is `btrfs hash_extent_data_ref()` over the root
 (`FS_TREE_OBJECTID`), inode (`key.objectid` of the file extent), and file offset
@@ -733,6 +733,11 @@ commit.
 
 ### Verified behaviour
 
+`make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only host-side
+filesystem, checksum, extent-tree, block-group, and allocator walk described
+below over any existing image; it reports diagnostics without modifying the image.
+The mutation, data, and crash gates reuse that verifier after applied commits.
+
 `make btrfs-data-test` boots one disposable `NOVATBTRFSDATA` fixture four times:
 
 - boot 1 creates `/disk/s3data.bin`, writes and `fsync`s pattern A (8192 bytes),
@@ -770,14 +775,17 @@ corrupted. The crash hook in `btrfs_trans.c` writes and syncs every journal entr
 and then halts the CPU either before or after the COMMITTED header; the host kills
 QEMU and inspects the image.
 
-| Injected failure | On-disk result | Recovery |
-| ---------------- | -------------- | -------- |
-| Interruption before the COMMITTED header | Entry payloads are durable but the previous header still names the last applied transaction | Replay ignores the incomplete transaction; the previous committed data survives |
-| Interruption after the COMMITTED header | The transaction is durable and not yet applied | Mount replays all entries before reading any tree block |
-| Torn newest header | The newest checksum no longer validates | Mount uses the previous applied commit and logs the fallback |
-| Corrupt superblock | Superblock checksum fails before replay | Mount rejects the image; the device is not written |
-| Corrupt metadata tree block | Node checksum or owner/level validation fails | Mount rejects the image; the device is not written |
-| Corrupt data block | Data sector no longer matches its `EXTENT_CSUM` digest | The read fails and returns no bytes; unrelated files stay readable |
+| Injected failure                                  | On-disk result                                                                                   | Recovery                                                                                      |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Interruption before the COMMITTED header          | Entry payloads are durable but the previous header still names the last applied transaction      | Replay ignores the incomplete transaction; the previous committed data survives               |
+| Interruption after the COMMITTED header           | The transaction is durable and not yet applied                                                   | Mount replays all entries before reading any tree block                                       |
+| Torn newest header                                | The newest checksum no longer validates                                                          | Mount uses the previous applied commit and logs the fallback                                  |
+| Corrupt superblock                                | Superblock checksum fails before replay                                                          | Mount rejects the image; the device is not written                                            |
+| Corrupt metadata tree block                       | Node checksum or owner/level validation fails                                                    | Mount rejects the image; the device is not written                                            |
+| Corrupt data block                                | Data sector no longer matches its `EXTENT_CSUM` digest                                           | The read fails and returns no bytes; unrelated files stay readable                            |
+| Unlink/create under ENOSPC                        | The transaction cannot allocate; the allocator rolls back                                        | The previous file and directory entries survive; a reboot can still replay and reject cleanly |
+| Truncate during OOM                               | Allocation fails before a new tree/root commit                                                   | The previous committed content and extent tree survive                                        |
+| Multi-chunk write interrupted at chunk 1, 2, or 3 | Each 64 KiB chunk is an independent transaction; chunks after the interruption are not committed | The next mount replays the committed prefix and verifies every surviving byte and checksum    |
 
 ### Recovery procedure
 
@@ -793,8 +801,12 @@ QEMU and inspects the image.
 5. Freed blocks are not reused before the commit point, so an interrupted
    transaction preserves the previous generation, including its extent tree; a
    replayed commit replaces the filesystem, checksum, and extent roots together.
-6. There is no fsck or repair path. Copy the diagnostic output and image for
-   offline analysis; do not mount a rejected image read-write.
+6. Run `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` (or
+   `scripts/shell/btrfs-fsck.sh <image>`) for a read-only host-side walk of the
+   filesystem, checksum, extent, and allocator metadata. The walk reports
+   disagreement and never modifies the image; there is no repair path. Copy the
+   diagnostic output and image for offline analysis, and do not mount a rejected
+   image read-write.
 
 The control block, crash hook, and scenario dispatch are test-only and are not
 part of the on-disk format. Physical power loss and physical media remain
@@ -838,32 +850,38 @@ extent tree and block group), and an allocator/superblock generation check.
 writable fixture, an independent host-side data/checksum walk, an extent-tree
 walk, and an allocator/generation check.
 
-`make storage-crash-test` is described in section 13: seven scenarios (three boots
-for the durability cycle, two each for the pre-commit interruption, post-commit
-replay, torn-header fallback, and corrupt data block, and one each for the corrupt
-superblock and metadata tree) with a host-side image check, including the extent
-tree, between boots.
+`make storage-crash-test` is described in section 13: twelve scenarios covering
+the create/read/update/reboot cycle, interrupted commits before and after the
+COMMITTED header, torn-header fallback, corruption rejection, unlink/create under
+ENOSPC, truncate under OOM, and a three-chunk write interrupted after chunk 1, 2,
+or 3. Each boot is followed by a host-side image check, including the extent tree
+and allocator state, and the same read-only verifier is exposed as
+`make btrfs-fsck BTRFS_FSCK_IMAGE=<image>`.
+
+`make btrfs-test`, `make acpi-test`, and the `BTRFS_TEST` profile also run
+deterministic parser mutation fuzz loops in addition to the malformed regression
+fixtures; every mutation must be accepted or rejected cleanly.
 
 ---
 
 ## 15. Limitations
 
-| Aspect                                | Behaviour                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------ |
-| File data writes, truncate            | S3 writes ranges in 64 KiB chunks; extents are at most 128 KiB, at most 256 per file, and files are capped at 8 MiB |
-| Extent tree                           | Rebuilt from scratch each commit; describes one ref per data extent and every live tree block inside the `NVTALLOC` mixed chunk. No snapshots, clones, or shared refs |
+| Aspect                                | Behaviour                                                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| File data writes, truncate            | S3 writes ranges in 64 KiB chunks; extents are at most 128 KiB, at most 256 per file, and files are capped at 8 MiB                                                      |
+| Extent tree                           | Rebuilt from scratch each commit; describes one ref per data extent and every live tree block inside the `NVTALLOC` mixed chunk. No snapshots, clones, or shared refs    |
 | Block-group accounting                | One `BLOCK_GROUP_ITEM` for the mixed chunk; `used` is the sum of the tracked extents, not the allocator's reserved-inclusive `bytes_used`; the SYSTEM chunk is untracked |
-| Freed-data checksums                  | S3 prunes `EXTENT_CSUM` entries for replaced/unlinked data in the same transaction   |
-| Writable mount                        | Requires the NovaT allocator block and `SKINNY_METADATA`; standard `mkfs.btrfs` images mount read-only |
-| Compression (zlib/lzo/zstd)           | Rejected when an extent is compressed                                                |
-| Multi-device, RAID, DUP               | Rejected at mount                                                                    |
-| `BLOCK_GROUP_TREE`                    | Rejected at mount                                                                    |
-| Snapshots, subvolumes, quotas, xattrs | Not implemented                                                                      |
-| `..` resolution                       | Only the root directory can be revisited; parent links are not read                  |
-| Mount point                           | Fixed VFS prefix (`/disk` by default); the normal boot does not mount Btrfs as `/`   |
-| Physical media                        | Verified only against raw fixture images on QEMU AHCI                                |
-| Crash matrix                          | QEMU/TCG with host-side process kills; no physical power-cut or hardware validation    |
-| Repair                                | No fsck or repair path; corrupt metadata is rejected and the image is left untouched   |
+| Freed-data checksums                  | S3 prunes `EXTENT_CSUM` entries for replaced/unlinked data in the same transaction                                                                                       |
+| Writable mount                        | Requires the NovaT allocator block and `SKINNY_METADATA`; standard `mkfs.btrfs` images mount read-only                                                                   |
+| Compression (zlib/lzo/zstd)           | Rejected when an extent is compressed                                                                                                                                    |
+| Multi-device, RAID, DUP               | Rejected at mount                                                                                                                                                        |
+| `BLOCK_GROUP_TREE`                    | Rejected at mount                                                                                                                                                        |
+| Snapshots, subvolumes, quotas, xattrs | Not implemented                                                                                                                                                          |
+| `..` resolution                       | Only the root directory can be revisited; parent links are not read                                                                                                      |
+| Mount point                           | Fixed VFS prefix (`/disk` by default); the normal boot does not mount Btrfs as `/`                                                                                       |
+| Physical media                        | Verified only against raw fixture images on QEMU AHCI                                                                                                                    |
+| Crash matrix                          | QEMU/TCG with host-side process kills; no physical power-cut or hardware validation                                                                                      |
+| Repair                                | Read-only `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` diagnostic; no repair path, and corrupt metadata is rejected and the image is left untouched                        |
 
 ---
 
@@ -888,13 +906,13 @@ tree, between boots.
 
 ## 17. Revision History
 
-| Date       | Changes                                                                                                                                                                                                                          |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Date       | Changes                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-12-15 | Added section 11: A3 extent-tree maintenance (root-item loading and lazy creation, `EXTENT_ITEM`/`METADATA_ITEM` records with inline refs, the mixed-chunk `BLOCK_GROUP_ITEM`, the self-consistent block planner, commit order, coverage checks, scope limits, and the host `--verify-extents` walk); renumbered the data, durability, evidence, limitations, references, and history sections and updated the overview |
-| 2026-12-06 | Added section 13: the S4 durability matrix (test-only `NVTS4CTL` control block, crash hook before/after the COMMITTED header, interruption/corruption outcomes, and the recovery procedure) and the `make storage-crash-test` evidence; renumbered the later sections |
-| 2026-12-05 | Added section 12: the S3 file data path (read-modify-write, 4 KiB block journaling, BLAKE2b `EXTENT_CSUM` items, checksum-tree pruning, commit order, truncate bounds, and the `make btrfs-data-test` evidence); updated the overview, limitations, and references |
-| 2026-12-04 | Added section 10: S2 metadata mutation (rebuild algorithm, `NVTALLOC` allocator state block, items written, commit/rollback order, and the `make btrfs-mutate-test` evidence); updated the overview, limitations, and references |
-| 2026-12-03 | Added section 9: the S1 block-level redo journal in the reserved first megabyte (header/entry layout, alternating slots, commit protocol, crash table, limits) and the `make btrfs-trans-test` evidence                          |
-| 2026-12-02 | Rewritten for the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, 25-byte items, extent checksums, rejection rules, and S0 evidence                                        |
-| 2026-09-04 | Removed Phase 1 write support and block cache sections (now in ARCHITECTURE.md); added cross-references                                                                                                                          |
-| 2026-09-02 | Initial Btrfs on-disk format documentation                                                                                                                                                                                       |
+| 2026-12-06 | Added section 13: the S4 durability matrix (test-only `NVTS4CTL` control block, crash hook before/after the COMMITTED header, interruption/corruption outcomes, and the recovery procedure) and the `make storage-crash-test` evidence; renumbered the later sections                                                                                                                                                   |
+| 2026-12-05 | Added section 12: the S3 file data path (read-modify-write, 4 KiB block journaling, BLAKE2b `EXTENT_CSUM` items, checksum-tree pruning, commit order, truncate bounds, and the `make btrfs-data-test` evidence); updated the overview, limitations, and references                                                                                                                                                      |
+| 2026-12-04 | Added section 10: S2 metadata mutation (rebuild algorithm, `NVTALLOC` allocator state block, items written, commit/rollback order, and the `make btrfs-mutate-test` evidence); updated the overview, limitations, and references                                                                                                                                                                                        |
+| 2026-12-03 | Added section 9: the S1 block-level redo journal in the reserved first megabyte (header/entry layout, alternating slots, commit protocol, crash table, limits) and the `make btrfs-trans-test` evidence                                                                                                                                                                                                                 |
+| 2026-12-02 | Rewritten for the real on-disk format: superblock at `0x10000`, system chunk array, 101-byte node header, 17-byte keys, 25-byte items, extent checksums, rejection rules, and S0 evidence                                                                                                                                                                                                                               |
+| 2026-09-04 | Removed Phase 1 write support and block cache sections (now in ARCHITECTURE.md); added cross-references                                                                                                                                                                                                                                                                                                                 |
+| 2026-09-02 | Initial Btrfs on-disk format documentation                                                                                                                                                                                                                                                                                                                                                                              |

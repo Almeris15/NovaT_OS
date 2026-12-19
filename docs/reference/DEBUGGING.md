@@ -1,6 +1,6 @@
 # NovaT_OS Debugging Guide
 
-**Last Updated:** September 2026
+**Last Updated:** 2026-12-19
 
 ---
 
@@ -227,6 +227,27 @@ bash scripts/shell/module_bisect.sh
 
 ---
 
+## Watchdog and Reliability Gates
+
+- `make scheduler-test` boots `pc` (PIT) and `q35` (LAPIC) with the scheduler
+  self-test/stress profile (`SCHEDULER_STRESS_SECONDS`, default 60). The stall
+  watchdog is armed during the soak and a forced diagnostic is required before
+  it; search the serial log for `[watchdog] stall detected: forced-selftest`,
+  `[watchdog] armed`, and `[schedstress] soak PASSED`. A stall prints the current
+  task/phase and a diagnostic dump, then aborts the gate.
+- `make concurrency-test` boots `q35` with AHCI, xHCI/HID/USB-MSC, and e1000
+  fixtures under the watchdog; marker lines report storage, cache, USB, network
+  echo/ping, counter, watchdog, and final `PASS` status. On a timeout inspect
+  `build/concurrency-test/log/serial.log` and the QEMU log.
+- `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the read-only host-side
+  filesystem/checksum/extent-tree and allocator walk and prints the same
+  diagnostics used by the Btrfs transaction/data/crash gates.
+- `make memory-test` prints `[memtest]` heap accounting, canary, and
+  page-table-exhaustion recovery markers; `make acpi-test` prints the
+  `[acpi-fuzz]` parser mutation result.
+
+---
+
 ## Useful QEMU Monitor Commands
 
 ```bash
@@ -276,3 +297,4 @@ out dx, al
 | 2026-09-04 | Updated Timer IRQ section: double fault fixed; stack alignment confirmed; IST1 added for double fault handler |
 | 2026-09-02 | Initial debugging guide |
 | 2026-11-09 | Typo and Mardown warnings change |
+| 2026-12-19 | Documented watchdog/scheduler/concurrency reliability gates, `make btrfs-fsck`, and memory/ACPI marker diagnostics |

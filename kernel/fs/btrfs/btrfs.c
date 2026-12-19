@@ -469,6 +469,7 @@ int btrfs_open(const char* path) {
     for (int i = 0; i < BTRFS_MAX_OPEN_FILES; i++) {
         if (!open_files[i].in_use) {
             open_files[i].in_use = 1;
+            open_files[i].refs = 1;
             open_files[i].inode_num = inode_num;
             open_files[i].position = 0;
             open_files[i].size = ino.size;
@@ -717,7 +718,8 @@ tail_hole:
 int btrfs_seek(int fd, uint64_t offset) {
     if (fd < 0 || fd >= BTRFS_MAX_OPEN_FILES) return -1;
     if (!open_files[fd].in_use) return -1;
-    if (offset > open_files[fd].size) return -1;
+    /* POSIX permits seeking past EOF; reads there return 0 and writes extend
+     * the file (subject to the data path's size cap). */
     open_files[fd].position = offset;
     return 0;
 }
@@ -831,9 +833,22 @@ int btrfs_readdir_entries(const char* path, void* output,
     return (int)count;
 }
 
+int btrfs_dup_file(int fd) {
+    if (fd < 0 || fd >= BTRFS_MAX_OPEN_FILES) return -1;
+    if (!open_files[fd].in_use) return -1;
+    if (open_files[fd].refs < 1) open_files[fd].refs = 1;
+    open_files[fd].refs++;
+    return fd;
+}
+
 void btrfs_close_file(int fd) {
-    if (fd >= 0 && fd < BTRFS_MAX_OPEN_FILES) {
-        open_files[fd].in_use = 0;
+    if (fd >= 0 && fd < BTRFS_MAX_OPEN_FILES && open_files[fd].in_use) {
+        if (open_files[fd].refs > 1) {
+            open_files[fd].refs--;
+        } else {
+            open_files[fd].in_use = 0;
+            open_files[fd].refs = 0;
+        }
     }
 }
 

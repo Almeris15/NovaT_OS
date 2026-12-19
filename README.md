@@ -18,20 +18,33 @@ has not been verified.
   (write/fsync ordering, crash replay, append, truncate, reboot persistence) with
   independent host-side checksum and extent-tree verification; each committed
   transaction rebuilds the extent tree and mixed block-group accounting;
+  `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only host walk
+  over an existing image, and the mutation, data, and crash gates reuse it.
   `make storage-crash-test` adds the
-  S4/G6 power-loss matrix (interruption before and after the journal commit point,
-  torn-header fallback, and safe rejection of corrupt superblock, data, and
-  metadata blocks) on disposable images. `make vm-storage-test` mounts a
+  S4/G6 durability and error-path matrix over twelve scenarios: create/update
+  and reboot persistence, interruption before and after the journal commit point,
+  torn-header fallback, unlink/create under ENOSPC, truncate under OOM, a
+  three-chunk write interrupted after each chunk, and safe rejection of corrupt
+  superblock, data, and metadata blocks. Btrfs and ACPI parsers also run
+  deterministic mutation fuzz loops alongside their malformed fixtures. `make vm-storage-test` mounts a
   separate raw data disk at `/persist`, installs and launches `/persist/init`,
   and verifies persistence across guest reboot, cold boot, and a backup copy;
   missing, corrupt, and version-mismatched volumes fall back to the shell.
   Physical storage behavior is not established by the release tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
-  Timer-driven scheduling runs in QEMU, but fairness, sleep/wakeup, and general
-  kernel-task context switching need further validation.
+  `make scheduler-test` verifies deadlines, priority under load, mutex/semaphore
+  contention, sleep/wake ordering, storage reads, and a 60 s soak with keyboard
+  input and the stall watchdog on `pc` and `q35`; `make concurrency-test` drives
+  AHCI/cache/USB-MSC/UDP/ICMP traffic while polling USB HID input and requires
+  counters to advance without stalls, watchdog failures, or fixture changes.
+  Physical scheduling remains unverified.
 - `make test` exercises the embedded user-mode hello program, including fork/CoW,
-  demand paging, a child-to-parent pipe transfer, and a ring-3 signal handler and
-  return.
+  demand paging, VMA grow-down, partial `munmap`/`mprotect` split/merge,
+  file-backed `MAP_PRIVATE` private copies, a child-to-parent pipe transfer, and a
+  ring-3 signal handler and return, plus ring-3 syscall/DevFS validation markers.
+  `make memory-test` adds heap accounting/canary and ENOMEM injection at VFS
+  open/read, pipe creation, and exec, and verifies the recoverable user
+  page-table allocation policy with no frame leaks.
 - xHCI enumerates root-port devices on `q35`, including a hub with a keyboard
   behind it. `make usb-test` verifies report-protocol HID input, keyboard and
   storage hotplug, and a BOT/SCSI read/write/verify cycle on the QEMU fixture.
@@ -58,7 +71,7 @@ has not been verified.
 - CI runs the build, a pinned-toolchain check, `make test`, `make u0-test`,
   `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
-  `make scheduler-test`, `make storage-test`, `make storage-absent-test`,
+  `make scheduler-test`, `make concurrency-test`, `make storage-test`, `make storage-absent-test`,
   `make btrfs-test`, `make btrfs-trans-test`,
   `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
   `make tpm-test`, `make measured-boot-test`, `make usb-test`,
@@ -161,40 +174,43 @@ otherwise, logging to `build/log/serial.log`. Set
 
 ### Useful Make targets
 
-| Command                     | Purpose                                                                                                                                                                                                                                                                                                                |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `make`                      | Build the BIOS kernel image (`build/os.img`).                                                                                                                                                                                                                                                                          |
-| `make all`                  | Explicit form of the default target; build the BIOS kernel image.                                                                                                                                                                                                                                                      |
-| `make clean && make`        | Clean BIOS image build.                                                                                                                                                                                                                                                                                                |
-| `make rebuild`              | Clean the build directory and rebuild the BIOS image.                                                                                                                                                                                                                                                                  |
-| `make smoke-test`           | Clean-build and boot the BIOS image; require `[shell] ready` within 60 seconds.                                                                                                                                                                                                                                        |
-| `make test`                 | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, shell scheduling, and a packaged `/bin/u0test` launch with argv/env.                                                                                                                                                  |
-| `make u0-test`              | Clean-build and run only the packaged `/bin` launch check (archive registration, argv forwarding, `PATH`/`USER` delivery).                                                                                                                                                                                             |
-| `make user`                 | Build all standalone programs from `user_prog/`; only a curated subset is packaged into the kernel image under `/bin`.                                                                                                                                                                                                 |
-| `make user_progs`           | Build the embedded hello ELF object used by the kernel image.                                                                                                                                                                                                                                                          |
-| `make bootloader-test`      | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile.                                                                                     |
-| `make uefi-image`           | Build the UEFI removable-media image.                                                                                                                                                                                                                                                                                  |
-| `make uefi-smoke-test`      | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed.                                                                                                                                                                                                                                                     |
-| `make uefi-map-test`        | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages.                                                                                                                                                                                                                |
-| `make acpi-test`            | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET).                                                                                                                                                                                                    |
-| `make platform-test`        | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`.                                                                                                                                                                                          |
-| `make usb-test`             | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture.                                                                                                                                                 |
-| `make storage-crash-test`   | Drive the S4/G6 durability matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, corrupt superblock/data/tree rejection, and an extent-tree walk after each applied commit.                                                                                |
-| `make tpm-test`             | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`.                                                                                                                                                                                                   |
-| `make kvm-test`             | Probe for usable `/dev/kvm`, then boot BIOS `pc` and OVMF `q35` with `-accel kvm`; unavailable KVM is recorded as a skip (use `KVM_REQUIRE=1` to require it).                                                                                                                                                          |
-| `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                               |
-| `make vm-lifecycle-test`    | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test.                                                                                                                           |
-| `make vm-storage-test`      | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability. |
-| `make vm-userland-test`     | G16 userland test: packaged static editor saves a file, fileutil lists/copies/moves/removes it, device I/O faults are injected, the shell returns after each program (including a faulting image), and copied bytes survive a cold boot on a disposable writable Btrfs fixture.                                  |
-| `make vm-time-test`         | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled.                                                                                             |
-| `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container).                                                                                                                                                                                                                                     |
-| `make versions`             | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`.                                                                                                                                                                                                                                          |
-| `make iso`                  | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path.                                                                                                                                                                                                                           |
-| `make virtualbox-vm`        | Convert `build/os.img` to `build/NovaT_OS-vbox.vdi` and create the VirtualBox BIOS VM (7.2.22+; run on the host, not in Docker).                                                                                                                                                                                       |
-| `make virtualbox-test`      | Start that VM headlessly and require `[shell] ready`; captures profile, machine-readable settings and COM1 output (host only).                                                                                                                                                                                         |
-| `make run`                  | Run the BIOS image in the configured QEMU profile.                                                                                                                                                                                                                                                                     |
-| `make run-serial`           | Run QEMU with serial logging to `build/log/serial.log`.                                                                                                                                                                                                                                                                |
-| `make debug`                | Start QEMU paused for GDB on port 1234.                                                                                                                                                                                                                                                                                |
+| Command                     | Purpose                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `make`                      | Build the BIOS kernel image (`build/os.img`).                                                                                                                                                                                                                                                                                                                                        |
+| `make all`                  | Explicit form of the default target; build the BIOS kernel image.                                                                                                                                                                                                                                                                                                                    |
+| `make clean && make`        | Clean BIOS image build.                                                                                                                                                                                                                                                                                                                                                              |
+| `make rebuild`              | Clean the build directory and rebuild the BIOS image.                                                                                                                                                                                                                                                                                                                                |
+| `make smoke-test`           | Clean-build and boot the BIOS image; require `[shell] ready` within 60 seconds.                                                                                                                                                                                                                                                                                                      |
+| `make test`                 | Run ring-3 integration assertions for hello, fork/CoW, demand paging, pipes, signals, task exit, shell scheduling, and a packaged `/bin/u0test` launch with argv/env.                                                                                                                                                                                                                |
+| `make u0-test`              | Clean-build and run only the packaged `/bin` launch check (archive registration, argv forwarding, `PATH`/`USER` delivery).                                                                                                                                                                                                                                                           |
+| `make user`                 | Build all standalone programs from `user_prog/`; only a curated subset is packaged into the kernel image under `/bin`.                                                                                                                                                                                                                                                               |
+| `make user_progs`           | Build the embedded hello ELF object used by the kernel image.                                                                                                                                                                                                                                                                                                                        |
+| `make bootloader-test`      | Test BIOS loader faults: short reads, undersized disks, invalid kernel signatures, malformed E820 maps, missing usable memory, oversized image claims, reserved regions overlapping the kernel, and the 16 MiB low-memory profile.                                                                                                                                                   |
+| `make uefi-image`           | Build the UEFI removable-media image.                                                                                                                                                                                                                                                                                                                                                |
+| `make uefi-smoke-test`      | Boot that image under OVMF; set `OVMF=/path/to/OVMF.fd` if needed.                                                                                                                                                                                                                                                                                                                   |
+| `make uefi-map-test`        | Boot fault-injected UEFI loaders and require the malformed-map and uncovered-kernel rejection messages.                                                                                                                                                                                                                                                                              |
+| `make acpi-test`            | Validate ACPI parsing against valid and malformed host fixtures (checksums, lengths, MADT entry bounds, TPM2/HPET).                                                                                                                                                                                                                                                                  |
+| `make platform-test`        | Boot on SeaBIOS `pc` and `q35`; require LAPIC/I/O APIC reporting and a complete PCI list including an injected `pci-testdev`.                                                                                                                                                                                                                                                        |
+| `make usb-test`             | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture.                                                                                                                                                                                                               |
+| `make scheduler-test`       | Boot `pc` (PIT) and `q35` (LAPIC) with deadline/picker checks, recursive-mutex/semaphore contention, sleep/wake ordering, priority under load, storage reads, a 60 s soak with monitor-injected keyboard input, and the stall watchdog.                                                                                                                                              |
+| `make concurrency-test`     | Boot `q35` with AHCI, xHCI (hub/HID/USB-MSC), and e1000; drive storage, cache, USB-MSC, UDP echo, and ICMP concurrently with shell USB HID polling, host-injected `help` and UDP echo, watchdog progress, counter checks, and unchanged fixtures.                                                                                                                                    |
+| `make btrfs-fsck`           | Run the read-only host-side filesystem/checksum/extent-tree and allocator walk against `BTRFS_FSCK_IMAGE=<image>`; reports disagreement and never modifies the image (no repair path).                                                                                                                                                                                               |
+| `make storage-crash-test`   | Drive the S4/G6 twelve-scenario durability/error matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, ENOSPC/OOM paths, a three-chunk write interrupted after each chunk, corrupt superblock/data/tree rejection, and the read-only host walk after each applied commit. |
+| `make tpm-test`             | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`.                                                                                                                                                                                                                                                                 |
+| `make kvm-test`             | Probe for usable `/dev/kvm`, then boot BIOS `pc` and OVMF `q35` with `-accel kvm`; unavailable KVM is recorded as a skip (use `KVM_REQUIRE=1` to require it).                                                                                                                                                                                                                        |
+| `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                                                                                             |
+| `make vm-lifecycle-test`    | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test.                                                                                                                                                                                         |
+| `make vm-storage-test`      | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability.                                                               |
+| `make vm-userland-test`     | G16 userland test: packaged static editor saves a file, fileutil lists/copies/moves/removes it, device I/O faults are injected, the shell returns after each program (including a faulting image), and copied bytes survive a cold boot on a disposable writable Btrfs fixture.                                                                                                      |
+| `make vm-time-test`         | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled.                                                                                                                                                           |
+| `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container).                                                                                                                                                                                                                                                                                                   |
+| `make versions`             | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`.                                                                                                                                                                                                                                                                                                        |
+| `make iso`                  | Package the kernel and bootloader into `build/NovaT_OS.iso`; data-only, not a bootable path.                                                                                                                                                                                                                                                                                         |
+| `make virtualbox-vm`        | Convert `build/os.img` to `build/NovaT_OS-vbox.vdi` and create the VirtualBox BIOS VM (7.2.22+; run on the host, not in Docker).                                                                                                                                                                                                                                                     |
+| `make virtualbox-test`      | Start that VM headlessly and require `[shell] ready`; captures profile, machine-readable settings and COM1 output (host only).                                                                                                                                                                                                                                                       |
+| `make run`                  | Run the BIOS image in the configured QEMU profile.                                                                                                                                                                                                                                                                                                                                   |
+| `make run-serial`           | Run QEMU with serial logging to `build/log/serial.log`.                                                                                                                                                                                                                                                                                                                              |
+| `make debug`                | Start QEMU paused for GDB on port 1234.                                                                                                                                                                                                                                                                                                                                              |
 
 `make smoke-test` is a boot smoke test, not a filesystem or hardware test.
 `make test` runs the embedded ring-3 profile and then injects
@@ -386,10 +402,13 @@ POSIX or Linux-compatible behavior.
   mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
   chunked crash replay, append, truncate, offset overwrite, 1 MiB and 8 MiB
   files, unlink, reboot persistence) on a disposable writable image.
-  `make storage-crash-test` adds the S4/G6 durability matrix: create,
-  update, and reboot persistence; interruption before and after the journal
-  COMMITTED header; torn-header fallback; and safe rejection of corrupt
-  superblock, data, and metadata blocks. Extents are capped at 128 KiB (at most
+  `make storage-crash-test` adds the S4/G6 twelve-scenario durability/error
+  matrix: create, update, and reboot persistence; interruption before and after
+  the journal COMMITTED header; torn-header fallback; unlink/create under ENOSPC;
+  truncate under OOM; a three-chunk write interrupted after chunk 1, 2, or 3; and
+  safe rejection of corrupt superblock, data, and metadata blocks. `make
+btrfs-fsck BTRFS_FSCK_IMAGE=<image>` exposes the read-only host walk; there is
+  no repair path. Extents are capped at 128 KiB (at most
   256 per inode) and files at 8 MiB; the extent tree covers only the `NVTALLOC`
   mixed chunk with one ref per extent (no snapshots or clones), and the
   journal is not a Btrfs log tree.
@@ -420,15 +439,22 @@ POSIX or Linux-compatible behavior.
   PS/2 input; `make usb-test` verifies injected USB HID report-protocol input. Both
   gates switch to AZERTY and back with the shell's `keymap` command. Physical
   keyboards are untested; only US QWERTY and French AZERTY are implemented.
-- User page faults in the lower user address range are broadly demand-mapped; there
-  is no complete VMA policy. Invalid user faults terminate the task; kernel faults
-  remain fatal.
-- Scheduler deadlines, timer preemption, and a 60-second stress profile are verified
-  by `make scheduler-test`; physical scheduling and sync-primitive contention remain
-  unverified.
-- A curated static subset (`hello`, `u0test`, `test_mmap`) is packaged under
-  `/bin`; other standalone programs are built separately but not installed.
-  Dynamic linking and runtime disk `exec` are not verified.
+- Invalid user faults terminate the task and kernel faults remain fatal. Each
+  task carries a fixed 32-region VMA table with grow-down mappings, partial
+  `munmap`/`mprotect` split/merge, and file-backed `MAP_PRIVATE` private copies;
+  the table limit is a constraint.
+- Scheduler deadlines, timer preemption, contention, priority under load, and a
+  60-second soak with keyboard input and storage reads are verified by
+  `make scheduler-test`; `make concurrency-test` drives concurrent storage,
+  cache, USB-MSC, network, and USB HID keyboard activity with the watchdog
+  armed. Physical scheduling and hardware timing remain unverified.
+- The normal boot archive packages `hello`, `u0test`, `test_mmap`,
+  `persist_init`, and `timecheck`; test profiles trim the archive to only the
+  programs they need so the BIOS loader stays under its 512 KiB staging limit.
+- A curated subset (`hello`, `u0test`, `test_mmap`, `persist_init`, `timecheck`)
+  is packaged under `/bin`; other standalone programs are built separately but
+  not installed. Dynamic linking and disk `exec` are covered on the packaged U1
+  profile (`make u1-test`), but general glibc compatibility is not claimed.
 - `make iso` and `make bootable` are not validated boot paths.
 
 ## Documentation
