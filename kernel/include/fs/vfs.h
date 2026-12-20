@@ -105,6 +105,7 @@ int vfs_rmdir(const char* path);
 
 /* Rename a file or directory */
 int vfs_rename(const char* oldpath, const char* newpath);
+int vfs_chmod(const char* path, uint32_t permissions);
 
 /* Create empty memfs file/dir (helper) */
 int vfs_create_mem(const char* path, int is_dir, uint32_t mode);

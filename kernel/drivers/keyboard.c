@@ -64,6 +64,14 @@ uint64_t keyboard_handler(void* frame_ptr) {
             altgr_pressed = !released;
         } else if (scancode == 0x1D) { /* right Ctrl */
             ctrl_pressed = !released;
+        } else if (!released && (scancode == 0x48 || scancode == 0x50)) {
+            /* Reserve non-ASCII values for the shell's line editor. */
+            char key = scancode == 0x48 ? (char)0x80 : (char)0x81;
+            if (buffer_count < 255) {
+                key_buffer[buffer_tail] = key;
+                buffer_tail = (buffer_tail + 1) % 256;
+                buffer_count++;
+            }
         }
         return 0;
     }

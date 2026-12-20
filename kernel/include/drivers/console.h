@@ -28,6 +28,11 @@ void console_init(void);
 void console_clear(void);
 void console_write(const char* str);
 void console_write_n(const char* str, size_t n);
+typedef void (*console_output_hook_t)(char ch, void* context);
+void console_set_output_hook(void* owner, console_output_hook_t hook,
+                             void* context);
+void console_clear_output_hook(void* owner);
+int console_output_hook_active(void);
 void console_putchar(char c);
 void console_set_color(uint8_t fg, uint8_t bg);
 void console_set_cursor(uint8_t x, uint8_t y);

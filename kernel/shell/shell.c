@@ -21,6 +21,147 @@
 #define MAX_PATH 256
 
 static char current_dir[MAX_PATH] = "/";  /* Track current working directory */
+static int shell_script_fd = -1;
+enum { SHELL_CAPTURE_LIMIT = 65536 };
+static char* shell_capture;
+static size_t shell_capture_len;
+static int shell_capture_overflow;
+static int shell_capture_kind; /* 1=pipeline producer, 2=redirection */
+static char shell_pipeline_command[SHELL_BUF];
+static char* shell_pipeline_data;
+static size_t shell_pipeline_len;
+static int shell_pipeline_pending;
+static int shell_pipeline_input_active;
+static int shell_redirect_append;
+static char shell_redirect_path[MAX_PATH];
+
+static void shell_capture_char(char ch, void* context) {
+    char* buffer = context;
+    if (shell_capture_len < SHELL_CAPTURE_LIMIT)
+        buffer[shell_capture_len++] = ch;
+    else
+        shell_capture_overflow = 1;
+}
+
+static void shell_capture_start(int kind) {
+    shell_capture = malloc(SHELL_CAPTURE_LIMIT);
+    shell_capture_len = 0;
+    shell_capture_overflow = 0;
+    shell_capture_kind = kind;
+    if (shell_capture)
+        console_set_output_hook(task_current(), shell_capture_char,
+                                shell_capture);
+    else
+        shell_capture_overflow = 1;
+}
+
+static void shell_capture_finish(void) {
+    int kind = shell_capture_kind;
+    shell_capture_kind = 0;
+    console_clear_output_hook(task_current());
+    if (!shell_capture) {
+        console_write("shell: output capture allocation failed\n");
+        return;
+    }
+    if (shell_capture_overflow)
+        console_write("shell: output exceeds the 64 KiB capture limit\n");
+
+    if (kind == 1) {
+        shell_pipeline_data = shell_capture;
+        shell_pipeline_len = shell_capture_len;
+        shell_capture = NULL;
+        return;
+    }
+
+    const char* path = shell_redirect_path;
+    int exists = vfs_stat(path, &(vfs_stat_t){0}) == 0;
+    if (vfs_is_memfs_path(path)) {
+        if (exists && !shell_redirect_append) vfs_unlink(path);
+        if (!exists || !shell_redirect_append) {
+            if (vfs_create_mem(path, 0, 0644) != 0) {
+                console_printf("redirect: cannot create %s\n", path);
+                free(shell_capture);
+                shell_capture = NULL;
+                return;
+            }
+        }
+    } else {
+        if (exists && !shell_redirect_append && vfs_truncate(path, 0) != 0) {
+            console_printf("redirect: cannot truncate %s\n", path);
+            free(shell_capture);
+            shell_capture = NULL;
+            return;
+        }
+        if (!exists && vfs_create(path, 0644) != 0) {
+            console_printf("redirect: cannot create %s\n", path);
+            free(shell_capture);
+            shell_capture = NULL;
+            return;
+        }
+    }
+    int fd = vfs_open_mode(path, 1);
+    if (fd < 0) {
+        console_printf("redirect: cannot open %s\n", path);
+    } else {
+        if (shell_redirect_append && exists) {
+            vfs_stat_t st;
+            if (vfs_stat(path, &st) == 0)
+                (void)vfs_lseek(fd, (int64_t)st.size, 0);
+        }
+        size_t written = 0;
+        while (written < shell_capture_len) {
+            uint32_t chunk = (uint32_t)(shell_capture_len - written);
+            if (chunk > 4096) chunk = 4096;
+            int n = vfs_write(fd, shell_capture + written, chunk);
+            if (n <= 0) break;
+            written += (size_t)n;
+        }
+        if (written != shell_capture_len || vfs_fsync(fd) != 0)
+            console_printf("redirect: write failed for %s\n", path);
+        vfs_close(fd);
+    }
+    free(shell_capture);
+    shell_capture = NULL;
+}
+
+static int shell_prepare_command(char* line) {
+    char* pipe = strchr(line, '|');
+    if (pipe) {
+        if (strchr(pipe + 1, '|')) {
+            console_write("shell: only one pipeline stage is supported\n");
+            return -1;
+        }
+        *pipe++ = '\0';
+        while (*pipe == ' ' || *pipe == '\t') pipe++;
+        char* end = pipe + strlen(pipe);
+        while (end > pipe && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+        if (!*line || !*pipe || strlen(pipe) >= sizeof(shell_pipeline_command)) {
+            console_write("shell: invalid pipeline\n");
+            return -1;
+        }
+        strlcpy(shell_pipeline_command, pipe, sizeof(shell_pipeline_command));
+        shell_pipeline_pending = 1;
+        shell_capture_start(1);
+        return 0;
+    }
+
+    char* redirect = strchr(line, '>');
+    if (!redirect) return 0;
+    int append = redirect[1] == '>';
+    char* path = redirect + (append ? 2 : 1);
+    *redirect = '\0';
+    while (*path == ' ' || *path == '\t') path++;
+    char* end = path + strlen(path);
+    while (end > path && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+    if (!*line || !*path || strlen(path) >= sizeof(shell_redirect_path)) {
+        console_write("shell: invalid redirection\n");
+        return -1;
+    }
+    strlcpy(shell_redirect_path, path, sizeof(shell_redirect_path));
+    shell_redirect_append = append;
+    shell_capture_start(2);
+    return 0;
+}
 
 /* Shell environment. Stored as NAME=VALUE strings copied into a fixed table so
  * exec can hand a stable envp vector to user programs. Defaults match the
@@ -97,8 +238,129 @@ static void shell_prompt(void) {
     console_set_color(VGA_LIGHTGRAY, VGA_BLACK);
 }
 
+static void shell_complete_path(char* buf, int* length, int maxlen) {
+    int start = *length;
+    while (start > 0 && buf[start - 1] != ' ' && buf[start - 1] != '\t')
+        start--;
+    int token_len = *length - start;
+    if (token_len <= 0 || token_len >= MAX_PATH) return;
+    char token[MAX_PATH], directory[MAX_PATH], stem[MAX_PATH];
+    memcpy(token, buf + start, (size_t)token_len);
+    token[token_len] = '\0';
+
+    int slash = -1;
+    for (int i = 0; i < token_len; i++)
+        if (token[i] == '/') slash = i;
+    int stem_start = slash + 1;
+    int stem_len = token_len - stem_start;
+    memcpy(stem, token + stem_start, (size_t)stem_len);
+    stem[stem_len] = '\0';
+
+    if (slash < 0) {
+        memcpy(directory, current_dir, strlen(current_dir) + 1);
+    } else if (token[0] == '/') {
+        memcpy(directory, token, (size_t)slash + 1);
+        directory[slash + 1] = '\0';
+    } else {
+        size_t cwd_len = strlen(current_dir);
+        size_t prefix_len = (size_t)slash + 1;
+        if (cwd_len + prefix_len + 1 > sizeof(directory)) return;
+        memcpy(directory, current_dir, cwd_len);
+        if (cwd_len > 1 && current_dir[cwd_len - 1] == '/') cwd_len--;
+        size_t separator = (cwd_len == 1 && directory[0] == '/') ? 0 : 1;
+        if (separator) directory[cwd_len++] = '/';
+        memcpy(directory + cwd_len, token, prefix_len);
+        directory[cwd_len + prefix_len] = '\0';
+    }
+    size_t dir_len = strlen(directory);
+    if (dir_len > 1 && directory[dir_len - 1] == '/')
+        directory[dir_len - 1] = '\0';
+
+    vfs_dirent_t entries[32];
+    int count = vfs_readdir_entries(directory, entries, 32);
+    if (count <= 0) return;
+    int matches = 0;
+    size_t common = MAX_PATH;
+    int only_directory = 0;
+    for (int i = 0; i < count; i++) {
+        if (strncmp(entries[i].name, stem, strlen(stem)) != 0) continue;
+        size_t n = strlen(entries[i].name);
+        if (matches == 0) {
+            common = n;
+            only_directory = entries[i].type == VFS_TYPE_DIR;
+        } else {
+            if (n < common) common = n;
+            for (size_t j = 0; j < common; j++)
+                if (entries[i].name[j] != entries[0].name[j]) {
+                    /* Compute against the first matching name below. */
+                    break;
+                }
+        }
+        matches++;
+    }
+    if (!matches) return;
+
+    /* Find the first matching entry and narrow the shared prefix. */
+    const char* first = NULL;
+    for (int i = 0; i < count; i++)
+        if (strncmp(entries[i].name, stem, strlen(stem)) == 0) {
+            first = entries[i].name;
+            break;
+        }
+    if (!first) return;
+    common = strlen(first);
+    for (int i = 0; i < count; i++) {
+        if (strncmp(entries[i].name, stem, strlen(stem)) != 0) continue;
+        size_t j = 0, n = strlen(entries[i].name);
+        while (j < common && j < n && first[j] == entries[i].name[j]) j++;
+        common = j;
+    }
+    while ((size_t)stem_len < common && *length < maxlen - 1) {
+        char ch = first[stem_len++];
+        buf[(*length)++] = ch;
+        token[token_len++] = ch;
+        console_putchar(ch);
+    }
+    if (matches == 1 && only_directory && *length < maxlen - 1) {
+        buf[(*length)++] = '/';
+        console_putchar('/');
+    } else if (matches == 1 && *length < maxlen - 1) {
+        buf[(*length)++] = ' ';
+        console_putchar(' ');
+    }
+}
+
 static int shell_readline(char* buf, int maxlen) {
+    enum { HISTORY_SIZE = 8, KEY_UP = 0x80, KEY_DOWN = 0x81 };
+    static char history[HISTORY_SIZE][SHELL_BUF];
+    static unsigned history_next;
+    static unsigned history_count;
     int len = 0;
+    int history_pos = -1;
+    if (shell_script_fd >= 0) {
+        int overflow = 0;
+        char ch;
+        for (;;) {
+            int n = vfs_read(shell_script_fd, &ch, 1);
+            if (n <= 0) {
+                vfs_close(shell_script_fd);
+                shell_script_fd = -1;
+                if (len == 0) return 0;
+                break;
+            }
+            if (ch == '\r') continue;
+            if (ch == '\n') break;
+            if (len < maxlen - 1) buf[len++] = ch;
+            else overflow = 1;
+        }
+        if (overflow) {
+            console_write("script: line too long; skipped\n");
+            return 0;
+        }
+        buf[len] = '\0';
+        console_printf("[script] %s\n", buf);
+        return len;
+    }
     while (1) {
         char c = keyboard_getchar_nb();
         if (c == 0) {
@@ -107,9 +369,73 @@ static int shell_readline(char* buf, int maxlen) {
             sys_yield();
             continue;
         }
+        if ((unsigned char)c == KEY_UP || (unsigned char)c == KEY_DOWN) {
+            if (!history_count) continue;
+            if ((unsigned char)c == KEY_UP) {
+                if (history_pos < (int)history_count - 1) history_pos++;
+            } else if (history_pos >= 0) {
+                history_pos--;
+            }
+            for (int i = 0; i < len; i++) console_write("\b \b");
+            len = 0;
+            if (history_pos >= 0) {
+                unsigned slot = (history_next + HISTORY_SIZE - 1 -
+                                 (unsigned)history_pos) % HISTORY_SIZE;
+                while (history[slot][len] && len < maxlen - 1) {
+                    buf[len] = history[slot][len];
+                    console_putchar(buf[len++]);
+                }
+            }
+            continue;
+        }
+        if (c == '\t') {
+            /* Complete command names when editing the first token. */
+            static const char* const commands[] = {
+                "help", "clear", "mem", "ps", "jobs", "fg", "bg", "ls",
+                "cd", "pwd", "mkdir", "cat", "stat", "mount", "touch",
+                "rm", "mv", "echo", "truncate", "sync", "exec", "env",
+                "setenv", "unsetenv", "kill", "top", "date", "keymap",
+                "reboot", "shutdown", "ifconfig", "ping", "ping6", "cp",
+                "du", "find", "grep", "source", "chmod"
+            };
+            int first_token = 1;
+            for (int i = 0; i < len; i++)
+                if (buf[i] == ' ' || buf[i] == '\t') first_token = 0;
+            if (first_token && !strchr(buf, '/')) {
+                const char* match = NULL;
+                unsigned matches = 0;
+                for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+                    if (strncmp(commands[i], buf, (size_t)len) == 0) {
+                        match = commands[i];
+                        matches++;
+                    }
+                }
+                if (matches == 1 && match) {
+                    while (len < maxlen - 1 && match[len]) {
+                        buf[len] = match[len];
+                        console_putchar(buf[len++]);
+                    }
+                    if (len < maxlen - 1) {
+                        buf[len++] = ' ';
+                        console_putchar(' ');
+                    }
+                } else if (matches == 0) {
+                    shell_complete_path(buf, &len, maxlen);
+                }
+            } else {
+                shell_complete_path(buf, &len, maxlen);
+            }
+            continue;
+        }
         if (c == '\r' || c == '\n') {
             console_write("\n");
             buf[len] = '\0';
+            if (len) {
+                unsigned slot = history_next;
+                memcpy(history[slot], buf, (size_t)len + 1);
+                history_next = (history_next + 1) % HISTORY_SIZE;
+                if (history_count < HISTORY_SIZE) history_count++;
+            }
             return len;
         }
         if (c == '\b' || c == 0x7F) {
@@ -117,6 +443,7 @@ static int shell_readline(char* buf, int maxlen) {
                 len--;
                 console_write("\b \b");
             }
+            history_pos = -1;
             continue;
         }
         /* Ctrl+Z (ASCII 26) - Send SIGTSTP to foreground process group */
@@ -172,6 +499,14 @@ static void cmd_help(void) {
     console_write("  pwd             - Print working directory\n");
     console_write("  mkdir <path>    - Create directory (/mem or writable /disk)\n");
     console_write("  cat <path>      - Print file contents\n");
+    console_write("  cp <src> <dst>  - Copy a regular file\n");
+    console_write("  du [path]       - Show total file bytes (recursive)\n");
+    console_write("  find [path] [name] - List paths, optionally by basename\n");
+    console_write("  grep <text> <file> - Print matching lines\n");
+    console_write("  chmod <mode> <path> - Set permission metadata (no access control)\n");
+    console_write("  Pipeline: command | grep <text> -\n");
+    console_write("  Redirection: command > file or command >> file\n");
+    console_write("  source <file>   - Run a plain-text script (one command per line)\n");
     console_write("  stat <path>     - Show file type, mode, size and ownership\n");
     console_write("  mount <dev> [path] [rw] - Mount a Btrfs image (default /disk, read-only)\n");
     console_write("  touch <path>    - Create empty file (/mem or writable /disk)\n");
@@ -218,13 +553,31 @@ static void cmd_ps(void) {
 static void cmd_ls(const char* path) {
     const char* p = (path && path[0]) ? path : "/";
     console_printf("Listing %s...\n", p);
-    /* Prefer VFS to allow memfs listing */
+    /* Keep the VFS diagnostic path, and also render entries through the
+     * console so shell redirection captures the actual command output. */
     vfs_readdir(p);
+    vfs_dirent_t entries[32];
+    int count = vfs_readdir_entries(p, entries, 32);
+    if (count < 0) {
+        console_write("ls: directory listing exceeds the 32-entry display limit\n");
+        return;
+    }
+    for (int i = 0; i < count; i++)
+        console_printf("%s%s\n", entries[i].name,
+                       entries[i].type == VFS_TYPE_DIR ? "/" : "");
 }
 
 static void cmd_cat(const char* path) {
     if (!path || !path[0]) {
         console_write("cat: missing path\n");
+        return;
+    }
+    if (strcmp(path, "-") == 0) {
+        if (!shell_pipeline_input_active) {
+            console_write("cat: no pipeline input\n");
+            return;
+        }
+        console_write_n(shell_pipeline_data, shell_pipeline_len);
         return;
     }
     vfs_stat_t st;
@@ -248,6 +601,180 @@ static void cmd_cat(const char* path) {
     }
     vfs_close(fd);
     free(buf);
+}
+
+static int shell_is_directory(const vfs_stat_t* st) {
+    return (st->mode & 0xF000) == VFS_TYPE_DIR;
+}
+
+static int shell_contains(const char* text, const char* needle) {
+    if (!needle[0]) return 1;
+    for (const char* p = text; *p; p++)
+        if (strncmp(p, needle, strlen(needle)) == 0) return 1;
+    return 0;
+}
+
+static void cmd_cp(const char* source, const char* destination) {
+    if (!source || !destination) {
+        console_write("cp: usage: cp <source> <destination>\n");
+        return;
+    }
+    vfs_stat_t st;
+    if (vfs_stat(source, &st) != 0 || shell_is_directory(&st)) {
+        console_printf("cp: not a readable file: %s\n", source);
+        return;
+    }
+    int in = vfs_open_mode(source, 0);
+    if (in < 0) { console_printf("cp: cannot open %s\n", source); return; }
+    if (vfs_stat(destination, &st) != 0 &&
+        vfs_create(destination, 0644) != 0 &&
+        vfs_create_mem(destination, 0, 0644) != 0) {
+        console_printf("cp: cannot create %s\n", destination);
+        vfs_close(in);
+        return;
+    }
+    if (vfs_truncate(destination, 0) != 0) {
+        console_printf("cp: cannot truncate %s\n", destination);
+        vfs_close(in);
+        return;
+    }
+    int out = vfs_open_mode(destination, 1);
+    if (out < 0) {
+        console_printf("cp: cannot open %s for writing\n", destination);
+        vfs_close(in);
+        return;
+    }
+    char buf[1024];
+    int failed = 0, n;
+    while ((n = vfs_read(in, buf, sizeof(buf))) > 0) {
+        if (vfs_write(out, buf, (uint32_t)n) != n) { failed = 1; break; }
+    }
+    if (n < 0) failed = 1;
+    vfs_close(in);
+    vfs_close(out);
+    console_printf(failed ? "cp: copy failed\n" : "Copied %s to %s\n",
+                   source, destination);
+}
+
+static uint64_t cmd_du_walk(const char* path, unsigned depth) {
+    vfs_stat_t st;
+    if (depth > 8 || vfs_stat(path, &st) != 0) return 0;
+    uint64_t total = st.size;
+    if (!shell_is_directory(&st)) return total;
+    vfs_dirent_t entries[32];
+    int count = vfs_readdir_entries(path, entries, 32);
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(entries[i].name, ".") || !strcmp(entries[i].name, ".."))
+            continue;
+        char child[256];
+        size_t plen = strlen(path), nlen = strlen(entries[i].name);
+        if (plen + nlen + 2 > sizeof(child)) continue;
+        memcpy(child, path, plen);
+        if (plen && path[plen - 1] != '/') child[plen++] = '/';
+        memcpy(child + plen, entries[i].name, nlen + 1);
+        total += cmd_du_walk(child, depth + 1);
+    }
+    return total;
+}
+
+static void cmd_du(const char* path) {
+    const char* target = path && path[0] ? path : ".";
+    vfs_stat_t st;
+    if (vfs_stat(target, &st) != 0) {
+        console_printf("du: cannot access %s\n", target);
+        return;
+    }
+    console_printf("%u\t%s\n", (uint32_t)cmd_du_walk(target, 0), target);
+}
+
+static void cmd_find_walk(const char* path, const char* name, unsigned depth) {
+    if (depth > 8) return;
+    vfs_stat_t st;
+    if (vfs_stat(path, &st) != 0) return;
+    const char* base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    if (!name || !name[0] || strcmp(base, name) == 0)
+        console_printf("%s\n", path);
+    if (!shell_is_directory(&st)) return;
+    vfs_dirent_t entries[32];
+    int count = vfs_readdir_entries(path, entries, 32);
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(entries[i].name, ".") || !strcmp(entries[i].name, ".."))
+            continue;
+        char child[256];
+        size_t plen = strlen(path), nlen = strlen(entries[i].name);
+        if (plen + nlen + 2 > sizeof(child)) continue;
+        memcpy(child, path, plen);
+        if (plen && path[plen - 1] != '/') child[plen++] = '/';
+        memcpy(child + plen, entries[i].name, nlen + 1);
+        cmd_find_walk(child, name, depth + 1);
+    }
+}
+
+static void cmd_find(const char* path, const char* name) {
+    const char* root = path && path[0] ? path : ".";
+    vfs_stat_t st;
+    if (vfs_stat(root, &st) != 0) {
+        console_printf("find: cannot access %s\n", root);
+        return;
+    }
+    cmd_find_walk(root, name, 0);
+}
+
+static void cmd_grep(const char* needle, const char* path) {
+    if (!needle || !needle[0] || !path || !path[0]) {
+        console_write("grep: usage: grep <text> <file>\n");
+        return;
+    }
+    char line[512];
+    int length = 0, n, matched = 0;
+    char buf[256];
+    if (strcmp(path, "-") == 0) {
+        if (!shell_pipeline_input_active) {
+            console_write("grep: no pipeline input\n");
+            return;
+        }
+        for (size_t i = 0; i < shell_pipeline_len; i++) {
+            char ch = shell_pipeline_data[i];
+            if (ch == '\n' || length == (int)sizeof(line) - 1) {
+                line[length] = '\0';
+                if (shell_contains(line, needle)) {
+                    console_printf("%s\n", line);
+                    matched = 1;
+                }
+                length = 0;
+            } else line[length++] = ch;
+        }
+        if (length) {
+            line[length] = '\0';
+            if (shell_contains(line, needle)) {
+                console_printf("%s\n", line);
+                matched = 1;
+            }
+        }
+        if (!matched) console_write("No matches\n");
+        return;
+    }
+    int fd = vfs_open_mode(path, 0);
+    if (fd < 0) { console_printf("grep: cannot open %s\n", path); return; }
+    while ((n = vfs_read(fd, buf, sizeof(buf))) > 0) {
+        for (int i = 0; i < n; i++) {
+            if (buf[i] == '\n' || length == (int)sizeof(line) - 1) {
+                line[length] = '\0';
+                if (shell_contains(line, needle)) {
+                    console_printf("%s:%s\n", path, line);
+                    matched = 1;
+                }
+                length = 0;
+            } else line[length++] = buf[i];
+        }
+    }
+    if (length) {
+        line[length] = '\0';
+        if (shell_contains(line, needle)) console_printf("%s:%s\n", path, line);
+    }
+    vfs_close(fd);
+    (void)matched;
 }
 
 static void cmd_stat(const char* path) {
@@ -436,6 +963,52 @@ static void cmd_sync(void) {
     } else {
         console_write("sync: failed\n");
     }
+}
+
+static void cmd_chmod(const char* mode_text, const char* path) {
+    if (!mode_text || !path) {
+        console_write("chmod: usage: chmod <octal-mode> <path>\n");
+        return;
+    }
+    uint32_t mode = 0;
+    if (!mode_text[0]) {
+        console_write("chmod: mode must be octal (000-777)\n");
+        return;
+    }
+    for (const char* p = mode_text; *p; p++) {
+        if (*p < '0' || *p > '7' || mode > 0777u / 8u) {
+            console_write("chmod: mode must be octal (000-777)\n");
+            return;
+        }
+        mode = mode * 8 + (uint32_t)(*p - '0');
+        if (mode > 0777u) {
+            console_write("chmod: mode must be octal (000-777)\n");
+            return;
+        }
+    }
+    if (vfs_chmod(path, mode) != 0) {
+        console_printf("chmod: failed: %s\n", path);
+        return;
+    }
+    console_printf("chmod: %s mode=%03o (metadata only; access is not enforced)\n",
+                   path, mode);
+}
+
+static void cmd_source(const char* path) {
+    if (!path || !path[0]) {
+        console_write("source: usage: source <script>\n");
+        return;
+    }
+    if (shell_script_fd >= 0) {
+        console_write("source: nested scripts are not supported\n");
+        return;
+    }
+    shell_script_fd = vfs_open_mode(path, 0);
+    if (shell_script_fd < 0) {
+        console_printf("source: cannot open %s\n", path);
+        return;
+    }
+    console_printf("Running script: %s\n", path);
 }
 
 /* Resolve a bare program name through PATH; paths containing '/' are used as
@@ -981,9 +1554,26 @@ void shell_run(void) {
     serial_puts("[shell] ready\n");
     console_write("Simple shell. Type 'help'.\n");
     for (;;) {
-        shell_prompt();
-        int len = shell_readline(line, SHELL_BUF);
+        if (shell_capture_kind) shell_capture_finish();
+        if (shell_pipeline_input_active) {
+            free(shell_pipeline_data);
+            shell_pipeline_data = NULL;
+            shell_pipeline_len = 0;
+            shell_pipeline_input_active = 0;
+        }
+        int pipeline_consumer = shell_pipeline_pending;
+        int len;
+        if (pipeline_consumer) {
+            shell_pipeline_pending = 0;
+            shell_pipeline_input_active = 1;
+            strlcpy(line, shell_pipeline_command, sizeof(line));
+            len = (int)strlen(line);
+        } else {
+            shell_prompt();
+            len = shell_readline(line, SHELL_BUF);
+        }
         if (len <= 0) continue;
+        if (!pipeline_consumer && shell_prepare_command(line) != 0) continue;
         int argc = tokenize(line, argv, 8);
         if (argc == 0) continue;
 #if VM_STORAGE_TEST
@@ -1010,6 +1600,26 @@ void shell_run(void) {
         if (strcmp(argv[0], "cd") == 0) { cmd_cd(argc > 1 ? argv[1] : "/"); continue; }
         if (strcmp(argv[0], "mkdir") == 0) { cmd_mkdir(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "cat") == 0) { cmd_cat(argc > 1 ? argv[1] : NULL); continue; }
+        if (strcmp(argv[0], "cp") == 0) {
+            cmd_cp(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "du") == 0) {
+            cmd_du(argc > 1 ? argv[1] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "find") == 0) {
+            cmd_find(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "grep") == 0) {
+            cmd_grep(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "chmod") == 0) {
+            cmd_chmod(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
         if (strcmp(argv[0], "stat") == 0) { cmd_stat(argc > 1 ? argv[1] : NULL); continue; }
         if (strcmp(argv[0], "mount") == 0) {
             cmd_mount(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL,
@@ -1032,6 +1642,10 @@ void shell_run(void) {
         }
         if (strcmp(argv[0], "sync") == 0) {
             cmd_sync();
+            continue;
+        }
+        if (strcmp(argv[0], "source") == 0) {
+            cmd_source(argc > 1 ? argv[1] : NULL);
             continue;
         }
         if (strcmp(argv[0], "exec") == 0) { 

@@ -534,6 +534,22 @@ int vfs_rename(const char* oldpath, const char* newpath) {
     return btrfs_rename(oldpath, newpath);
 }
 
+int vfs_chmod(const char* path, uint32_t permissions) {
+    if (!path || (permissions & ~0777u)) return -1;
+    if (memfs_is_path(path)) {
+        for (int i = 0; i < MEMFS_MAX_FILES; i++) {
+            if (memfs_files[i].in_use &&
+                strcmp(memfs_files[i].path, path) == 0) {
+                memfs_files[i].mode =
+                    (memfs_files[i].mode & ~0777u) | permissions;
+                return 0;
+            }
+        }
+        return -1;
+    }
+    return btrfs_chmod(path, permissions);
+}
+
 int vfs_readdir(const char* path) {
     if (!path) return -1;
     if (memfs_is_path(path)) {

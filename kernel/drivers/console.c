@@ -2,7 +2,9 @@
 #include <stddef.h>
 #include <lib/string.h>
 #include <drivers/framebuffer.h>
+#include <drivers/console.h>
 #include <drivers/serial.h>
+#include <task/task.h>
 
 /* Use framebuffer mode instead of legacy VGA text mode */
 #define USE_FRAMEBUFFER 1
@@ -28,6 +30,35 @@ static const color_t vga_to_fb_color[] = {
     [0xF] = COLOR_WHITE
 };
 #endif
+
+static void* output_hook_owner;
+static console_output_hook_t output_hook;
+static void* output_hook_context;
+
+void console_set_output_hook(void* owner, console_output_hook_t hook,
+                             void* context) {
+    output_hook_owner = owner;
+    output_hook = hook;
+    output_hook_context = context;
+}
+
+void console_clear_output_hook(void* owner) {
+    if (output_hook_owner == owner) {
+        output_hook_owner = NULL;
+        output_hook = NULL;
+        output_hook_context = NULL;
+    }
+}
+
+int console_output_hook_active(void) {
+    return output_hook && output_hook_owner == task_current();
+}
+
+static int console_hook_char(char ch) {
+    if (!console_output_hook_active()) return 0;
+    output_hook(ch, output_hook_context);
+    return 1;
+}
 
 #if !USE_FRAMEBUFFER
 /* Legacy VGA Text Mode Constants (deprecated) */
@@ -182,6 +213,7 @@ void console_init(void) {
 
 /* Put a character at current cursor position */
 void console_putchar(char c) {
+    if (console_hook_char(c)) return;
 #if USE_FRAMEBUFFER
     if (fb_console_available) {
         fb_console_putchar((uint8_t)c);
@@ -200,6 +232,7 @@ void console_write(const char* str) {
     for (size_t i = 0; str[i] != '\0'; i++) {
         char c = str[i];
         console_putchar(c);
+        if (console_output_hook_active()) continue;
         /* Always mirror console output to serial for headless debugging */
         if (c == '\n') serial_putc('\r');
         serial_putc(c);
@@ -288,6 +321,7 @@ void console_write_char_at(uint8_t x, uint8_t y, char c, uint8_t fg, uint8_t bg)
  * so headless logs and gates see complete lines. */
 static void console_printf_char(char c) {
     console_putchar(c);
+    if (console_output_hook_active()) return;
     if (c == '\n') serial_putc('\r');
     serial_putc(c);
 }

@@ -415,7 +415,9 @@ else ifeq ($(USERMODE_TEST),1)
 # below the BIOS staging limit.
 PACKAGED_USER_PROGS := hello u0test
 else
-PACKAGED_USER_PROGS := hello u0test test_mmap persist_init timecheck
+# Keep the normal archive under the BIOS staging limit; test_mmap remains
+# available from the separate user_prog build.
+PACKAGED_USER_PROGS := hello u0test persist_init timecheck
 endif
 # Additional static programs requested on the command line:
 #   make PACKAGED_USER_PROGS_EXTRA="mytool" ...

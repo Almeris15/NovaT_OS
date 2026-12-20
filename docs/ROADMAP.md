@@ -513,19 +513,42 @@ evidence is the full `make check` matrix (see `docs/STATUS_MATRIX.md`).
 
 ### F2 — Usability and userland
 
-**State:** Planned. The console userland is usable for create/open/edit/save and
-file management; this phase makes it comfortable without changing the T3 model.
+**State:** Partial. The console userland covers create/open/edit/save, file
+management, shell history/completion, core inspection/copy commands, bounded
+pipes/redirection, scripting, and `chmod` metadata. The persistent data volume
+stays `/persist` (no bootable system root), and packaging is documented. The
+init/service manager and the multi-megabyte editor round-trip remain open.
 
-- [ ] Shell: command history, tab completion, pipes/redirection, `cp`, `chmod`,
-  `du`, `find`, `grep`, and simple scripting. Keep the recovery shell behavior.
-- [ ] Editor: search, undo, line numbers, and reliable large-file save within
-  the supported cap.
+- [x] Shell: bounded command history (Up/Down), command and path/argument
+  completion (Tab), `cp`, recursive `du`, bounded-depth `find`, `grep`, and
+  plain-text scripts (`source`, one command per line). `make vm-userland-test`
+  exercises these on `/persist` and verifies recovery-shell behavior.
+- [x] Shell: one-stage pipelines with `grep -`/`cat -` consumers, `>`/`>>`
+  redirection of console output (bounded to 64 KiB per command), and octal
+  `chmod` metadata updates. Permission metadata is not access control under the
+  current single-user T3 model. `make vm-userland-test` covers pipe flow,
+  redirection/append, chmod/stat, and recovery-shell behavior.
+- [ ] Multi-stage pipelines and output larger than the bounded capture buffer.
+  Preserve the kernel recovery shell when the persistent volume is absent,
+  rejected, or read-only.
+- [x] Editor: text search, single-operation undo for insert/delete/replace,
+  numbered line listing, and staged saves using a temporary file plus rollback
+  backup. Reads and saves enforce the current 8 MiB file limit; failed writes
+  leave the previous file intact. `make vm-userland-test` covers search, undo,
+  and rejected saves on exhausted/read-only storage.
+- [ ] Round-trip a multi-megabyte editor buffer through save/reopen and verify
+  exact host-side bytes up to the supported 8 MiB cap.
 - [ ] Init/service manager: configuration file, start/stop/restart, log capture,
   and clean shutdown; keep the `/persist` workflow documented.
-- [ ] Decide the persistent-root question: implement a bootable system volume,
-  or explicitly keep `/persist` plus host-managed upgrade as the supported model.
-- [ ] Packaging: document a reproducible path for adding user programs; consider
-  signed bundles only after G19 is defined.
+- [x] Decide the persistent-root question: keep `/persist` plus host-managed
+  upgrade/rollback as the supported model. The boot image stays replaceable and
+  independent; booting the system root from the persistent volume is not
+  implemented and is not claimed (see `docs/reference/VM_STORAGE.md` and
+  `RELEASE.md`).
+- [x] Packaging: document a reproducible path for adding user programs; the
+  static build/package/launch flow and `PACKAGED_USER_PROGS_EXTRA` worked example
+  are in `docs/reference/USER_MODE_PROGRAMMING.md`. Signed bundles remain
+  deferred until G19 is defined.
 
 **Acceptance:** a user can edit, copy, move, inspect, run programs, and recover
 from faults entirely inside the VM; `make vm-userland-test` is extended to the

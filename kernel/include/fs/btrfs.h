@@ -387,6 +387,9 @@ int btrfs_unlink(const char* path);
 
 /* Rename a file or directory within the mounted filesystem (S2). */
 int btrfs_rename(const char* old_path, const char* new_path);
+/* Change permission metadata on a writable mounted volume. This does not
+ * implement access control; NovaT remains a trusted-console single-user model. */
+int btrfs_chmod(const char* path, uint32_t permissions);
 
 /* Exported helpers */
 btrfs_fs_t* btrfs_get_fs(void);

@@ -117,12 +117,14 @@ send_text() {
       '/') key=slash ;;
       '.') key=dot ;;
       '-') key=minus ;;
+      '>') key=shift-dot ;;
+      '|') key=shift-backslash ;;
       ' ') key=spc ;;
       *) echo "[vm-userland] unsupported injected character: $ch" >&2; exit 2 ;;
     esac
     send_key "$key"
   done
-  send_key ret
+  if [[ "${2:-submit}" == "submit" ]]; then send_key ret; fi
 }
 
 echo "[vm-userland] Boot 1: edit, save, return to shell, then copy"
@@ -134,6 +136,13 @@ wait_for '[shell-test] touch path=/persist/u2-temp'
 wait_for '[shell-test] touch path writable=1'
 wait_for '[shell-test] touch create rc=0'
 wait_for '[btrfs] create: /persist/u2-temp'
+send_text 'hel' partial
+send_key tab
+send_key ret
+wait_for 'Commands:'
+send_key up
+send_key ret
+wait_count 'Commands:' 2
 send_text 'mv /persist/u2-temp /persist/u2-renamed'
 wait_for '[shell-test] command=mv'
 wait_for '[btrfs] rename: /persist/u2-temp -> /persist/u2-renamed'
@@ -146,17 +155,68 @@ wait_for '[btrfs] unlink: /persist/u2-renamed'
 send_text 'exec /bin/editor'
 wait_for 'NovaT Editor v1.0'
 send_text 'n u2 editor persisted'
+send_text 'f editor'
+wait_for '1: u2 editor persisted'
+send_text 'd 1'
+send_text u
+wait_for 'Undo: deleted line restored'
+send_text 'e 1 temporary edit'
+send_text u
+wait_for 'Undo: previous line restored'
 send_text 's /persist/u2.txt'
 send_text q
-wait_for 'Saved 1 lines to /persist/u2.txt'
+wait_for 'Saved 1 lines (20 bytes) to /persist/u2.txt'
 wait_count '[shell] ready' 2
 send_text 'exec /bin/editor /persist/u2.txt'
 wait_for 'Loaded 1 lines from /persist/u2.txt'
+send_text 'e 1 temporary rewrite'
+send_text u
+wait_for 'Undo: previous line restored'
 send_text 'e 1 u2 editor rewritten'
 send_text 's /persist/u2.txt'
-wait_for 'Saved 1 lines to /persist/u2.txt'
+wait_for 'Saved 1 lines (20 bytes) to /persist/u2.txt'
 send_text q
 wait_count '[shell] ready' 3
+send_text 'cp /persist/u2.txt /persist/u2-shell-copy'
+wait_for 'Copied /persist/u2.txt to /persist/u2-shell-copy'
+send_text 'stat /persist/u2-shell-c' partial
+send_key tab
+send_key ret
+wait_for 'File: /persist/u2-shell-copy'
+send_text 'echo pwd /persist/f2-script'
+send_text 'source /persist/f2-script'
+wait_for 'Running script: /persist/f2-script'
+wait_for '[script] pwd'
+send_text 'rm /persist/f2-script'
+wait_for '[btrfs] unlink: /persist/f2-script'
+send_text 'echo piped | grep piped -'
+wait_for 'piped'
+send_text 'ls /persist | grep u2.txt -'
+wait_for 'u2.txt'
+send_text 'echo redirected > /persist/f2-redir'
+send_text 'echo appended >> /persist/f2-redir'
+send_text 'grep appended /persist/f2-redir'
+wait_for 'appended'
+send_text 'chmod 600 /persist/f2-redir'
+wait_for '[btrfs] chmod: /persist/f2-redir mode=0x180'
+send_text 'stat /persist/f2-redir'
+wait_for 'Mode: 0x180'
+send_text 'chmod 644 /persist/f2-redir'
+send_text 'rm /persist/f2-redir'
+wait_for '[btrfs] unlink: /persist/f2-redir'
+send_text 'ls /persist > /persist/f2-listing'
+send_text 'grep u2.txt /persist/f2-listing'
+wait_for '/persist/f2-listing:u2.txt'
+send_text 'rm /persist/f2-listing'
+wait_for '[btrfs] unlink: /persist/f2-listing'
+send_text 'grep u2 /persist/u2-shell-copy'
+wait_for '/persist/u2-shell-copy:u2 editor rewritten'
+send_text 'find /persist u2-shell-copy'
+wait_for '/persist/u2-shell-copy'
+send_text 'du /persist/u2-shell-copy'
+wait_for '/persist/u2-shell-copy'
+send_text 'rm /persist/u2-shell-copy'
+wait_for '[btrfs] unlink: /persist/u2-shell-copy'
 send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2-copy.txt'
 wait_for 'Copied '
 wait_count '[shell] ready' 4
@@ -234,7 +294,7 @@ send_text 'exec /bin/editor'
 wait_for 'NovaT Editor v1.0'
 send_text 'n attempted overwrite'
 send_text 's /persist/u2.txt'
-wait_for 'Error: Cannot create /persist/u2.txt'
+wait_for 'Error: Cannot create temporary save for /persist/u2.txt'
 send_text q
 wait_count '[shell] ready' 2
 send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2.txt'
@@ -260,7 +320,7 @@ send_text 'exec /bin/editor'
 wait_for 'NovaT Editor v1.0'
 send_text 'n attempted overwrite'
 send_text 's /persist/u2.txt'
-wait_for 'Error: Cannot create /persist/u2.txt'
+wait_for 'Error: Cannot create temporary save for /persist/u2.txt'
 send_text q
 wait_count '[shell] ready' 2
 send_text 'exec /bin/fileutil copy /persist/u2.txt /persist/u2.txt'

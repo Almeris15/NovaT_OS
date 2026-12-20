@@ -1676,6 +1676,49 @@ static int directory_is_empty(uint64_t dir_inode, const mut_item_t* items,
 /* High-level operations                                               */
 /* ------------------------------------------------------------------ */
 
+int btrfs_chmod(const char* path, uint32_t permissions) {
+    if (!btrfs_fs.mounted || !btrfs_fs.writable || !path ||
+        (permissions & ~0777u)) return -1;
+    uint64_t inode = 0;
+    if (btrfs_resolve_path(path, &inode) != 0) return -1;
+    if (btrfs_journal_begin() != 0) return -1;
+    if (btrfs_alloc_snapshot() != 0) {
+        btrfs_journal_abort();
+        return -1;
+    }
+
+    uint32_t count = 0, data_size = 0;
+    mut_old_count = 0;
+    uint8_t payload[256];
+    uint32_t payload_size = sizeof(payload);
+    if (collect_tree(btrfs_fs.fs_root, mut_items, &count, mut_data,
+                     &data_size) != 0 ||
+        find_inode_payload(mut_items, count, mut_data, inode, payload,
+                           &payload_size) != 0 ||
+        payload_size < 0x38) {
+        btrfs_journal_abort();
+        btrfs_alloc_rollback();
+        return -1;
+    }
+
+    uint64_t generation = btrfs_fs.generation + 1;
+    uint32_t mode = 0;
+    memcpy(&mode, payload + 0x34, sizeof(mode));
+    mode = (mode & ~0777u) | permissions;
+    memcpy(payload + 0x08, &generation, sizeof(generation));
+    memcpy(payload + 0x34, &mode, sizeof(mode));
+    mut_change_t change = {
+        { inode, BTRFS_INODE_ITEM, 0 }, payload, payload_size, 0
+    };
+    if (btrfs_mutate_commit(generation, &change, 1, NULL, 0, 0, 1) != 0) {
+        btrfs_journal_abort();
+        btrfs_alloc_rollback();
+        return -1;
+    }
+    serial_printf("[btrfs] chmod: %s mode=%x\n", path, permissions);
+    return 0;
+}
+
 int btrfs_create(const char* path, uint32_t mode) {
     if (!btrfs_fs.mounted || !btrfs_fs.writable || !path) return -1;
     if ((mode & 0xF000) == 0) mode |= VFS_TYPE_FILE;
