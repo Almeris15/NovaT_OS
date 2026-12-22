@@ -118,6 +118,7 @@ typedef struct task {
     uint32_t pgid;             /* Process Group ID */
     uint32_t sid;              /* Session ID */
     int tty_fd;                /* Controlling terminal fd (-1 if none) */
+    int service_log_fd;        /* /persist/log/<name>.log for service tasks (-1 if none) */
     struct task* process_group_next; /* Next task in same process group */
     struct task* session_next;       /* Next task in same session */
     

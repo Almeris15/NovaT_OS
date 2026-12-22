@@ -10,8 +10,8 @@
  * Boot 2 replays the committed B transaction, appends pattern C, truncates the
  * file, remounts, and then exercises the A1 range path: a 1 MiB file with an
  * offset overwrite, a truncation and an append, an 8 MiB file that is truncated
- * and unlinked, and a 192 KiB file whose last chunk is staged at the journal
- * commit point before halting.
+ * and unlinked, a persistent 12 MiB file above the old 8 MiB cap, and a 192 KiB
+ * file whose last chunk is staged at the journal commit point before halting.
  *
  * Boot 3 replays the staged chunk and verifies every file. Boot 4 is a cold
  * boot that must see the same data and checksums.
@@ -32,6 +32,7 @@
 #define DATA_FILE "/disk/s3data.bin"
 #define DATA_LARGE_FILE "/disk/s3large.bin"
 #define DATA_HUGE_FILE "/disk/s3huge.bin"
+#define DATA_MEGA_FILE "/disk/s3mega.bin"
 #define DATA_STAGED_FILE "/disk/s3staged.bin"
 #define DATA_MARKER "/disk/s3done"
 #define DATA_MARKER2 "/disk/s3done2"
@@ -52,6 +53,8 @@
 
 #define DATA_HUGE_LEN (8u * 1024u * 1024u)
 #define DATA_HUGE_FINAL_LEN (5u * 1024u * 1024u)
+/* Persistent file above the old 8 MiB cap: 12 MiB with 128 KiB extents. */
+#define DATA_MEGA_LEN (12u * 1024u * 1024u)
 
 #define DATA_STAGED_CHUNK DATA_CHUNK
 #define DATA_STAGED_APPLIED (2u * DATA_STAGED_CHUNK)
@@ -463,6 +466,20 @@ static void phase_replay_extend_and_stage(void) {
     }
     data_result("huge unlink verified", !path_exists(DATA_HUGE_FILE));
 
+    /* F3: a persistent file above the old 8 MiB cap. The host verifies its
+     * exact bytes and per-sector checksums after every boot. */
+    if (btrfs_create(DATA_MEGA_FILE, 0644) != 0 ||
+        write_pattern(DATA_MEGA_FILE, 0, DATA_MEGA_LEN, 23, 11) != 0) {
+        data_result("mega file write", 0);
+    } else {
+        data_result("mega file write", 1);
+    }
+    data_result("mega file read back",
+                check_file(DATA_MEGA_FILE, DATA_MEGA_LEN) &&
+                check_segment(DATA_MEGA_FILE, 0, 65536, 23, 11) &&
+                check_segment(DATA_MEGA_FILE, DATA_MEGA_LEN - 65536, 65536,
+                              23, 11));
+
     data_result("originals intact", verify_originals());
 
     /* Marker for boot 3, applied before the staged crash point. */
@@ -512,6 +529,11 @@ static void phase_replay_staged(void) {
                               DATA_LARGE_OVERWRITE_LEN, 13, 5) &&
                 check_segment(DATA_LARGE_FILE, DATA_LARGE_TRUNC_LEN,
                               DATA_LARGE_APPEND_LEN, 17, 9));
+    data_result("mega after replay",
+                check_file(DATA_MEGA_FILE, DATA_MEGA_LEN) &&
+                check_segment(DATA_MEGA_FILE, 0, 65536, 23, 11) &&
+                check_segment(DATA_MEGA_FILE, DATA_MEGA_LEN - 65536, 65536,
+                              23, 11));
     data_result("marker present", path_exists(DATA_MARKER));
     data_result("originals intact", verify_originals());
     data_result("create final marker", btrfs_create(DATA_MARKER2, 0644) == 0);
@@ -533,6 +555,11 @@ static void phase_verify_final(void) {
                 check_file(DATA_STAGED_FILE, DATA_STAGED_LEN) &&
                 check_segment(DATA_STAGED_FILE, 0, DATA_STAGED_LEN, 19, 7));
     data_result("huge file removed", !path_exists(DATA_HUGE_FILE));
+    data_result("mega final after cold boot",
+                check_file(DATA_MEGA_FILE, DATA_MEGA_LEN) &&
+                check_segment(DATA_MEGA_FILE, 0, 65536, 23, 11) &&
+                check_segment(DATA_MEGA_FILE, DATA_MEGA_LEN - 65536, 65536,
+                              23, 11));
     data_result("marker present", path_exists(DATA_MARKER));
     data_result("final marker present", path_exists(DATA_MARKER2));
     data_result("originals intact", verify_originals());

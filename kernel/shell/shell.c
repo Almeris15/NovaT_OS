@@ -15,6 +15,7 @@
 #include <arch/x86_64/idt.h>
 #include <mm/paging.h>
 #include <task/task.h>
+#include <task/service.h>
 #include <stdint.h>
 
 #define SHELL_BUF 256
@@ -22,12 +23,17 @@
 
 static char current_dir[MAX_PATH] = "/";  /* Track current working directory */
 static int shell_script_fd = -1;
-enum { SHELL_CAPTURE_LIMIT = 65536 };
+enum { SHELL_CAPTURE_INITIAL = 4096 };
+enum { SHELL_CAPTURE_LIMIT = 1024 * 1024 };
+enum { SHELL_MAX_PIPELINE_STAGES = 4 };
 static char* shell_capture;
 static size_t shell_capture_len;
-static int shell_capture_overflow;
+static size_t shell_capture_cap;
+static int shell_capture_overflow; /* 1=limit, 2=allocation failure */
 static int shell_capture_kind; /* 1=pipeline producer, 2=redirection */
-static char shell_pipeline_command[SHELL_BUF];
+static char shell_pipeline_stages[SHELL_MAX_PIPELINE_STAGES][SHELL_BUF];
+static int shell_pipeline_stage_count;
+static int shell_pipeline_next_stage;
 static char* shell_pipeline_data;
 static size_t shell_pipeline_len;
 static int shell_pipeline_pending;
@@ -36,23 +42,38 @@ static int shell_redirect_append;
 static char shell_redirect_path[MAX_PATH];
 
 static void shell_capture_char(char ch, void* context) {
-    char* buffer = context;
-    if (shell_capture_len < SHELL_CAPTURE_LIMIT)
-        buffer[shell_capture_len++] = ch;
-    else
-        shell_capture_overflow = 1;
+    (void)context;
+    if (shell_capture_overflow) return;
+    if (!shell_capture) {
+        shell_capture_overflow = 2;
+        return;
+    }
+    if (shell_capture_len == shell_capture_cap) {
+        if (shell_capture_cap >= SHELL_CAPTURE_LIMIT) {
+            shell_capture_overflow = 1;
+            return;
+        }
+        size_t new_cap = shell_capture_cap * 2;
+        if (new_cap > SHELL_CAPTURE_LIMIT) new_cap = SHELL_CAPTURE_LIMIT;
+        char* grown = (char*)realloc(shell_capture, (uint32_t)new_cap);
+        if (!grown) {
+            shell_capture_overflow = 2;
+            return;
+        }
+        shell_capture = grown;
+        shell_capture_cap = new_cap;
+    }
+    shell_capture[shell_capture_len++] = ch;
 }
 
 static void shell_capture_start(int kind) {
-    shell_capture = malloc(SHELL_CAPTURE_LIMIT);
+    shell_capture = (char*)malloc(SHELL_CAPTURE_INITIAL);
     shell_capture_len = 0;
-    shell_capture_overflow = 0;
+    shell_capture_cap = shell_capture ? SHELL_CAPTURE_INITIAL : 0;
+    shell_capture_overflow = shell_capture ? 0 : 2;
     shell_capture_kind = kind;
     if (shell_capture)
-        console_set_output_hook(task_current(), shell_capture_char,
-                                shell_capture);
-    else
-        shell_capture_overflow = 1;
+        console_set_output_hook(task_current(), shell_capture_char, NULL);
 }
 
 static void shell_capture_finish(void) {
@@ -63,10 +84,16 @@ static void shell_capture_finish(void) {
         console_write("shell: output capture allocation failed\n");
         return;
     }
-    if (shell_capture_overflow)
-        console_write("shell: output exceeds the 64 KiB capture limit\n");
+    if (shell_capture_overflow == 2)
+        console_write("shell: output capture allocation failed\n");
+    else if (shell_capture_overflow)
+        console_write("shell: output exceeds the 1 MiB capture limit\n");
 
     if (kind == 1) {
+        if (shell_pipeline_data) {
+            free(shell_pipeline_data);
+            shell_pipeline_len = 0;
+        }
         shell_pipeline_data = shell_capture;
         shell_pipeline_len = shell_capture_len;
         shell_capture = NULL;
@@ -124,25 +151,47 @@ static void shell_capture_finish(void) {
     shell_capture = NULL;
 }
 
-static int shell_prepare_command(char* line) {
-    char* pipe = strchr(line, '|');
-    if (pipe) {
-        if (strchr(pipe + 1, '|')) {
-            console_write("shell: only one pipeline stage is supported\n");
+static int shell_prepare_pipeline(char* line) {
+    char* segments[SHELL_MAX_PIPELINE_STAGES];
+    int count = 0;
+    char* cursor = line;
+    for (;;) {
+        char* bar = strchr(cursor, '|');
+        if (bar) *bar = '\0';
+        char* start = cursor;
+        while (*start == ' ' || *start == '\t') start++;
+        char* end = start + strlen(start);
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+        if (count >= SHELL_MAX_PIPELINE_STAGES) {
+            console_write("shell: too many pipeline stages (max 4)\n");
             return -1;
         }
-        *pipe++ = '\0';
-        while (*pipe == ' ' || *pipe == '\t') pipe++;
-        char* end = pipe + strlen(pipe);
-        while (end > pipe && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
-        if (!*line || !*pipe || strlen(pipe) >= sizeof(shell_pipeline_command)) {
+        if (!*start) {
             console_write("shell: invalid pipeline\n");
             return -1;
         }
-        strlcpy(shell_pipeline_command, pipe, sizeof(shell_pipeline_command));
-        shell_pipeline_pending = 1;
-        shell_capture_start(1);
-        return 0;
+        segments[count++] = start;
+        if (!bar) break;
+        cursor = bar + 1;
+    }
+    for (int i = 0; i < count; i++) {
+        if (strlen(segments[i]) >= SHELL_BUF) {
+            console_write("shell: invalid pipeline\n");
+            return -1;
+        }
+        strlcpy(shell_pipeline_stages[i], segments[i], SHELL_BUF);
+    }
+    shell_pipeline_stage_count = count;
+    shell_pipeline_next_stage = 1;
+    shell_pipeline_pending = 1;
+    strlcpy(line, shell_pipeline_stages[0], SHELL_BUF);
+    shell_capture_start(1);
+    return 0;
+}
+
+static int shell_prepare_command(char* line) {
+    if (strchr(line, '|')) {
+        return shell_prepare_pipeline(line);
     }
 
     char* redirect = strchr(line, '>');
@@ -396,7 +445,7 @@ static int shell_readline(char* buf, int maxlen) {
                 "rm", "mv", "echo", "truncate", "sync", "exec", "env",
                 "setenv", "unsetenv", "kill", "top", "date", "keymap",
                 "reboot", "shutdown", "ifconfig", "ping", "ping6", "cp",
-                "du", "find", "grep", "source", "chmod"
+                "du", "find", "grep", "source", "chmod", "service"
             };
             int first_token = 1;
             for (int i = 0; i < len; i++)
@@ -504,7 +553,8 @@ static void cmd_help(void) {
     console_write("  find [path] [name] - List paths, optionally by basename\n");
     console_write("  grep <text> <file> - Print matching lines\n");
     console_write("  chmod <mode> <path> - Set permission metadata (no access control)\n");
-    console_write("  Pipeline: command | grep <text> -\n");
+    console_write("  service <list|start|stop|restart|log> [name] - Manage /persist services\n");
+    console_write("  Pipeline: command | command | grep <text> - (up to 4 stages)\n");
     console_write("  Redirection: command > file or command >> file\n");
     console_write("  source <file>   - Run a plain-text script (one command per line)\n");
     console_write("  stat <path>     - Show file type, mode, size and ownership\n");
@@ -546,6 +596,34 @@ static void cmd_irqs(void) {
     irq_print_stats();
 }
 
+static void cmd_service(int argc, char* argv[]) {
+    if (argc < 2 || !argv[1] || !argv[1][0]) {
+        console_write("service: usage: service <list|start|stop|restart|log> [name]\n");
+        return;
+    }
+    const char* action = argv[1];
+    if (strcmp(action, "list") == 0) {
+        service_manager_list();
+        return;
+    }
+    const char* name = argc > 2 ? argv[2] : NULL;
+    if (!name || !name[0]) {
+        console_printf("service: %s requires a name\n", action);
+        return;
+    }
+    if (strcmp(action, "start") == 0) {
+        service_manager_start(name);
+    } else if (strcmp(action, "stop") == 0) {
+        service_manager_stop(name);
+    } else if (strcmp(action, "restart") == 0) {
+        service_manager_restart(name);
+    } else if (strcmp(action, "log") == 0) {
+        service_manager_log(name);
+    } else {
+        console_write("service: usage: service <list|start|stop|restart|log> [name]\n");
+    }
+}
+
 static void cmd_ps(void) {
     task_list_all();
 }
@@ -580,27 +658,23 @@ static void cmd_cat(const char* path) {
         console_write_n(shell_pipeline_data, shell_pipeline_len);
         return;
     }
-    vfs_stat_t st;
-    if (vfs_stat(path, &st) != 0) {
-        console_write("cat: cannot stat\n");
-        return;
-    }
-    int fd = vfs_open(path);
+    int fd = vfs_open_mode(path, 0);
     if (fd < 0) {
-        console_write("cat: cannot open\n");
+        console_printf("cat: cannot open %s\n", path);
         return;
     }
-    uint64_t to_read = st.size;
-    if (to_read > 65536) to_read = 65536; /* bounded kernel report */
-    char* buf = (char*)malloc((size_t)to_read + 1);
-    if (!buf) { console_write("cat: oom\n"); vfs_close(fd); return; }
-    int n = vfs_read(fd, buf, (uint32_t)to_read);
-    if (n > 0) {
-        buf[n] = '\0';
-        console_write(buf);
+    char* buf = (char*)malloc(4096);
+    if (!buf) {
+        console_write("cat: oom\n");
+        vfs_close(fd);
+        return;
     }
-    vfs_close(fd);
+    int n;
+    while ((n = vfs_read(fd, buf, 4096)) > 0) {
+        console_write_n(buf, (size_t)n);
+    }
     free(buf);
+    vfs_close(fd);
 }
 
 static int shell_is_directory(const vfs_stat_t* st) {
@@ -872,25 +946,71 @@ static int shell_path_exists(const char* path) {
     return vfs_stat(path, &st) == 0;
 }
 
+static int shell_join_args(char* out, size_t cap, char* argv[], int first,
+                           int last) {
+    size_t used = 0;
+    for (int i = first; i <= last; i++) {
+        if (i > first) {
+            if (used + 1 >= cap) return -1;
+            out[used++] = ' ';
+        }
+        size_t len = strlen(argv[i]);
+        if (used + len >= cap) return -1;
+        memcpy(out + used, argv[i], len);
+        used += len;
+    }
+    out[used] = '\0';
+    return 0;
+}
+
 static void cmd_echo(int argc, char* argv[]) {
     /* Forms:
-       - echo TEXT               -> print TEXT
-       - echo TEXT > <path>      -> overwrite file with TEXT
-       - echo TEXT >> <path>     -> append TEXT to file
+       - echo TEXT               -> print TEXT (multiple words join with spaces)
+       - echo TEXT > <path>      -> overwrite file with TEXT and newline
+       - echo TEXT >> <path>     -> append TEXT and newline to file
+       - echo TEXT <path>        -> legacy shorthand for writing TEXT
        Paths may be under /mem or a writable /disk mount. */
     if (argc <= 1) { console_write("\n"); return; }
-    if (argc == 2) { console_write(argv[1]); console_write("\n"); return; }
+    int op_index = -1;
     int append = 0;
-    const char* op = argv[2];
-    const char* path = NULL;
-    if (strcmp(op, ">>") == 0) { append = 1; if (argc > 3) path = argv[3]; }
-    else if (strcmp(op, ">") == 0) { append = 0; if (argc > 3) path = argv[3]; }
-    else {
-        /* Treat argv[2] as path directly: overwrite by default */
-        path = argv[2];
-        append = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], ">>") == 0) {
+            append = 1;
+            op_index = i;
+            break;
+        }
+        if (strcmp(argv[i], ">") == 0) {
+            append = 0;
+            op_index = i;
+            break;
+        }
     }
-    if (!path || !path[0]) { console_write("echo: missing path\n"); return; }
+    const char* path = NULL;
+    int text_last = argc - 1;
+    if (op_index < 0 && shell_capture_kind != 2 && argc == 3 &&
+        argv[2][0] == '/') {
+        /* Backwards-compatible shorthand: echo TEXT /path */
+        path = argv[2];
+        text_last = 1;
+    } else if (op_index >= 0) {
+        if (op_index + 1 >= argc) {
+            console_write("echo: missing path\n");
+            return;
+        }
+        path = argv[op_index + 1];
+        text_last = op_index - 1;
+    }
+    if (!path) {
+        char text[SHELL_BUF];
+        if (shell_join_args(text, sizeof(text), argv, 1, argc - 1) != 0) {
+            console_write("echo: line too long\n");
+            return;
+        }
+        console_write(text);
+        console_write("\n");
+        return;
+    }
+    if (!path[0]) { console_write("echo: missing path\n"); return; }
 
     int is_mem = (strncmp(path, "/mem/", 5) == 0);
     if (!is_mem && !shell_writable_btrfs_path(path)) {
@@ -898,7 +1018,16 @@ static void cmd_echo(int argc, char* argv[]) {
         return;
     }
 
-    const char* text = argv[1];
+    char text[SHELL_BUF];
+    if (text_last < 1) {
+        text[0] = '\0';
+    } else if (shell_join_args(text, sizeof(text) - 1, argv, 1, text_last) != 0) {
+        console_write("echo: line too long\n");
+        return;
+    }
+    size_t text_len = strlen(text);
+    text[text_len++] = '\n';
+
     if (!append) {
         if (is_mem) {
             vfs_unlink(path);
@@ -932,7 +1061,7 @@ static void cmd_echo(int argc, char* argv[]) {
             (void)vfs_lseek(fd, (int64_t)st.size, 0);
         }
     }
-    int n = vfs_write(fd, text, (uint32_t)strlen(text));
+    int n = vfs_write(fd, text, (uint32_t)text_len);
     if (n < 0) { console_write("echo: write failed\n"); }
     vfs_close(fd);
 }
@@ -1528,6 +1657,7 @@ static void cmd_ping6(const char* target) {
 }
 
 static void cmd_reboot(void) {
+    service_manager_shutdown();
     serial_puts("[lifecycle] guest reboot requested\n");
     console_write("Rebooting...\n");
     __asm__ __volatile__("cli");
@@ -1537,6 +1667,7 @@ static void cmd_reboot(void) {
 }
 
 static void cmd_shutdown(void) {
+    service_manager_shutdown();
     serial_puts("[lifecycle] guest shutdown requested\n");
     console_write("Shutting down...\n");
     __asm__ __volatile__("cli");
@@ -1554,19 +1685,28 @@ void shell_run(void) {
     serial_puts("[shell] ready\n");
     console_write("Simple shell. Type 'help'.\n");
     for (;;) {
-        if (shell_capture_kind) shell_capture_finish();
         if (shell_pipeline_input_active) {
             free(shell_pipeline_data);
             shell_pipeline_data = NULL;
             shell_pipeline_len = 0;
             shell_pipeline_input_active = 0;
         }
+        if (shell_capture_kind) shell_capture_finish();
         int pipeline_consumer = shell_pipeline_pending;
         int len;
         if (pipeline_consumer) {
             shell_pipeline_pending = 0;
             shell_pipeline_input_active = 1;
-            strlcpy(line, shell_pipeline_command, sizeof(line));
+            strlcpy(line, shell_pipeline_stages[shell_pipeline_next_stage],
+                    sizeof(line));
+            shell_pipeline_next_stage++;
+            if (shell_pipeline_next_stage < shell_pipeline_stage_count) {
+                shell_capture_start(1);
+                shell_pipeline_pending = 1;
+            } else {
+                shell_pipeline_stage_count = 0;
+                shell_pipeline_next_stage = 0;
+            }
             len = (int)strlen(line);
         } else {
             shell_prompt();
@@ -1618,6 +1758,10 @@ void shell_run(void) {
         }
         if (strcmp(argv[0], "chmod") == 0) {
             cmd_chmod(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
+            continue;
+        }
+        if (strcmp(argv[0], "service") == 0) {
+            cmd_service(argc, argv);
             continue;
         }
         if (strcmp(argv[0], "stat") == 0) { cmd_stat(argc > 1 ? argv[1] : NULL); continue; }

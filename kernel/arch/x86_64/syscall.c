@@ -535,7 +535,13 @@ void sys_exit(int code) {
 int sys_write(int fd, const char* buf, int count) {
     if (count < 0) return -1;
     if (!is_user_ptr(buf, (uint64_t)count)) return -1;
-    if (fd == 1 || fd == 2) { /* stdout/stderr -> serial (so user-mode output is visible in smoke-test logs) */
+    if (fd == 1 || fd == 2) { /* stdout/stderr -> serial or service log capture */
+        task_t* current = task_current();
+        if (current && current->service_log_fd >= 0) {
+            int written = vfs_write(current->service_log_fd, buf,
+                                    (uint32_t)count);
+            return written < 0 ? -1 : written;
+        }
         for (int i = 0; i < count; i++) {
             serial_putc(buf[i]);
         }

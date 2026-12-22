@@ -5,6 +5,7 @@
 #define MAXLINES 8192
 #define MAXLINE  1024
 #define MAX_FILE_BYTES (8u * 1024u * 1024u)
+#define IO_BUF_SIZE (64u * 1024u)
 
 static char* lines[MAXLINES];
 static char* load_lines[MAXLINES];
@@ -77,24 +78,58 @@ int save_file(const char* filename) {
         printf("Error: Cannot create temporary save for %s\n", filename);
         return 1;
     }
+    char* buffer = (char*)malloc(IO_BUF_SIZE);
+    if (!buffer) {
+        printf("Error: out of memory for save buffer\n");
+        close(fd);
+        unlink(temporary);
+        return 1;
+    }
+    size_t buffered = 0;
     size_t total = 0;
     for (int i = 0; i < numlines; i++) {
         size_t len = strlen(lines[i]);
         if (len + 1 > MAX_FILE_BYTES - total) {
             printf("Error: file exceeds 8 MiB save limit\n");
+            free(buffer);
             close(fd);
             unlink(temporary);
             return 1;
         }
         total += len + 1;
-        if (write(fd, lines[i], len) != (int)len ||
-            write(fd, "\n", 1) != 1) {
-            printf("Error: write failed for %s\n", filename);
-            close(fd);
-            unlink(temporary);
-            return 1;
+        if (buffered + len + 1 > IO_BUF_SIZE) {
+            if (buffered > 0 && write(fd, buffer, buffered) != (int)buffered) {
+                printf("Error: write failed for %s\n", filename);
+                free(buffer);
+                close(fd);
+                unlink(temporary);
+                return 1;
+            }
+            buffered = 0;
+        }
+        if (len + 1 <= IO_BUF_SIZE) {
+            memcpy(buffer + buffered, lines[i], len);
+            buffer[buffered + len] = '\n';
+            buffered += len + 1;
+        } else {
+            if (write(fd, lines[i], len) != (int)len ||
+                write(fd, "\n", 1) != 1) {
+                printf("Error: write failed for %s\n", filename);
+                free(buffer);
+                close(fd);
+                unlink(temporary);
+                return 1;
+            }
         }
     }
+    if (buffered > 0 && write(fd, buffer, buffered) != (int)buffered) {
+        printf("Error: write failed for %s\n", filename);
+        free(buffer);
+        close(fd);
+        unlink(temporary);
+        return 1;
+    }
+    free(buffer);
     if (fsync(fd) != 0) {
         printf("Error: sync failed for %s\n", filename);
         close(fd);
@@ -139,10 +174,23 @@ int save_file(const char* filename) {
     return 0;
 }
 
+static void free_loaded_lines(int count) {
+    for (int j = 0; j < count; j++) {
+        free(load_lines[j]);
+        load_lines[j] = NULL;
+    }
+}
+
 int open_file(const char* filename) {
     int fd = open(filename);
     if (fd < 0) {
         printf("Error: Cannot open %s\n", filename);
+        return 1;
+    }
+    char* io_buffer = (char*)malloc(IO_BUF_SIZE);
+    if (!io_buffer) {
+        printf("Error: out of memory for read buffer\n");
+        close(fd);
         return 1;
     }
     int loaded_count = 0;
@@ -150,59 +198,63 @@ int open_file(const char* filename) {
     int n;
     size_t used = 0;
     size_t total = 0;
-    char buf[256];
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    while ((n = read(fd, io_buffer, IO_BUF_SIZE)) > 0) {
         if ((size_t)n > MAX_FILE_BYTES - total) {
             printf("Error: file exceeds editor 8 MiB limit\n");
             close(fd);
-            for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+            free(io_buffer);
+            free_loaded_lines(loaded_count);
             return 1;
         }
         total += (size_t)n;
         for (int i = 0; i < n; i++) {
-            if (buf[i] == '\n') {
+            if (io_buffer[i] == '\n') {
                 if (loaded_count == MAXLINES) {
                     printf("Error: file exceeds editor line limit\n");
                     close(fd);
-                    for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+                    free(io_buffer);
+                    free_loaded_lines(loaded_count);
                     return 1;
                 }
                 line[used] = '\0';
                 load_lines[loaded_count] = malloc(used + 1);
                 if (!load_lines[loaded_count]) {
                     close(fd);
-                    for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+                    free(io_buffer);
+                    free_loaded_lines(loaded_count);
                     return 1;
                 }
                 strlcpy(load_lines[loaded_count], line, used + 1);
                 loaded_count++;
                 used = 0;
             } else if (used < MAXLINE - 1 && loaded_count < MAXLINES) {
-                line[used++] = buf[i];
+                line[used++] = io_buffer[i];
             } else {
                 printf("Error: line exceeds editor limit\n");
                 close(fd);
-                for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+                free(io_buffer);
+                free_loaded_lines(loaded_count);
                 return 1;
             }
         }
     }
+    free(io_buffer);
     if (n < 0) {
         printf("Error: read failed for %s\n", filename);
         close(fd);
-        for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+        free_loaded_lines(loaded_count);
         return 1;
     }
     close(fd);
     if (used != 0) {
         if (loaded_count == MAXLINES) {
-            for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+            free_loaded_lines(loaded_count);
             return 1;
         }
         line[used] = '\0';
         load_lines[loaded_count] = malloc(used + 1);
         if (!load_lines[loaded_count]) {
-            for (int j = 0; j < loaded_count; j++) free(load_lines[j]);
+            free_loaded_lines(loaded_count);
             return 1;
         }
         strlcpy(load_lines[loaded_count], line, used + 1);

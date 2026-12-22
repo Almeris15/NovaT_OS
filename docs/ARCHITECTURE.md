@@ -786,11 +786,12 @@ The Btrfs parser and VFS adapter are present, but a normal boot does not mount a
 Btrfs volume as the system root. The optional G12 `/persist` volume is a separate
 NovaT-extended data disk. S2–S4 writes are verified on disposable `NVTALLOC`
 fixtures; writes are range-based in 64 KiB commits with 128 KiB extents (files
-capped at 8 MiB), and each commit rebuilds the extent tree from the new
-filesystem tree and allocator log (A3). The extent tree covers the `NVTALLOC`
-mixed chunk with one ref per extent (no snapshots or clones), the journal is not
-a Btrfs log tree, and physical-media durability is unverified. Images modified
-through this path are not claimed to be generally interoperable with other Btrfs
+capped at 16 MiB), and each commit rebuilds the extent tree from the new
+filesystem tree and allocator log (A3). The extent tree covers the SYSTEM
+chunk's static tree block and the `NVTALLOC` mixed chunk with one ref per extent
+(no snapshots, clones, or shared-ref semantics), the journal is not a Btrfs log
+tree, and physical-media durability is unverified. Images modified through this
+path are not claimed to be generally interoperable with other Btrfs
 implementations.
 
 ### 7.4 Btrfs Durability (S4)

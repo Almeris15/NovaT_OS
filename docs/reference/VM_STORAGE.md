@@ -24,6 +24,7 @@ Not in scope:
 - GPT/partition discovery or a partitioned system-disk layout;
 - reading or writing standard `mkfs.btrfs` images with the NovaT allocator;
 - an in-guest upgrade transaction, snapshots, or a log tree;
+- a userland PID 1 or service dependency/restart policy;
 - physical-device durability or power-loss testing.
 
 ## Disk layout
@@ -42,8 +43,8 @@ The filesystem is NovaT's writable Btrfs extension:
 - standard superblock at `0x10000` with BLAKE2b-256 checksums;
 - the NovaT `NVTALLOC` allocator state block at `0x230000`
   (`MIXED_CHUNK + 0x30000` in the fixture layout);
-- a Btrfs extent tree covering the mixed chunk, rebuilt and journaled on every
-  committed transaction;
+- a Btrfs extent tree covering the SYSTEM chunk's live tree blocks and the
+  mixed chunk, rebuilt and journaled on every committed transaction;
 - the NovaT redo journal in the reserved `0x20000..0x100000` area.
 
 A standard Btrfs image without the allocator state block still mounts
@@ -63,14 +64,49 @@ read-only through the S0 path, but cannot be used as the S5 data volume.
 5. The scheduler starts the persistent init as a ring-3 task. The kernel shell
    remains a separate task and stays available for recovery and diagnostics.
 
-The init is deliberately small: the gate only requires proof that the boot path
-reads and executes the user-mode program from the mounted volume. It is not a
-full service manager.
+The init is deliberately small: it proves the boot path reads and executes the
+user-mode program from the mounted volume. Additional services are managed by
+the kernel-hosted service manager described below.
 
 `/persist/init` is installed once. Replacing the boot image does **not**
 overwrite an existing `/persist/init`; the volume's copy is authoritative. To
 install a newer packaged init, remove `/persist/init` (or restore a fresh data
 image) while the VM is stopped, or delete it through the shell, then boot again.
+
+## Service manager (F2)
+
+The kernel-hosted service manager reads `/persist/services.conf` when the
+persistent volume is mounted writable. Each non-empty, non-comment line has the
+form:
+
+```text
+name /path/to/program [arg ...]
+```
+
+Names are up to 31 characters from letters, digits, `-`, `_`, and `.`; at most
+four services are configured, with up to four arguments each. Service programs
+must be absolute paths. Lines that fail validation are reported on the serial
+log and ignored without blocking the shell or other services.
+
+At boot, configured services are started as ring-3 tasks with their stdout and
+stderr captured to `/persist/log/<name>.log` (the directory is created on
+demand and the log is truncated at each start). The shell manages them with:
+
+```text
+service list
+service start <name>
+service stop <name>
+service restart <name>
+service log <name>
+```
+
+`service list` shows running/stopped state. `service stop` terminates the task
+and detaches its log; a later start or restart truncates and reuses the log, so
+a stopped service's log reflects its most recent run. `reboot` and `shutdown`
+call `service_manager_shutdown()`, which sends `SIGKILL` to each managed service
+and detaches its log before the guest reset/power-off path. If `/persist` is
+absent, rejected, or read-only, the service manager is inactive and the kernel
+recovery shell starts normally without reading or writing the volume.
 
 ## On-disk compatibility and versioning
 
@@ -161,10 +197,13 @@ Logs and provenance are written to `build/vm-storage/log/`.
 - Raw second-disk layout; no GPT or partition discovery.
 - No general Btrfs write interoperability; the NovaT journal is not a Btrfs log
   tree and the allocator state is NovaT-specific.
-- File writes are capped at 8 MiB (128 KiB per extent, 256 extents per inode).
-  Each commit updates the Btrfs extent tree and the mixed block group's accounting,
-  but only for the NovaT allocator's mixed chunk (one ref per extent; the SYSTEM
-  chunk is untracked).
-- The init launch path is a single ELF, not a service manager.
+- File writes are capped at 16 MiB (128 KiB per extent, 256 extents per inode).
+  Each commit updates the Btrfs extent tree and per-chunk block-group accounting:
+  the SYSTEM chunk records its static chunk-tree block with a `TREE_BLOCK_REF`,
+  and the NovaT allocator's mixed chunk records data/tree extents with one ref
+  per extent. Shared refs, clones, and snapshots are unsupported.
+- The init launch path is a single ELF; extra services are configured through
+  `/persist/services.conf` and run by the kernel-hosted service manager. There
+  is no userland PID 1, dependency ordering, or automatic restart policy.
 - Physical hardware, physical power loss, and `NVTALLOC` migration tooling are
   future work (G15 covers the host-facing install/release workflow).

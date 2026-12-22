@@ -657,6 +657,8 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                 raise ValueError("superblock checksum mismatch")
             root = struct.unpack_from("<Q", raw, 0x50)[0]
             root_level = raw[0xC6]
+            chunk_root = struct.unpack_from("<Q", raw, 0x58)[0]
+            chunk_root_level = raw[0xC7]
 
             chunk_logical, chunk_length, cursor, free_ranges = \
                 read_alloc_ranges(image)
@@ -670,11 +672,17 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                 roots[tree] = (struct.unpack_from("<Q", item, 176)[0],
                                item[238])
 
-            # Every block reachable from the new superblock.
+            # Every block reachable from the new superblock, including the
+            # static chunk-tree blocks in the SYSTEM chunk.
             live = {}
-            for tree in (ROOT_TREE, FS_TREE, CSUM_TREE, EXTENT_TREE):
-                tree_root, level = ((root, root_level) if tree == ROOT_TREE
-                                    else roots[tree])
+            for tree in (ROOT_TREE, FS_TREE, CSUM_TREE, EXTENT_TREE,
+                         CHUNK_TREE):
+                if tree == ROOT_TREE:
+                    tree_root, level = root, root_level
+                elif tree == CHUNK_TREE:
+                    tree_root, level = chunk_root, chunk_root_level
+                else:
+                    tree_root, level = roots[tree]
                 for bytenr, block_level, owner in walk_tree_blocks(
                         image, tree_root, level):
                     if owner != tree:
@@ -765,10 +773,18 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                             f"unexpected extent tree item type {item_type}")
 
             if require_block_group:
-                if len(groups) != 1:
+                if len(groups) != 2:
                     raise ValueError(
-                        f"expected one block group item, found {len(groups)}")
-                bg_start, bg_length, bg_used, bg_objectid, bg_flags = groups[0]
+                        f"expected two block group items, found {len(groups)}")
+                system_groups = [g for g in groups
+                                 if g[4] & BLOCK_GROUP_SYSTEM]
+                mixed_groups = [g for g in groups
+                                if not (g[4] & BLOCK_GROUP_SYSTEM)]
+                if len(system_groups) != 1 or len(mixed_groups) != 1:
+                    raise ValueError(
+                        "expected one SYSTEM and one mixed block group")
+                bg_start, bg_length, bg_used, bg_objectid, bg_flags = \
+                    mixed_groups[0]
                 if bg_start != chunk_logical or bg_length != chunk_length:
                     raise ValueError(
                         f"block group 0x{bg_start:x}+0x{bg_length:x} does not "
@@ -780,16 +796,36 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                         (BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA):
                     raise ValueError(
                         f"block group flags 0x{bg_flags:x} are not mixed")
+                sys_start, sys_length, _, sys_objectid, sys_flags = \
+                    system_groups[0]
+                if sys_start != SYS_CHUNK or sys_length != SYS_CHUNK_LEN:
+                    raise ValueError(
+                        f"SYSTEM block group 0x{sys_start:x}+0x{sys_length:x} "
+                        f"does not match the static chunk")
+                if sys_objectid != FIRST_CHUNK_TREE:
+                    raise ValueError(
+                        f"SYSTEM block group chunk_objectid is {sys_objectid}")
+                if sys_flags & (BLOCK_GROUP_DATA | BLOCK_GROUP_METADATA):
+                    raise ValueError(
+                        f"SYSTEM block group flags 0x{sys_flags:x} are not "
+                        f"system-only")
             elif groups:
                 raise ValueError("image carries a block group item")
 
+            def tracked_group(bytenr: int, length: int):
+                for group in groups:
+                    start, group_len = group[0], group[1]
+                    if start <= bytenr and bytenr + length <= start + group_len:
+                        return group
+                return None
+
             # Metadata items must describe exactly the live tree blocks in the
-            # allocator's chunk.
+            # tracked chunks (SYSTEM chunk tree plus the mixed allocator chunk).
             for bytenr, (level, owner) in metadata.items():
-                if not (chunk_logical <= bytenr and
-                        bytenr + NODE_SIZE <= chunk_end):
+                group = tracked_group(bytenr, NODE_SIZE)
+                if group is None:
                     raise ValueError(
-                        f"metadata item 0x{bytenr:x} is outside the chunk")
+                        f"metadata item 0x{bytenr:x} is outside tracked chunks")
                 if bytenr not in live:
                     raise ValueError(
                         f"metadata item 0x{bytenr:x} has no live tree block")
@@ -799,8 +835,7 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                         f"level={level} owner={owner}, tree has "
                         f"level={live[bytenr][0]} owner={live[bytenr][1]}")
             for bytenr, (level, tree) in live.items():
-                if not (chunk_logical <= bytenr and
-                        bytenr + NODE_SIZE <= chunk_end):
+                if tracked_group(bytenr, NODE_SIZE) is None:
                     continue
                 if bytenr not in metadata:
                     raise ValueError(
@@ -854,16 +889,31 @@ def verify_extent_tree(path: str, require_block_group: bool = True) -> int:
                             f"0x{free_start:x}+0x{free_end - free_start:x}")
 
             used = sum(length for _, length in data) + NODE_SIZE * len(metadata)
-            if require_block_group and groups[0][2] != used:
-                raise ValueError(
-                    f"block group used {groups[0][2]} does not match the "
-                    f"extent records ({used})")
+            if require_block_group:
+                used_by_group = {group[0]: 0 for group in groups}
+                for bytenr, length in data:
+                    group = tracked_group(bytenr, length)
+                    if group is None or group[4] & BLOCK_GROUP_SYSTEM:
+                        raise ValueError(
+                            f"data extent 0x{bytenr:x} is not in the mixed "
+                            f"chunk")
+                    used_by_group[group[0]] += length
+                for bytenr in metadata:
+                    group = tracked_group(bytenr, NODE_SIZE)
+                    used_by_group[group[0]] += NODE_SIZE
+                for group in groups:
+                    if group[2] != used_by_group[group[0]]:
+                        raise ValueError(
+                            f"block group 0x{group[0]:x} used {group[2]} does "
+                            f"not match its extent records "
+                            f"({used_by_group[group[0]]})")
     except (ValueError, OSError) as error:
         print(f"[fixture] extent tree check failed: {error}", file=sys.stderr)
         return 1
 
     print(f"[fixture] extent tree OK: metadata={len(metadata)} "
-          f"data={len(data)} used={used} chunk=0x{chunk_logical:x}")
+          f"data={len(data)} used={used} chunk=0x{chunk_logical:x} "
+          f"groups={len(groups)}")
     return 0
 
 
@@ -948,18 +998,33 @@ def verify_mutated_tree(path: str, present, absent, root_names) -> int:
 
 def find_dir_entry(image, fs_root: int, fs_level: int, dir_inode: int,
                    name: str):
-    """Resolve a name under `dir_inode` to a child inode number."""
-    target = name.encode()
-    for leaf in walk_tree_leaves(image, fs_root, fs_level):
-        for key, payload in leaf_items(leaf):
-            if key[0] != dir_inode or key[1] != DIR_ITEM or len(payload) < 30:
-                continue
-            name_len = struct.unpack_from("<H", payload, 27)[0]
-            if len(payload) < 30 + name_len:
-                continue
-            if payload[30:30 + name_len] == target:
-                return struct.unpack_from("<Q", payload, 0)[0]
-    return None
+    """Resolve a name under `dir_inode` to a child inode number.
+
+    `name` may contain `/`-separated components; each intermediate component
+    is resolved as a directory entry in the current inode.
+    """
+    current = dir_inode
+    for component in name.split("/"):
+        if not component:
+            continue
+        target = component.encode()
+        child = None
+        for leaf in walk_tree_leaves(image, fs_root, fs_level):
+            for key, payload in leaf_items(leaf):
+                if key[0] != current or key[1] != DIR_ITEM or len(payload) < 30:
+                    continue
+                name_len = struct.unpack_from("<H", payload, 27)[0]
+                if len(payload) < 30 + name_len:
+                    continue
+                if payload[30:30 + name_len] == target:
+                    child = struct.unpack_from("<Q", payload, 0)[0]
+                    break
+            if child is not None:
+                break
+        if child is None:
+            return None
+        current = child
+    return current
 
 
 def collect_csum_items(image, csum_root: int, csum_level: int):
@@ -1006,6 +1071,8 @@ def expected_data(pattern: str) -> bytes:
                 pattern_segment(7, 1, overwrite + overwrite_len,
                                 trunc_len - overwrite - overwrite_len) +
                 pattern_segment(17, 9, trunc_len, append_len))
+    if pattern == "mega":
+        return pattern_segment(23, 11, 0, 12 * 1024 * 1024)
     if pattern == "staged":
         return pattern_segment(19, 7, 0, 3 * 65536)
     if pattern == "stagedprefix":
@@ -1206,6 +1273,22 @@ def verify_data(path: str, name: str, pattern: str,
     print(f"[fixture] data OK: {name} {description} size={size} "
           f"extents={len(extents)} csums={len(csum_items)}")
     return 0
+
+
+def fill_expected(size: int, line_len: int) -> bytes:
+    """Reproduce user_prog/fileutil.c's deterministic fill pattern exactly."""
+    if line_len < 16 or line_len > 1024 or size == 0 or size % line_len != 0:
+        raise ValueError("invalid fill geometry")
+    line_count = size // line_len
+    out = bytearray(size)
+    for line in range(line_count):
+        base = line * line_len
+        prefix = f"L{line:08d}:".encode("ascii")
+        out[base:base + 10] = prefix
+        for col in range(10, line_len - 1):
+            out[base + col] = ord("a") + ((line * 7 + (col - 10) * 3) % 26)
+        out[base + line_len - 1] = 0x0A
+    return bytes(out)
 
 
 def verify_absent(path: str, name: str) -> int:
@@ -1448,7 +1531,7 @@ def main() -> int:
     parser.add_argument("--data-name", default="s3data.bin",
                         help="file name for --verify-data/--absent-data")
     parser.add_argument("--data-pattern",
-                        choices=("a", "b", "final", "large", "staged",
+                        choices=("a", "b", "final", "large", "mega", "staged",
                                  "stagedprefix", "s4a", "s4b",
                                  "s4c1", "s4c2", "s4c3"),
                         default="final",
@@ -1459,6 +1542,14 @@ def main() -> int:
                         help="file name for --verify-text")
     parser.add_argument("--expected-text", default="s5-persistence-marker",
                         help="exact UTF-8 text for --verify-text")
+    parser.add_argument("--verify-fill", metavar="IMAGE",
+                        help="verify one file against fileutil fill's exact bytes")
+    parser.add_argument("--fill-name", default="u2-big.txt",
+                        help="file name for --verify-fill")
+    parser.add_argument("--fill-bytes", type=int, default=2 * 1024 * 1024,
+                        help="expected byte size for --verify-fill")
+    parser.add_argument("--fill-line-len", type=int, default=1024,
+                        help="line length used with fileutil fill")
     parser.add_argument("--control", metavar="IMAGE",
                         help="write the S4 scenario/phase control block")
     parser.add_argument("--scenario", type=int, default=1,
@@ -1501,6 +1592,13 @@ def main() -> int:
     if args.verify_text:
         return verify_data(args.verify_text, args.text_name, "",
                            args.expected_text.encode("utf-8"))
+    if args.verify_fill:
+        try:
+            expected_fill = fill_expected(args.fill_bytes, args.fill_line_len)
+        except ValueError as error:
+            print(f"[fixture] invalid fill request: {error}", file=sys.stderr)
+            return 2
+        return verify_data(args.verify_fill, args.fill_name, "", expected_fill)
     if args.torn_journal:
         return torn_journal(args.torn_journal)
     if args.control:

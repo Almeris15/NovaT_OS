@@ -13,6 +13,12 @@ LD = $(CROSS_COMPILE)ld
 OBJCOPY = $(CROSS_COMPILE)objcopy
 AS = nasm
 CFLAGS = -fno-builtin -ffreestanding -mcmodel=large -fPIE -c
+# Keep each function/data object in its own section and garbage-collect
+# unreferenced libc code when linking a static program. Without this every
+# packaged program carries the whole libc, which bloats the BIOS-staged kernel
+# archive.
+USER_CFLAGS += -ffunction-sections -fdata-sections
+USER_LDFLAGS_EXTRA += --gc-sections
 LDFLAGS = -nostdlib -Ttext=0x400000
 BUILD_DIR ?= build
 U1_TEST ?= 0
@@ -22,7 +28,7 @@ EXTRA_PROGRAMS ?=
 ifeq ($(USERMODE_TEST),1)
 USER_CFLAGS += -DNOVAT_USERMODE_TEST
 endif
-PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor fault test_mmap test_dlopen test_demand_paging u0test persist_init timecheck $(EXTRA_PROGRAMS)
+PROGRAMS = hello mtest stest fibonacci test test_signals test_pipes test_fork test_args_env test_files calc fileutil editor fault test_mmap test_dlopen test_demand_paging u0test persist_init timecheck svcdemo $(EXTRA_PROGRAMS)
 
 .PHONY: mkdirs
 
@@ -113,7 +119,7 @@ $(1): mkdirs $(1).c libc/libc.c
 	@$(CC) $(USER_CFLAGS) -o $(BUILD_DIR)/$(1).o $(1).c
 	@$(CC) $(USER_CFLAGS) -o $(BUILD_DIR)/libc_$(1).o libc/libc.c
 	@echo "[LD] Linking: $(1)"
-	@$(LD) $(LDFLAGS_USER) -o $(BUILD_DIR)/$(1) $(BUILD_DIR)/$(1).o $(BUILD_DIR)/libc_$(1).o
+	@$(LD) $(LDFLAGS_USER) $(USER_LDFLAGS_EXTRA) -o $(BUILD_DIR)/$(1) $(BUILD_DIR)/$(1).o $(BUILD_DIR)/libc_$(1).o
 	@$(OBJCOPY) -O binary $(BUILD_DIR)/$(1) $(BUILD_DIR)/$(1).bin
 	@echo "Built: $(1) (in $(BUILD_DIR))"
 endef

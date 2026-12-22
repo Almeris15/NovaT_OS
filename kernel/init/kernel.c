@@ -118,6 +118,7 @@ extern char _stest_embed_start[];
 extern char _stest_embed_end[];
 #endif
 #include <shell/shell.h>
+#include <task/service.h>
 #include <task/signal.h>
 #include <fs/devfs.h>
 #include <mm/cow.h>
@@ -888,6 +889,13 @@ void scheduler_bootstrap(void) {
 #else
     /* The normal boot starts the shell; /bin/hello stays available for exec. */
     task_t* user_task = NULL;
+#endif
+
+#if VM_STORAGE
+    /* F2: start configured /persist services as part of the scheduler
+     * bootstrap. Missing config, a rejected volume, or a read-only volume
+     * leaves the kernel shell untouched. */
+    service_manager_init();
 #endif
 
     serial_puts("[kernel] Starting scheduler (bootstrap)\r\n");

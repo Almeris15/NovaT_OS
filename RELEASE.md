@@ -177,5 +177,6 @@ records provenance, the full `test` matrix must pass, and only then does the
   `make storage-crash-test` gate (including ENOSPC/OOM and multi-chunk
   interruption) are the durability evidence.
 - Physical disks, physical power loss, and physical firmware/TPM are unverified.
-- Files written through the NovaT path are capped at 8 MiB, with at most 256
-  extents per inode; the extent tree covers only the NovaT mixed chunk.
+- Files written through the NovaT path are capped at 16 MiB, with at most 256
+  extents per inode; the extent tree covers the SYSTEM chunk's static tree block
+  and the NovaT mixed chunk with one ref per extent (no shared-ref semantics).

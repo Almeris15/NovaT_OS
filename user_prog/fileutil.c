@@ -161,6 +161,111 @@ static int cmd_truncate(const char* path) {
     return 0;
 }
 
+/* Deterministic fill pattern shared with the host verifier. Each line is
+ * <line_len> bytes including the trailing newline: a fixed 10-byte marker
+ * "L%08u:" followed by lowercase letters derived from the line and column. */
+static int parse_uint_arg(const char* text, uint32_t* out) {
+    if (!text || !text[0] || !out) return -1;
+    uint32_t value = 0;
+    for (const char* p = text; *p; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        uint32_t digit = (uint32_t)(*p - '0');
+        if (value > (0xFFFFFFFFu - digit) / 10u) return -1;
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return 0;
+}
+
+static void fill_line(char* dst, uint32_t line, uint32_t line_len) {
+    uint32_t n = line;
+    for (int i = 8; i >= 1; i--) {
+        dst[i] = (char)('0' + (n % 10u));
+        n /= 10u;
+    }
+    dst[0] = 'L';
+    dst[9] = ':';
+    for (uint32_t col = 10; col + 1 < line_len; col++) {
+        dst[col] = (char)('a' + ((line * 7u + (col - 10u) * 3u) % 26u));
+    }
+    dst[line_len - 1] = '\n';
+}
+
+static int cmd_fill(const char* path, const char* size_text,
+                    const char* line_text) {
+    uint32_t bytes = 0;
+    uint32_t line_len = 1024;
+    if (!path || !path[0] || parse_uint_arg(size_text, &bytes) != 0) {
+        printf("Usage: fileutil fill <path> <bytes> [line_len]\n");
+        return 1;
+    }
+    if (line_text && line_text[0] &&
+        parse_uint_arg(line_text, &line_len) != 0) {
+        printf("Error: invalid line length\n");
+        return 1;
+    }
+    if (line_len < 16 || line_len > MAXLINE ||
+        bytes == 0 || (bytes % line_len) != 0) {
+        printf("Error: size must be a non-zero multiple of line length (16..1024)\n");
+        return 1;
+    }
+    int fd = openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        printf("Error: Cannot create %s\n", path);
+        return 1;
+    }
+    uint32_t chunk_cap = 64u * 1024u;
+    char* chunk = (char*)malloc(chunk_cap);
+    if (!chunk) {
+        printf("Error: out of memory\n");
+        close(fd);
+        return 1;
+    }
+    uint32_t chunk_len = 0;
+    uint32_t line_count = bytes / line_len;
+    for (uint32_t line = 0; line < line_count; line++) {
+        if (chunk_len + line_len > chunk_cap) {
+            uint32_t off = 0;
+            while (off < chunk_len) {
+                int w = write(fd, chunk + off, chunk_len - off);
+                if (w <= 0) {
+                    printf("Error: write failed\n");
+                    free(chunk);
+                    close(fd);
+                    return 1;
+                }
+                off += (uint32_t)w;
+            }
+            chunk_len = 0;
+        }
+        fill_line(chunk + chunk_len, line, line_len);
+        chunk_len += line_len;
+    }
+    if (chunk_len > 0) {
+        uint32_t off = 0;
+        while (off < chunk_len) {
+            int w = write(fd, chunk + off, chunk_len - off);
+            if (w <= 0) {
+                printf("Error: write failed\n");
+                free(chunk);
+                close(fd);
+                return 1;
+            }
+            off += (uint32_t)w;
+        }
+    }
+    free(chunk);
+    if (fsync(fd) != 0) {
+        printf("Error: sync failed\n");
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    printf("[fileutil] wrote %u bytes (%u lines, line=%u) to %s\n",
+           bytes, line_count, line_len, path);
+    return 0;
+}
+
 int cmd_dump(const char* filename) {
     int fd = open(filename);
     if (fd < 0) {
@@ -201,6 +306,7 @@ int main(int argc, char* argv[]) {
         printf("    rm <file>        - Remove a file\n");
         printf("    truncate <file>  - Truncate a file to zero bytes\n");
         printf("    dump <file>      - Hex dump file\n");
+        printf("    fill <path> <bytes> [line_len] - Write deterministic test data\n");
         printf("    type <file>      - Display file contents\n");
         return 1;
     }
@@ -255,6 +361,14 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         return cmd_truncate(argv[2]);
+    }
+
+    if (strcmp(argv[1], "fill") == 0) {
+        if (argc < 4) {
+            printf("Usage: fileutil fill <path> <bytes> [line_len]\n");
+            return 1;
+        }
+        return cmd_fill(argv[2], argv[3], argc > 4 ? argv[4] : NULL);
     }
 
     if (strcmp(argv[1], "dump") == 0) {

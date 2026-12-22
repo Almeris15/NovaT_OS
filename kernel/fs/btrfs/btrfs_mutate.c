@@ -13,12 +13,11 @@
  * Bounded by design:
  *   - at most MUT_MAX_ITEMS items and 256 KiB of item payload per tree;
  *   - the extent tree is rebuilt in the same transaction: it records one
- *     EXTENT_ITEM per regular file extent and one METADATA_ITEM per new tree
- *     block of the filesystem, checksum, root and extent trees, plus a
- *     BLOCK_GROUP_ITEM for the NovaT-managed chunk (see A3 in the
- *     "Completed work plans and evidence" section of docs/ROADMAP.md). The
- *     rebuild covers the allocator's chunk only:
- *     blocks in the static SYSTEM chunk (the chunk tree) stay untracked;
+ *     EXTENT_ITEM per regular file extent and one METADATA_ITEM per live tree
+ *     block of the filesystem, checksum, root, extent and static chunk trees,
+ *     plus one BLOCK_GROUP_ITEM per tracked chunk (the SYSTEM chunk and the
+ *     NovaT-managed mixed chunk; see A3 in the "Completed work plans and
+ *     evidence" section of docs/ROADMAP.md);
  *   - the extent tree's own new blocks and the root tree's blocks are planned
  *     before either tree is written, so their metadata items can point at the
  *     real addresses (the rebuild reaches a fixed point on the block count);
@@ -46,8 +45,9 @@
 #define MUT_MAX_NEW_BLOCKS  1024
 #define MUT_MAX_CHANGES     24
 #define MUT_MAX_NAME        255
-/* A range write and a truncation both release whole extents. An 8 MiB file
- * written in 64 KiB extents has 128 of them, so keep room for a full inode. */
+/* A range write and a truncation both release whole extents. A 16 MiB file
+ * has at most 256 extents (128 KiB each), so keep room for a full inode plus
+ * the replaced ranges from the same transaction. */
 #define MUT_MAX_FREE_RANGES 512
 /* Extent-tree records and planner bounds. One record per file extent and one
  * per new tree block; the extent tree itself needs at most a handful of
@@ -131,6 +131,15 @@ typedef struct {
     uint8_t  type;        /* BTRFS_EXTENT_ITEM or BTRFS_METADATA_ITEM */
     uint8_t  level;       /* metadata item level */
 } mut_extent_t;
+
+typedef struct {
+    uint64_t start;
+    uint64_t length;
+    uint64_t used;
+    uint64_t flags;
+} mut_block_group_t;
+
+#define MUT_MAX_BLOCK_GROUPS 8
 
 /* Block layout of a tree, matching rebuild_tree_ex()'s allocation order. */
 typedef struct {
@@ -666,17 +675,72 @@ static uint32_t extent_record_size(const mut_extent_t* rec) {
                                           : (uint32_t)MUT_EXTENT_ITEM_SIZE;
 }
 
+/* Collect one BLOCK_GROUP_ITEM descriptor per tracked chunk: every static
+ * SYSTEM chunk plus the NovaT allocator's mixed chunk. The used count is
+ * derived from the current extent-record set, so it stays per-chunk. */
+static int collect_block_groups(mut_block_group_t* groups, uint32_t* out_count) {
+    uint32_t count = 0;
+    for (int i = 0; i < btrfs_fs.chunk_count; i++) {
+        btrfs_chunk_map_t* map = &btrfs_fs.chunks[i];
+        if (!map->used || !(map->type & BTRFS_BLOCK_GROUP_SYSTEM)) continue;
+        if (count >= MUT_MAX_BLOCK_GROUPS) return -1;
+        groups[count++] = (mut_block_group_t){
+            .start = map->logical, .length = map->length,
+            .used = 0, .flags = map->type };
+    }
+
+    uint64_t chunk = btrfs_alloc_chunk_logical();
+    uint64_t flags = BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_METADATA;
+    for (int i = 0; i < btrfs_fs.chunk_count; i++) {
+        if (btrfs_fs.chunks[i].used &&
+            btrfs_fs.chunks[i].logical == chunk) {
+            flags = btrfs_fs.chunks[i].type;
+            break;
+        }
+    }
+    if (count >= MUT_MAX_BLOCK_GROUPS) return -1;
+    groups[count++] = (mut_block_group_t){
+        .start = chunk, .length = btrfs_alloc_chunk_length(),
+        .used = 0, .flags = flags };
+
+    for (uint32_t g = 0; g < count; g++) {
+        uint64_t end = groups[g].start + groups[g].length;
+        for (uint32_t i = 0; i < mut_extent_count; i++) {
+            const mut_extent_t* rec = &mut_extents[i];
+            if (rec->bytenr >= groups[g].start &&
+                rec->bytenr + rec->length <= end) {
+                groups[g].used += rec->length;
+            }
+        }
+    }
+    for (uint32_t i = 1; i < count; i++) {
+        mut_block_group_t group = groups[i];
+        uint32_t j = i;
+        while (j > 0 && groups[j - 1].start > group.start) {
+            groups[j] = groups[j - 1];
+            j--;
+        }
+        groups[j] = group;
+    }
+    *out_count = count;
+    return 0;
+}
+
 /* Block layout the extent tree needs when it holds the current records plus
  * `ext_blocks` metadata items for its own planned blocks. Addresses of the
  * planned blocks are already known, so this is the exact key order. */
 static int compute_extent_shape(uint32_t ext_blocks, mut_shape_t* shape) {
     uint32_t n = 0;
-
-    if (n >= MUT_MAX_SHAPE_ENTRIES) return -1;
-    mut_shape_entries[n].bytenr = btrfs_alloc_chunk_logical();
-    mut_shape_entries[n].type = BTRFS_BLOCK_GROUP_ITEM;
-    mut_shape_entries[n].size = (uint32_t)MUT_BLOCK_GROUP_ITEM_SIZE;
-    n++;
+    mut_block_group_t groups[MUT_MAX_BLOCK_GROUPS];
+    uint32_t group_count = 0;
+    if (collect_block_groups(groups, &group_count) != 0) return -1;
+    for (uint32_t i = 0; i < group_count; i++) {
+        if (n >= MUT_MAX_SHAPE_ENTRIES) return -1;
+        mut_shape_entries[n].bytenr = groups[i].start;
+        mut_shape_entries[n].type = BTRFS_BLOCK_GROUP_ITEM;
+        mut_shape_entries[n].size = (uint32_t)MUT_BLOCK_GROUP_ITEM_SIZE;
+        n++;
+    }
 
     for (uint32_t i = 0; i < mut_extent_count; i++) {
         if (n >= MUT_MAX_SHAPE_ENTRIES) return -1;
@@ -773,6 +837,43 @@ static int collect_metadata_extents(uint64_t generation) {
                               generation) != 0) {
             return -1;
         }
+    }
+    return 0;
+}
+
+/* Track the static chunk-tree blocks that live in the SYSTEM chunk. They are
+ * never relocated by this transaction, but the extent tree still records them
+ * with a TREE_BLOCK_REF so the SYSTEM block group accounts for its live tree
+ * block. The original chunk-root generation is preserved. */
+static int collect_chunk_tree_extents(uint64_t generation) {
+    uint64_t root = btrfs_fs.sb.chunk_root;
+    if (root == 0) return 0;
+    btrfs_key_t first = { .objectid = 0, .type = 0, .offset = 0 };
+    btrfs_path_t path;
+    int idx = 0;
+    if (btrfs_tree_search_ge(root, &first, &path, &idx, &mut_leaf) != 0) {
+        return -1;
+    }
+    for (;;) {
+        for (int l = 0; l <= path.level; l++) {
+            uint64_t bytenr = path.bytenr[l];
+            int recorded = 0;
+            for (uint32_t i = 0; i < mut_extent_count; i++) {
+                if (mut_extents[i].bytenr == bytenr) {
+                    recorded = 1;
+                    break;
+                }
+            }
+            if (recorded) continue;
+            if (add_extent_record(bytenr, BTRFS_NODE_SIZE,
+                                  BTRFS_METADATA_ITEM, (uint8_t)l,
+                                  BTRFS_CHUNK_TREE_OBJECTID, 0, 0,
+                                  generation) != 0) {
+                return -1;
+            }
+        }
+        if (btrfs_path_next_leaf(&path, &mut_leaf) != 0) break;
+        idx = 0;
     }
     return 0;
 }
@@ -883,29 +984,19 @@ static int append_extent_item(mut_item_t* items, uint32_t* count, uint8_t* data,
 
 static int append_block_group_item(mut_item_t* items, uint32_t* count,
                                    uint8_t* data, uint32_t* data_used,
-                                   uint64_t used) {
-    uint64_t chunk = btrfs_alloc_chunk_logical();
-    uint64_t flags = BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_METADATA;
-    for (int i = 0; i < btrfs_fs.chunk_count; i++) {
-        if (btrfs_fs.chunks[i].used && btrfs_fs.chunks[i].logical == chunk) {
-            flags = btrfs_fs.chunks[i].type;
-            break;
-        }
-    }
-
+                                   const mut_block_group_t* group) {
     btrfs_block_group_item_t bg = {
-        .used = used,
+        .used = group->used,
         .chunk_objectid = BTRFS_FIRST_CHUNK_TREE_OBJECTID,
-        .flags = flags,
+        .flags = group->flags,
     };
-    return append_extent_item(items, count, data, data_used, chunk,
-                              BTRFS_BLOCK_GROUP_ITEM,
-                              btrfs_alloc_chunk_length(),
+    return append_extent_item(items, count, data, data_used, group->start,
+                              BTRFS_BLOCK_GROUP_ITEM, group->length,
                               (const uint8_t*)&bg, sizeof(bg));
 }
 
-/* Materialise the extent tree items in key order: the block group item, then
- * one record per data/tree extent. */
+/* Materialise the extent tree items in key order: each block group item at
+ * its chunk start, plus one record per data/tree extent. */
 static int build_extent_tree_items(uint64_t generation, const mut_shape_t* shape,
                                    uint32_t ext_blocks, mut_item_t* items,
                                    uint32_t* count, uint8_t* data,
@@ -921,20 +1012,22 @@ static int build_extent_tree_items(uint64_t generation, const mut_shape_t* shape
     }
     sort_extent_records();
 
+    mut_block_group_t groups[MUT_MAX_BLOCK_GROUPS];
+    uint32_t group_count = 0;
+    if (collect_block_groups(groups, &group_count) != 0) return -1;
+
     *count = 0;
     *data_used = 0;
 
-    uint64_t used = 0;
-    for (uint32_t i = 0; i < mut_extent_count; i++) used += mut_extents[i].length;
-
-    uint64_t chunk = btrfs_alloc_chunk_logical();
-    int bg_done = 0;
+    uint32_t gi = 0;
     for (uint32_t i = 0; i < mut_extent_count; i++) {
         mut_extent_t* rec = &mut_extents[i];
-        if (!bg_done && rec->bytenr > chunk) {
-            if (append_block_group_item(items, count, data, data_used, used) != 0)
+        while (gi < group_count && groups[gi].start < rec->bytenr) {
+            if (append_block_group_item(items, count, data, data_used,
+                                        &groups[gi]) != 0) {
                 return -1;
-            bg_done = 1;
+            }
+            gi++;
         }
 
         uint8_t payload[MUT_EXTENT_DATA_ITEM_SIZE];
@@ -982,9 +1075,12 @@ static int build_extent_tree_items(uint64_t generation, const mut_shape_t* shape
             }
         }
     }
-    if (!bg_done) {
-        if (append_block_group_item(items, count, data, data_used, used) != 0)
+    while (gi < group_count) {
+        if (append_block_group_item(items, count, data, data_used,
+                                    &groups[gi]) != 0) {
             return -1;
+        }
+        gi++;
     }
     return 0;
 }
@@ -1147,7 +1243,7 @@ static int journal_allocator_state(void) {
 
 /* Drop every data extent of one inode from the collected tree, free its
  * blocks and prune its checksums. unlink uses this; the caller no longer has
- * to list each extent as a removal change, which keeps an 8 MiB file within
+ * to list each extent as a removal change, which keeps a 16 MiB file within
  * the small caller-side change arrays. */
 static int free_inode_extents(uint64_t inode, mut_item_t* items,
                               uint32_t* count, uint8_t* data) {
@@ -1193,43 +1289,47 @@ static void sort_free_ranges(void) {
     mut_free_range_count = out;
 }
 
-static int append_csum_range(mut_item_t* items, uint32_t* count, uint8_t* data,
-                             uint32_t* data_used, uint64_t start, uint64_t end,
-                             const uint8_t* payload, uint64_t payload_base,
-                             uint64_t payload_len) {
+/* Append a checksum item covering [start, end) as a slice of a collected
+ * checksum item. The slice stays in the collected payload buffer instead of
+ * being copied, so pruning the old extents of a large file does not duplicate
+ * the whole checksum tree inside the bounded item-data arena. */
+static int append_csum_slice(mut_item_t* items, uint32_t* count,
+                             const mut_item_t* source, uint64_t start,
+                             uint64_t end) {
     if (end <= start) return 0;
+    uint64_t base = source->key.objectid;
+    uint64_t payload_len = source->key.offset;
     /* A checksum item covers whole sectors: one 32-byte digest per 4 KiB. */
-    if (((start - payload_base) % BTRFS_SECTOR_SIZE) != 0 ||
+    if (start < base || end > base + payload_len ||
+        ((start - base) % BTRFS_SECTOR_SIZE) != 0 ||
         ((end - start) % BTRFS_SECTOR_SIZE) != 0) {
         return -1;
     }
     uint64_t digest_offset =
-        ((start - payload_base) / BTRFS_SECTOR_SIZE) * BTRFS_CSUM_SIZE;
+        ((start - base) / BTRFS_SECTOR_SIZE) * BTRFS_CSUM_SIZE;
     uint64_t digest_len =
         ((end - start) / BTRFS_SECTOR_SIZE) * BTRFS_CSUM_SIZE;
-    if (digest_offset + digest_len > payload_len) return -1;
-    if (digest_len > MUT_ITEM_DATA_MAX - *data_used) return -1;
+    if (digest_len > source->size ||
+        digest_offset + digest_len > source->size) {
+        return -1;
+    }
     if (*count >= MUT_MAX_ITEMS) return -1;
-
-    uint32_t offset = *data_used;
-    memcpy(data + offset, payload + digest_offset, (uint32_t)digest_len);
-    *data_used += (uint32_t)digest_len;
 
     mut_item_t* item = &items[*count];
     item->key.objectid = start;
     item->key.type = BTRFS_EXTENT_CSUM;
     item->key.offset = end - start;
     item->size = (uint32_t)digest_len;
-    item->offset = offset;
+    item->offset = source->offset + (uint32_t)digest_offset;
     (*count)++;
     return 0;
 }
 
 /* Remove the released data ranges from every checksum item, splitting items
  * that are only partially covered. `items`/`data` already hold the collected
- * checksum tree, so this rewrites the tree image in place. */
-static int prune_csum_items(mut_item_t* items, uint32_t* count, uint8_t* data,
-                            uint32_t* data_used) {
+ * checksum tree, so untouched items and surviving slices keep pointing at the
+ * collected payload; no payload is rewritten during pruning. */
+static int prune_csum_items(mut_item_t* items, uint32_t* count) {
     if (mut_free_range_count == 0) return 0;
 
     static mut_item_t kept[MUT_MAX_ITEMS];
@@ -1245,30 +1345,39 @@ static int prune_csum_items(mut_item_t* items, uint32_t* count, uint8_t* data,
 
         uint64_t base = items[i].key.objectid;
         uint64_t end = base + items[i].key.offset;
-        const uint8_t* payload = data + items[i].offset;
-        uint64_t cur = base;
+        int touched = 0;
+        for (uint32_t r = 0; r < mut_free_range_count; r++) {
+            if (mut_free_ranges[r].end <= base ||
+                mut_free_ranges[r].start >= end) {
+                continue;
+            }
+            touched = 1;
+            break;
+        }
+        if (!touched) {
+            if (kept_count >= MUT_MAX_ITEMS) return -1;
+            kept[kept_count++] = items[i];
+            continue;
+        }
 
+        uint64_t cur = base;
         for (uint32_t r = 0; r < mut_free_range_count; r++) {
             uint64_t range_start = mut_free_ranges[r].start;
             uint64_t range_end = mut_free_ranges[r].end;
             if (range_end <= cur || range_start >= end) continue;
             if (range_start > cur) {
                 uint64_t stop = range_start < end ? range_start : end;
-                if (append_csum_range(kept, &kept_count, data, data_used,
-                                      cur, stop, payload, base,
-                                      items[i].size) != 0) {
+                if (append_csum_slice(kept, &kept_count, &items[i],
+                                      cur, stop) != 0) {
                     return -1;
                 }
             }
             if (range_end > cur) cur = range_end;
             if (cur >= end) break;
         }
-        if (cur < end) {
-            if (append_csum_range(kept, &kept_count, data, data_used,
-                                  cur, end, payload, base,
-                                  items[i].size) != 0) {
-                return -1;
-            }
+        if (cur < end &&
+            append_csum_slice(kept, &kept_count, &items[i], cur, end) != 0) {
+            return -1;
         }
     }
 
@@ -1334,7 +1443,7 @@ int btrfs_mutate_commit(uint64_t generation,
                          &data_used) != 0) {
             return -1;
         }
-        if (prune_csum_items(mut_items, &count, mut_data, &data_used) != 0) {
+        if (prune_csum_items(mut_items, &count) != 0) {
             return -1;
         }
         if (apply_changes(mut_items, &count, mut_data, &data_used,
@@ -1406,6 +1515,11 @@ int btrfs_mutate_commit(uint64_t generation,
     }
     free_old_blocks();
     if (collect_metadata_extents(generation) != 0) return -1;
+    if (collect_chunk_tree_extents(btrfs_fs.sb.chunk_root_generation != 0
+                                       ? btrfs_fs.sb.chunk_root_generation
+                                       : 1) != 0) {
+        return -1;
+    }
 
     mut_shape_t ext_shape;
     uint32_t ext_blocks = 0;

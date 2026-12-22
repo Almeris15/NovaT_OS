@@ -242,7 +242,11 @@ void console_write(const char* str) {
 /* Write string with length */
 void console_write_n(const char* str, size_t n) {
     for (size_t i = 0; i < n && str[i] != '\0'; i++) {
-        console_putchar(str[i]);
+        char c = str[i];
+        console_putchar(c);
+        if (console_output_hook_active()) continue;
+        if (c == '\n') serial_putc('\r');
+        serial_putc(c);
     }
 }
 

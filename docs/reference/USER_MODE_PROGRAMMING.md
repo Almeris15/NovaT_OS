@@ -497,14 +497,15 @@ void* memset(void* s, int c, size_t n);
 ### Memory Allocation
 
 ```c
-void* malloc(size_t size);      // 64KB heap per process
+void* malloc(size_t size);      // 64 KiB static arena plus growable mmap regions
 void* calloc(size_t nmemb, size_t size);
 void* realloc(void* ptr, size_t size);
 void free(void* ptr);
 ```
 
-- First-fit allocator with coalescing
-- Per-process heap (not shared)
+- Best-fit allocator with free-block splitting and physically adjacent coalescing
+- Per-process heap (not shared); grows in anonymous mmap regions up to 4 MiB per
+  region so the editor can hold its 8 MiB text buffer
 
 ### Formatted Output
 

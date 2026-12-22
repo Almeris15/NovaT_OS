@@ -6,9 +6,10 @@
 # applying it. The host kills QEMU and checks that the on-disk tree still holds
 # the old data. Boot 2 replays the committed transaction, appends and truncates,
 # exercises the A1 range path (1 MiB and 8 MiB files, offset overwrite, append,
-# truncate, unlink) and stages the last chunk of a multi-chunk file before
-# halting. Boot 3 replays that chunk and verifies every file; boot 4 is a cold
-# boot that must see the same data and checksums. The host independently walks
+# truncate, unlink), writes a persistent 12 MiB file above the old cap, and
+# stages the last chunk of a multi-chunk file before halting. Boot 3 replays
+# that chunk and verifies every file; boot 4 is a cold boot that must see the
+# same data and checksums. The host independently walks
 # the filesystem and checksum trees after every boot and confirms the allocator
 # state advanced.
 set -euo pipefail
@@ -186,6 +187,8 @@ require_marker "$boot2_log" '[btrfs-data-test] huge truncate PASS'
 require_marker "$boot2_log" '[btrfs-data-test] huge truncate read back PASS'
 require_marker "$boot2_log" '[btrfs-data-test] huge unlink PASS'
 require_marker "$boot2_log" '[btrfs-data-test] huge unlink verified PASS'
+require_marker "$boot2_log" '[btrfs-data-test] mega file write PASS'
+require_marker "$boot2_log" '[btrfs-data-test] mega file read back PASS'
 require_marker "$boot2_log" '[btrfs-data-test] originals intact PASS'
 require_marker "$boot2_log" '[btrfs-data-test] create marker PASS'
 require_marker "$boot2_log" '[btrfs-data-test] staged prefix write PASS'
@@ -203,6 +206,8 @@ python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern final >/dev/null
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3large.bin --data-pattern large >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3mega.bin --data-pattern mega >/dev/null
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3staged.bin --data-pattern stagedprefix >/dev/null
 python3 "$fixture_generator" --absent-data "$fixture_path" \
@@ -222,6 +227,7 @@ require_marker "$boot3_log" '[btrfs] journal: replaying committed transaction'
 require_marker "$boot3_log" '[btrfs] journal replay: applied'
 require_marker "$boot3_log" '[btrfs-data-test] staged replay read back PASS'
 require_marker "$boot3_log" '[btrfs-data-test] large after replay PASS'
+require_marker "$boot3_log" '[btrfs-data-test] mega after replay PASS'
 require_marker "$boot3_log" '[btrfs-data-test] marker present PASS'
 require_marker "$boot3_log" '[btrfs-data-test] originals intact PASS'
 require_marker "$boot3_log" '[btrfs-data-test] create final marker PASS'
@@ -238,6 +244,8 @@ python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3staged.bin --data-pattern staged >/dev/null
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3large.bin --data-pattern large >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3mega.bin --data-pattern mega >/dev/null
 bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$fixture_path" >/dev/null
 
 boot4_log="$log_dir/boot4.log"
@@ -251,6 +259,7 @@ require_marker "$boot4_log" '[btrfs-data-test] final content after cold boot PAS
 require_marker "$boot4_log" '[btrfs-data-test] large final after cold boot PASS'
 require_marker "$boot4_log" '[btrfs-data-test] staged final after cold boot PASS'
 require_marker "$boot4_log" '[btrfs-data-test] huge file removed PASS'
+require_marker "$boot4_log" '[btrfs-data-test] mega final after cold boot PASS'
 require_marker "$boot4_log" '[btrfs-data-test] marker present PASS'
 require_marker "$boot4_log" '[btrfs-data-test] final marker present PASS'
 require_marker "$boot4_log" '[btrfs-data-test] originals intact PASS'
@@ -270,6 +279,8 @@ fi
 
 python3 "$fixture_generator" --verify-data "$fixture_path" \
   --data-name s3data.bin --data-pattern final >/dev/null
+python3 "$fixture_generator" --verify-data "$fixture_path" \
+  --data-name s3mega.bin --data-pattern mega >/dev/null
 bash "$repo_root/scripts/shell/btrfs-fsck.sh" "$fixture_path" >/dev/null
 
 echo "[btrfs-data-test] PASS: write, fsync ordering, crash replay, range writes, truncate, and reboot persistence verified"

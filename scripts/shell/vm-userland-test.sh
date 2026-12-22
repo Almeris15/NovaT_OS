@@ -60,7 +60,7 @@ start_vm() {
   qemu_pid=$!
 }
 wait_for() {
-  local marker="$1" deadline=$((SECONDS + 90))
+  local marker="$1" deadline=$((SECONDS + 240))
   while (( SECONDS < deadline )); do
     grep -Fq "$marker" "$serial_log" 2>/dev/null && return 0
     if ! kill -0 "$qemu_pid" 2>/dev/null; then
@@ -75,7 +75,7 @@ wait_for() {
   exit 1
 }
 wait_count() {
-  local marker="$1" expected="$2" deadline=$((SECONDS + 90)) actual
+  local marker="$1" expected="$2" deadline=$((SECONDS + 240)) actual
   while (( SECONDS < deadline )); do
     actual="$(grep -Fc "$marker" "$serial_log" 2>/dev/null || true)"
     if (( actual >= expected )); then return 0; fi
@@ -263,23 +263,90 @@ wait_count '[shell] ready' 16
 send_text 'exec /bin/fileutil size /persist/u2.txt'
 wait_for '/persist/u2.txt: 20 bytes'
 wait_count '[shell] ready' 17
+send_text 'cat /persist/u2.txt | cat - | grep rewritten -'
+wait_for 'u2 editor rewritten'
+send_text 'exec /bin/fileutil fill /persist/u2-big.txt 8388608 1024'
+wait_for '[fileutil] wrote 8388608 bytes (8192 lines, line=1024) to /persist/u2-big.txt'
+wait_count '[shell] ready' 18
+send_text 'exec /bin/editor /persist/u2-big.txt'
+wait_for 'Loaded 8192 lines from /persist/u2-big.txt'
+send_text 's /persist/u2-big.txt'
+wait_for 'Saved 8192 lines (8388608 bytes) to /persist/u2-big.txt'
+send_text q
+wait_count '[shell] ready' 19
+send_text 'exec /bin/fileutil fill /persist/f2-stream.txt 131072 1024'
+wait_for '[fileutil] wrote 131072 bytes (128 lines, line=1024) to /persist/f2-stream.txt'
+wait_count '[shell] ready' 20
+send_text 'cat /persist/f2-stream.txt > /persist/f2-stream-copy.txt'
+send_text 'exec /bin/fileutil size /persist/f2-stream-copy.txt'
+wait_for '/persist/f2-stream-copy.txt: 131072 bytes'
+wait_count '[shell] ready' 21
+send_text 'cat /persist/f2-stream.txt | cat - | grep adgj -'
+wait_for 'L00000000:'
+send_text 'echo bootsvc /persist/init > /persist/services.conf'
+send_text 'echo svc /bin/svcdemo alpha beta >> /persist/services.conf'
+send_text 'cat /persist/services.conf'
+wait_for 'bootsvc /persist/init'
+wait_for 'svc /bin/svcdemo alpha beta'
 
 stop_vm
 
-echo "[vm-userland] Boot 2: cold-boot, return to shell, and copy again"
+echo "[vm-userland] Boot 2: cold-boot, return to shell, copy again, and service manager"
 start_vm
 wait_for '[shell] ready'
+wait_for '[service] started bootsvc'
+wait_for '[service] started svc'
 send_text 'exec /bin/fileutil copy /persist/u2-copy.txt /persist/u2-cold.txt'
 wait_for 'Copied '
 wait_count '[shell] ready' 2
 send_text 'exec /bin/fileutil copy /dev/no-such-device /persist/u2-device-error.txt'
 wait_for 'Error: Cannot open source /dev/no-such-device'
 wait_count '[shell] ready' 3
+send_text 'service list'
+wait_for '[bootsvc] state=stopped'
+wait_for '[svc] state=running'
+send_text 'service log bootsvc'
+wait_for '[persist-init] running from /persist'
+wait_for '[persist-init] user-mode launch PASS'
+send_text 'service log svc'
+wait_for '[svcdemo] started alpha beta'
+send_text 'service stop svc'
+wait_for 'service: stopped svc'
+send_text 'service list'
+wait_for '[svc] state=stopped'
+send_text 'service start svc'
+wait_for 'service: started svc'
+send_text 'service restart svc'
+wait_for 'service: restarted svc'
+send_text 'service list'
+wait_count '[svc] state=running' 2
+send_text 'service log svc'
+wait_count '[svcdemo] started alpha beta' 2
+send_text 'service stop svc'
+wait_count 'service: stopped svc' 3
 stop_vm
 
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
   --verify-text "$disk" --text-name u2-cold.txt \
   --expected-text $'u2 editor rewritten\n'
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-fill "$disk" --fill-name u2-big.txt \
+  --fill-bytes 8388608 --fill-line-len 1024
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-fill "$disk" --fill-name f2-stream.txt \
+  --fill-bytes 131072 --fill-line-len 1024
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-fill "$disk" --fill-name f2-stream-copy.txt \
+  --fill-bytes 131072 --fill-line-len 1024
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-text "$disk" --text-name services.conf \
+  --expected-text $'bootsvc /persist/init\nsvc /bin/svcdemo alpha beta\n'
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-text "$disk" --text-name log/bootsvc.log \
+  --expected-text $'[persist-init] running from /persist\n[persist-init] user-mode launch PASS\n'
+python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \
+  --verify-text "$disk" --text-name log/svc.log \
+  --expected-text $'[svcdemo] started alpha beta\n'
 
 cp "$disk" "$full_disk"
 python3 "$repo_root/scripts/python/create-btrfs-fixture.py" \

@@ -13,7 +13,7 @@ the published on-disk layout (`btrfs-dev-docs`, `trees.txt`, `chunks.txt`,
 mutate disk state; S1 commits raw block images through a journal in Btrfs's
 reserved first megabyte (section 9); S2 rebuilds the metadata trees on images
 that carry a NovaT allocator block (section 10); A3 rebuilds the extent tree and
-the mixed block group's accounting in the same transaction (section 11); and S3
+per-chunk block-group accounting in the same transaction (section 11); and S3
 rewrites file data blocks with checksums and commits the checksum, filesystem,
 extent, and root trees through the same journal (section 12).
 
@@ -570,8 +570,8 @@ The extent tree holds exactly three kinds of items:
 | Record          | Key                                                    | Payload                                                                                                                  | Meaning                                                        |
 | --------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
 | Data extent     | `(disk_bytenr, EXTENT_ITEM(168), disk_num_bytes)`      | `btrfs_extent_item_t` (24 bytes, `refs = 1`, `flags = DATA`) + inline `EXTENT_DATA_REF(178)` + `btrfs_extent_data_ref_t` | One regular or prealloc file extent inside the allocator chunk |
-| Metadata extent | `(bytenr, METADATA_ITEM(169), level)`                  | `btrfs_extent_item_t` (`refs = 1`, `flags = TREE_BLOCK`) + inline `TREE_BLOCK_REF(176, offset = owner)`                  | One live tree block inside the allocator chunk                 |
-| Block group     | `(chunk_logical, BLOCK_GROUP_ITEM(192), chunk_length)` | `btrfs_block_group_item_t`                                                                                               | Accounting for the allocator's mixed chunk                     |
+| Metadata extent | `(bytenr, METADATA_ITEM(169), level)`                  | `btrfs_extent_item_t` (`refs = 1`, `flags = TREE_BLOCK`) + inline `TREE_BLOCK_REF(176, offset = owner)`                  | One live tree block in a tracked chunk                         |
+| Block group     | `(chunk_logical, BLOCK_GROUP_ITEM(192), chunk_length)` | `btrfs_block_group_item_t`                                                                                               | Accounting for each tracked chunk                              |
 
 The data ref's inline hash is `btrfs hash_extent_data_ref()` over the root
 (`FS_TREE_OBJECTID`), inode (`key.objectid` of the file extent), and file offset
@@ -582,17 +582,20 @@ NovaT never creates a second reference (no snapshots, clones, or shared extents)
 so every record has exactly one ref.
 
 Metadata items are written for every live block of the root, filesystem,
-checksum, and extent trees that lies inside the allocator chunk. That includes
+checksum, and extent trees that lies inside the allocator chunk, plus the live
+block of the static chunk tree in the SYSTEM chunk (recorded with owner
+`CHUNK_TREE_OBJECTID` and its original chunk-root generation). That includes
 tree blocks the transaction did not rewrite (for example, an untouched checksum
-tree): the commit walks those trees and records their existing blocks. Blocks
-outside the allocator chunk are not described here (section "Scope" below).
+tree): the commit walks those trees and records their existing blocks.
 
-The block-group item's `used` is the sum of the tracked extent lengths, that is
-the bytes of data extents plus 4 KiB for every metadata item. It is deliberately
-not `alloc.bytes_used`, because the allocator's counter also covers reserved
-blocks that are not extents. `chunk_objectid` is
-`BTRFS_FIRST_CHUNK_TREE_OBJECTID` (256) and `flags` is the chunk's type,
-`DATA | METADATA` for the fixture's mixed chunk.
+One `BLOCK_GROUP_ITEM` is written for each tracked chunk: the static SYSTEM
+chunk and the allocator's mixed chunk. Each item's `used` is the sum of the
+tracked extent lengths inside that chunk, that is data extents plus 4 KiB per
+metadata item. It is deliberately not `alloc.bytes_used`, because the
+allocator's counter also covers reserved blocks that are not extents.
+`chunk_objectid` is `BTRFS_FIRST_CHUNK_TREE_OBJECTID` (256) and `flags` is the
+chunk's type (`SYSTEM` for the static chunk, `DATA | METADATA` for the mixed
+chunk).
 
 ### Planning and commit order
 
@@ -609,7 +612,7 @@ count. The mutation engine resolves this by planning before writing:
    their addresses are known to the extent tree.
 4. Walk the previous extent tree and queue its blocks for release, then collect
    one data record per file extent and one metadata record per new or untouched
-   tree block.
+   tree block, including the static chunk tree's live block in the SYSTEM chunk.
 5. Iterate the extent-tree block count: allocate that many blocks, simulate the
    leaf/internal packing with their real addresses, and compare the simulated
    total with the allocation. If the tree needs more, allocate more; if it needs
@@ -636,14 +639,14 @@ tree that disagrees with the allocator.
 
 ### Scope and limits
 
-- Only the allocator's mixed chunk is tracked. The static SYSTEM chunk and the
-  chunk tree at logical `0x100000` are not described by extent items, and the
-  `NVTALLOC` state block itself is reserved rather than allocated, so it is not an
-  extent either. A full Btrfs extent tree would also describe the system chunk,
-  so `btrfs check` interoperability is still not claimed.
-- There is no reference counting beyond one ref per record, no snapshots or
-  clones, no data-relocation or log trees, and no in-place extent-tree edit. Each
-  commit rebuilds the whole tree and replaces its root.
+- The static SYSTEM chunk's live chunk-tree block at logical `0x100000` is
+  tracked with a metadata item and the SYSTEM chunk's `BLOCK_GROUP_ITEM`; the
+  allocator's mixed chunk tracks its data extents and live tree blocks. The
+  `NVTALLOC` state block itself is reserved rather than allocated, so it is not
+  an extent. General `btrfs check` interoperability is still not claimed.
+- There is no shared-reference handling beyond one ref per record, no snapshots
+  or clones, no data-relocation or log trees, and no in-place extent-tree edit.
+  Each commit rebuilds the whole tree and replaces its root.
 - The extent tree counts against the same mutation budget as the other trees
   (`MUT_MAX_ITEMS` = 1024 items and 256 KiB of payload), with at most 512
   extent-tree blocks. A large or fragmented transaction can therefore fail with a
@@ -659,14 +662,16 @@ The fixture generator's `--verify-extents` mode independently walks the root
 tree, filesystem tree, checksum tree, and extent tree. It requires a root item for
 the extent tree, enumerates every live tree block, and checks that:
 
-- every live tree block in the allocator chunk has exactly one metadata item with
-  the matching level and owner, and no metadata item points at a dead block;
+- every live tree block in a tracked chunk (the allocator chunk or the static
+  SYSTEM chunk) has exactly one metadata item with the matching level and owner,
+  and no metadata item points at a dead block;
 - every data extent record matches a file extent in the filesystem tree (same
   `disk_bytenr`, length, inode, and file offset), and every file extent inside the
-  chunk has a record;
-- the single block-group item matches the allocator chunk, has
-  `chunk_objectid = 256`, mixed flags, and a `used` value equal to the sum of the
-  tracked extents;
+  allocator chunk has a record;
+- there are exactly two block-group items, one SYSTEM item matching the static
+  chunk and one mixed item matching the allocator chunk; both have
+  `chunk_objectid = 256`, the expected flags, and a `used` value equal to the
+  tracked extents inside their chunk;
 - no record overlaps another, no record lies in a free range or beyond the
   allocator cursor, and the allocator state itself is valid.
 
@@ -701,8 +706,11 @@ of at most 64 KiB of new data; each commit:
    `(run_start, EXTENT_CSUM, covered length)` whose payload is one 32-byte digest
    per 4 KiB block.
 
-An extent is at most 128 KiB and one file holds at most 256 extents, so an 8 MiB
-file stays inside the bounded tree-rebuild and journal budgets. The inode item's
+An extent is at most 128 KiB and one file holds at most 256 extents; files are
+capped at 16 MiB (128 such extents at the cap) and stay inside the bounded
+tree-rebuild and journal budgets. Checksum pruning keeps untouched items and
+surviving slices in the collected payload instead of copying the whole checksum
+tree, so two 8 MiB files fit the same bounded item-data arena. The inode item's
 `generation`, `transid`, `size`, `nbytes`, and timestamps are updated in the same
 transaction; `nbytes` only grows.
 
@@ -727,9 +735,9 @@ retained prefix; the old extent is released by the removal change. An inode item
 update finalizes a size that falls on an extent boundary.
 
 Each committed chunk records its new data run and every tree block written by
-the transaction in the extent tree, and updates the mixed block group's `used`
-bytes, so the extent tree and `NVTALLOC` describe the same allocation after the
-commit.
+the transaction in the extent tree, and updates the tracked SYSTEM and mixed
+block groups' `used` bytes, so the extent tree and `NVTALLOC` describe the same
+allocation after the commit.
 
 ### Verified behaviour
 
@@ -748,10 +756,12 @@ The mutation, data, and crash gates reuse that verifier after applied commits.
   bytes, `fsync`s, remounts, and verifies B + C[:2048] plus the untouched fixture
   files. It then writes a 1 MiB `/disk/s3large.bin` (full read-back, a 5120-byte
   overwrite at 256 KiB, truncate to 700 KiB, append 100 KiB), writes an 8 MiB
-  `/disk/s3huge.bin` (full read-back, truncate to 5 MiB, unlink), and stages the
-  last 64 KiB chunk of a three-chunk `/disk/s3staged.bin` at the commit point;
+  `/disk/s3huge.bin` (full read-back, truncate to 5 MiB, unlink), writes a
+  persistent 12 MiB `/disk/s3mega.bin` (full read-back, verified again after
+  replay and cold boot), and stages the last 64 KiB chunk of a three-chunk
+  `/disk/s3staged.bin` at the commit point;
 - boot 3 replays that staged chunk and verifies the 192 KiB file, the 800 KiB
-  large file, the marker, and the original fixture files;
+  large file, the 12 MiB file, the marker, and the original fixture files;
 - boot 4 proves the final content of all files and their checksums survive a
   cold boot and that the 8 MiB file's directory entry is gone.
 
@@ -868,9 +878,9 @@ fixtures; every mutation must be accepted or rejected cleanly.
 
 | Aspect                                | Behaviour                                                                                                                                                                |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| File data writes, truncate            | S3 writes ranges in 64 KiB chunks; extents are at most 128 KiB, at most 256 per file, and files are capped at 8 MiB                                                      |
-| Extent tree                           | Rebuilt from scratch each commit; describes one ref per data extent and every live tree block inside the `NVTALLOC` mixed chunk. No snapshots, clones, or shared refs    |
-| Block-group accounting                | One `BLOCK_GROUP_ITEM` for the mixed chunk; `used` is the sum of the tracked extents, not the allocator's reserved-inclusive `bytes_used`; the SYSTEM chunk is untracked |
+| File data writes, truncate            | S3 writes ranges in 64 KiB chunks; extents are at most 128 KiB, at most 256 per file, and files are capped at 16 MiB                                                     |
+| Extent tree                           | Rebuilt from scratch each commit; describes one ref per data extent and every live tree block inside the tracked SYSTEM and `NVTALLOC` mixed chunks. No snapshots, clones, or shared refs |
+| Block-group accounting                | One `BLOCK_GROUP_ITEM` each for the SYSTEM chunk and the mixed chunk; `used` is the sum of the tracked extents per chunk, not the allocator's reserved-inclusive `bytes_used` |
 | Freed-data checksums                  | S3 prunes `EXTENT_CSUM` entries for replaced/unlinked data in the same transaction                                                                                       |
 | Writable mount                        | Requires the NovaT allocator block and `SKINNY_METADATA`; standard `mkfs.btrfs` images mount read-only                                                                   |
 | Compression (zlib/lzo/zstd)           | Rejected when an extent is compressed                                                                                                                                    |
@@ -908,6 +918,7 @@ fixtures; every mutation must be accepted or rejected cleanly.
 
 | Date       | Changes                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-22 | F3 partial: raised the writable file cap to 16 MiB and added a persistent 12 MiB verification to `make btrfs-data-test`; extended the extent tree to record the static SYSTEM chunk's live chunk-tree block with a `TREE_BLOCK_REF` and one `BLOCK_GROUP_ITEM` per tracked chunk (SYSTEM and mixed), with per-chunk `used` cross-checks in `--verify-extents`. Whole-tree rebuild (A2b), shared-ref semantics, repair, snapshots, compression, and general `btrfs check` interoperability remain open. |
 | 2026-12-15 | Added section 11: A3 extent-tree maintenance (root-item loading and lazy creation, `EXTENT_ITEM`/`METADATA_ITEM` records with inline refs, the mixed-chunk `BLOCK_GROUP_ITEM`, the self-consistent block planner, commit order, coverage checks, scope limits, and the host `--verify-extents` walk); renumbered the data, durability, evidence, limitations, references, and history sections and updated the overview |
 | 2026-12-06 | Added section 13: the S4 durability matrix (test-only `NVTS4CTL` control block, crash hook before/after the COMMITTED header, interruption/corruption outcomes, and the recovery procedure) and the `make storage-crash-test` evidence; renumbered the later sections                                                                                                                                                   |
 | 2026-12-05 | Added section 12: the S3 file data path (read-modify-write, 4 KiB block journaling, BLAKE2b `EXTENT_CSUM` items, checksum-tree pruning, commit order, truncate bounds, and the `make btrfs-data-test` evidence); updated the overview, limitations, and references                                                                                                                                                      |

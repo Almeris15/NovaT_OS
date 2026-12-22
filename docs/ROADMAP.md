@@ -95,7 +95,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 8 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 extent-tree and mixed-block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 twelve-scenario durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; read-only host walk via `make btrfs-fsck`; not mounted as root; the extent tree covers only the NovaT mixed chunk with one ref per extent; physical power loss unverified
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 16 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 extent-tree and per-chunk block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 twelve-scenario durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; read-only host walk via `make btrfs-fsck`; not mounted as root; the extent tree covers the SYSTEM chunk's static tree block and the NovaT mixed chunk with one ref per extent (no shared-ref semantics); physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
@@ -513,33 +513,41 @@ evidence is the full `make check` matrix (see `docs/STATUS_MATRIX.md`).
 
 ### F2 — Usability and userland
 
-**State:** Partial. The console userland covers create/open/edit/save, file
-management, shell history/completion, core inspection/copy commands, bounded
-pipes/redirection, scripting, and `chmod` metadata. The persistent data volume
-stays `/persist` (no bootable system root), and packaging is documented. The
-init/service manager and the multi-megabyte editor round-trip remain open.
+**State:** Complete for the offline VM scope: shell pipelines/redirection and
+scripting, editor search/undo/staged saves with an 8 MiB round trip, the
+`/persist` kernel-hosted service manager, documented persistent-root decision
+and packaging path. General on-guest package installation remains deferred to
+G19.
 
 - [x] Shell: bounded command history (Up/Down), command and path/argument
   completion (Tab), `cp`, recursive `du`, bounded-depth `find`, `grep`, and
   plain-text scripts (`source`, one command per line). `make vm-userland-test`
   exercises these on `/persist` and verifies recovery-shell behavior.
-- [x] Shell: one-stage pipelines with `grep -`/`cat -` consumers, `>`/`>>`
-  redirection of console output (bounded to 64 KiB per command), and octal
-  `chmod` metadata updates. Permission metadata is not access control under the
-  current single-user T3 model. `make vm-userland-test` covers pipe flow,
+- [x] Shell: pipelines with `grep -`/`cat -` consumers (up to four stages), `>`/`>>`
+  redirection of captured console output, and octal `chmod` metadata updates.
+  Permission metadata is not access control under the current single-user T3
+  model. `make vm-userland-test` covers a three-stage pipeline over 128 KiB,
   redirection/append, chmod/stat, and recovery-shell behavior.
-- [ ] Multi-stage pipelines and output larger than the bounded capture buffer.
-  Preserve the kernel recovery shell when the persistent volume is absent,
-  rejected, or read-only.
+- [x] Multi-stage pipelines and output larger than the earlier 64 KiB capture
+  buffer (the capture grows on demand up to 1 MiB; larger input is rejected with
+  a diagnostic). The kernel recovery shell remains intact when the persistent
+  volume is absent, rejected, or read-only.
 - [x] Editor: text search, single-operation undo for insert/delete/replace,
   numbered line listing, and staged saves using a temporary file plus rollback
-  backup. Reads and saves enforce the current 8 MiB file limit; failed writes
-  leave the previous file intact. `make vm-userland-test` covers search, undo,
-  and rejected saves on exhausted/read-only storage.
-- [ ] Round-trip a multi-megabyte editor buffer through save/reopen and verify
-  exact host-side bytes up to the supported 8 MiB cap.
-- [ ] Init/service manager: configuration file, start/stop/restart, log capture,
-  and clean shutdown; keep the `/persist` workflow documented.
+  backup. Reads and saves enforce the 8 MiB file limit with a growable
+  mmap-backed user heap and 64 KiB buffered I/O; failed writes leave the previous
+  file intact. `make vm-userland-test` covers search, undo, and rejected saves on
+  exhausted/read-only storage.
+- [x] Round-trip a multi-megabyte editor buffer through save/reopen and verify
+  exact host-side bytes up to the supported 8 MiB cap. `make vm-userland-test`
+  generates an 8 MiB 8192-line file, opens and resaves it through the editor, and
+  checks exact bytes after a cold boot.
+- [x] Init/service manager: `/persist/services.conf` configuration file with
+  kernel-backed `service list/start/stop/restart/log`, stdout/stderr log capture
+  under `/persist/log/<name>.log`, and a shutdown hook on reboot/shutdown. The
+  `/persist` workflow and failure behavior are documented in
+  `docs/reference/VM_STORAGE.md`, and `make vm-userland-test` exercises service
+  start, list, log, stop, restart, and absent/rejected/read-only-volume recovery.
 - [x] Decide the persistent-root question: keep `/persist` plus host-managed
   upgrade/rollback as the supported model. The boot image stays replaceable and
   independent; booting the system root from the persistent volume is not
@@ -556,15 +564,29 @@ new commands.
 
 ### F3 — Storage scale and interoperability
 
-**State:** Planned. A1 kept the whole-tree rebuild and capped files at 8 MiB;
-A2b and broader extent-tree coverage remain the scaling work.
+**State:** Partial. The writable file cap is raised to 16 MiB with a persistent
+12 MiB data/checksum verification, and the extent tree now covers the SYSTEM
+chunk's static tree block plus per-chunk block-group accounting alongside the
+mixed chunk. The write path still rebuilds whole trees (A2b path-copy updates
+remain open); full shared-ref semantics, repair, snapshots, compression,
+partition discovery, and broader benchmarking remain open, so general Btrfs
+interoperability is still not claimed.
 
 - [ ] Implement A2b path-copy leaf updates and remove the global tree-item
   budget from the write path.
-- [ ] Raise the 8 MiB file cap and prove multi-megabyte writes with bounded
-  memory and journal use.
-- [ ] Extend extent-tree coverage to the SYSTEM chunk and full ref semantics;
-  pursue `btrfs check` interoperability where feasible.
+- [x] Raise the 8 MiB file cap and prove multi-megabyte writes with bounded
+  memory and journal use. `btrfs_data.c` caps files at 16 MiB; each 64 KiB data
+  commit is still bounded by 128 KiB extents and the per-commit journal/rebuild
+  budgets, and `make btrfs-data-test` verifies a persistent 12 MiB file plus the
+  existing 8 MiB truncated/unlinked file with exact host-side bytes and checksums
+  across replay and cold boot.
+- [ ] Extend extent-tree coverage to full ref semantics; pursue `btrfs check`
+  interoperability where feasible. The SYSTEM chunk's live tree block is now
+  recorded with a `TREE_BLOCK_REF` and each tracked chunk has its own
+  `BLOCK_GROUP_ITEM` whose `used` matches the extent records; the host verifier
+  cross-checks both chunks. Shared refs/clones and standard `btrfs check`
+  interoperability are not implemented (one ref per extent in the supported
+  non-sharing model).
 - [ ] Add fsck/repair, then snapshots and compression only after repair exists.
 - [ ] Add GPT/partition discovery, mount options, and trim/discard if the VM
   profile needs them.
@@ -1043,8 +1065,8 @@ prefix of committed ranges.
 
 - [x] Range writes with contiguous allocation, batched `EXTENT_CSUM`, and whole-run frees.
 - [x] `fsync`/`sync` flush ordering; superblock commit and root swap.
-- [x] create, append, truncate, and offset overwrite; 1 MiB and 8 MiB files
-  (extents capped at 128 KiB and 256 per inode, files at 8 MiB).
+- [x] create, append, truncate, and offset overwrite; 1 MiB, 8 MiB, and persistent
+  12 MiB files (extents capped at 128 KiB and 256 per inode, files at 16 MiB).
 - [x] Shell `truncate` and `sync` on a writable `/disk`; `echo` writes to `/disk`.
 - [x] `make btrfs-data-test`: four boots over one disposable fixture
   (write/fsync/crash-point, replay/append/truncate/remount plus large-file and
@@ -1054,26 +1076,28 @@ prefix of committed ranges.
 **Acceptance:** Written files survive reboot; the fsync ordering test passes.
 Covered by `make btrfs-data-test`.
 
-**Limits:** Files are capped at 8 MiB, an extent at 128 KiB, and an inode at 256
+**Limits:** Files are capped at 16 MiB, an extent at 128 KiB, and an inode at 256
 extents. Each commit records its data runs and every live tree block in the
-extent tree and updates the mixed block group's `used` bytes; `NVTALLOC` remains
-the allocator's authority. The extent tree covers only the NovaT mixed chunk, has
-one ref per extent (no snapshots or clones), and the journal is not a Btrfs log
-tree.
+extent tree and updates each tracked block group's `used` bytes; `NVTALLOC`
+remains the allocator's authority. The extent tree covers the SYSTEM chunk's
+static tree block and the NovaT mixed chunk, has one ref per extent (no snapshots,
+clones, or shared-ref semantics), and the journal is not a Btrfs log tree.
 
 **A3 extent tree:** `btrfs_mutate.c` rebuilds the extent tree on every commit
 from the new filesystem tree and the transaction's allocator log: one
 `EXTENT_ITEM` with an inline `EXTENT_DATA_REF` per file extent, one
-`METADATA_ITEM` with a `TREE_BLOCK_REF` per live tree block, and one mixed-chunk
-`BLOCK_GROUP_ITEM` whose `used` is the sum of those records. It allocates the root
-tree's blocks first, then iterates the extent tree's own block count with real
-addresses to a fixed point, preallocates the result, and cross-checks the built
-records against the allocation/free log. Writable mounts accept a missing extent
-tree and create it on the first commit. The fixture verifier walks the extent tree
-after applied commits and checks every record, inline ref, block-group value, and
-free-range/cursor agreement; `make btrfs-mutate-test`, `make btrfs-data-test`, and
-`make storage-crash-test` call it. Scope is the `NVTALLOC` mixed chunk with one ref
-per extent; the SYSTEM chunk is untracked.
+`METADATA_ITEM` with a `TREE_BLOCK_REF` per live tree block (including the static
+chunk-tree block in the SYSTEM chunk), and one `BLOCK_GROUP_ITEM` per tracked
+chunk (SYSTEM and mixed) whose `used` is the sum of the records in that chunk. It
+allocates the root tree's blocks first, then iterates the extent tree's own block
+count with real addresses to a fixed point, preallocates the result, and
+cross-checks the built records against the allocation/free log. Writable mounts
+accept a missing extent tree and create it on the first commit. The fixture
+verifier walks the extent tree after applied commits and checks every record,
+inline ref, per-chunk block-group value, and free-range/cursor agreement;
+`make btrfs-mutate-test`, `make btrfs-data-test`, and `make storage-crash-test`
+call it. Scope is one ref per extent with no shared-ref semantics; shared
+extents, snapshots, and clones are unsupported.
 
 ### S4 — Durability
 
@@ -1159,10 +1183,10 @@ responsible for the host-facing install/release workflow.
 **Limits:** The gate runs under QEMU/TCG on `q35`/AHCI; the `ata1` path is
 supported but not exercised. The layout is a raw second disk with no GPT
 discovery. The NovaT journal is not a Btrfs log tree, file writes are capped at
-8 MiB per file (128 KiB per extent, 256 extents per inode), the extent tree covers
-only the NovaT mixed chunk, and a committed journal is replayed before the
-allocator version gate, so back up a volume before pointing an older kernel at
-newer-format media.
+16 MiB per file (128 KiB per extent, 256 extents per inode), the extent tree
+covers the SYSTEM chunk's static tree block and the NovaT mixed chunk with one ref
+per extent, and a committed journal is replayed before the allocator version
+gate, so back up a volume before pointing an older kernel at newer-format media.
 
 ### Crash Recovery Plan
 
@@ -1615,8 +1639,9 @@ updated; allocation lived only in `NVTALLOC`.
 - **A1 — range writes.** A write is split into 64 KiB commits, each expanded
   over the extents it overlaps (up to 192 KiB) and rewritten as one contiguous
   run with one `EXTENT_DATA` item and one batched `EXTENT_CSUM` item. Extents
-  are capped at 128 KiB and 256 per inode; files at 8 MiB. An append that
-  continues an extent rewrites the merged range instead of reusing stale blocks.
+  are capped at 128 KiB and 256 per inode; files at 16 MiB (the F3 gate verifies
+  a persistent 12 MiB file). An append that continues an extent rewrites the
+  merged range instead of reusing stale blocks.
   Truncate keeps extents below the new size and rewrites only the tail.
 - **A2a — raised budgets.** `MUT_MAX_ITEMS` is 1024 with a 256 KiB per-tree
   payload, the journal holds 128 entries, and the allocator state moved to
@@ -1625,8 +1650,9 @@ updated; allocation lived only in `NVTALLOC`.
 - **A3 — extent tree.** Every committed writable transaction rebuilds the
   extent tree from the new filesystem tree and the allocator log. Data extents
   get `EXTENT_ITEM` plus an inline `EXTENT_DATA_REF`; live tree blocks get
-  `METADATA_ITEM` plus `TREE_BLOCK_REF`; the mixed chunk gets one
-  `BLOCK_GROUP_ITEM` whose `used` is the sum of tracked extents. The planner
+  `METADATA_ITEM` plus `TREE_BLOCK_REF` (including the SYSTEM chunk's static
+  chunk-tree block); the SYSTEM and mixed chunks each get a `BLOCK_GROUP_ITEM`
+  whose `used` is the sum of the tracked extents inside that chunk. The planner
   allocates root-tree blocks first, iterates the extent tree's own block count
   with real addresses to a fixed point, then builds both trees from
   preallocated blocks and checks the records against the allocation/free log.
@@ -1634,13 +1660,14 @@ updated; allocation lived only in `NVTALLOC`.
   `SKINNY_METADATA`.
 - **Tests.** `make btrfs-data-test` boots four times and covers a 1 MiB file
   with offset overwrite/truncate/append, an 8 MiB file that is truncated and
-  unlinked, and a staged final chunk of a three-chunk file. The host walks the
-  filesystem, checksum, extent, and root trees after applied commits and
-  validates every extent record, inline ref, block-group value, overlap, free
-  range, and cursor.
-- **Scope.** The extent tree covers only the `NVTALLOC` mixed chunk, with one
-  ref per extent; the SYSTEM chunk stays untracked. The journal is not a Btrfs
-  log tree, so images are not claimed to mount in another implementation.
+  unlinked, a persistent 12 MiB file, and a staged final chunk of a three-chunk
+  file. The host walks the filesystem, checksum, extent, and root trees after
+  applied commits and validates every extent record, inline ref, per-chunk
+  block-group value, overlap, free range, and cursor.
+- **Scope.** The extent tree covers the SYSTEM chunk's static tree block and the
+  `NVTALLOC` mixed chunk, with one ref per extent and no shared-ref semantics.
+  The journal is not a Btrfs log tree, so images are not claimed to mount in
+  another implementation.
   A2b (path-copy leaf updates) is deferred to F3.
 
 ### B — OOM recovery verification
@@ -1714,6 +1741,7 @@ of truth for what is implemented and tested.
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-22 | Completed F2 and started F3. Kept the service manager kernel-hosted rather than adding a userland PID 1: `/persist/services.conf` configures up to four ring-3 services with stdout/stderr captured to `/persist/log/<name>.log`, managed by shell `service list/start/stop/restart/log` and stopped on reboot/shutdown; it stays inactive when `/persist` is absent, rejected, or read-only. Editor keeps the 8 MiB limit with a growable mmap-backed user heap and 64 KiB buffered I/O; shell pipelines support four stages and capture up to 1 MiB. For F3, raised the writable file cap to 16 MiB and verified a persistent 12 MiB file with exact host bytes/checksums; extended the extent tree to the SYSTEM chunk's static tree block and per-chunk block-group items. Whole-tree rebuild (A2b), shared-ref semantics, repair, snapshots, compression, partition discovery, broader benchmarks, and general Btrfs interoperability remain open. |
 | 2026-12-15 | Started the F refinement track and completed F0. `make check` runs the full active gate matrix, with `CHECK_TARGETS` for a subset. CI now includes `vm-lifecycle` (G11), `vm-storage` (G12), `scheduler-test`, and `storage-absent-test`; `make test` continues to cover G1/G4. Added root `RELEASE.md` for the host-managed q35/OVMF/TCG baseline. Fixed release-tool drift: the release manifest and `vm-release.py` now require `NVTALLOC` version 2, matching `BTRFS_ALLOC_VERSION`; the incompatible-format case claims version 3. The new scheduler job exposed a post-A3 BIOS staging-window regression (`SCHEDULER_TEST` plus the full archive reached 538,112 bytes), so the scheduler profile now packages only `u0test` and builds at 413,368 bytes; every other profile still fits (tightest: `STORAGE_TEST` at 517,112 bytes). Made the previously unreachable `release` job trigger by adding `v*` tag pushes to the workflow, so a tag reruns the matrix and publishes artifacts only when it passes. The baseline tag waits for a green `main` CI run because CI does not run on `dev` pushes. |
 | 2026-12-15 | Completed Btrfs A3 (extent tree): each committed writable transaction rebuilds the extent tree from the new filesystem tree and allocator log. Data extents get an `EXTENT_ITEM` with an inline `EXTENT_DATA_REF`; live tree blocks get `METADATA_ITEM` with a `TREE_BLOCK_REF`; the mixed chunk gets one `BLOCK_GROUP_ITEM` whose `used` is the sum of tracked extents. The planner allocates the root tree first, iterates the extent tree's own block count with real addresses to a fixed point, then builds both trees from preallocated blocks and checks the records against the allocation/free log. Writable mounts create the root item on the first commit and require `SKINNY_METADATA`. The host `--verify-extents` walk runs in the mutation, data, and crash gates after applied commits and checks every record, inline ref, block-group value, and free-range/cursor agreement. Scope is the `NVTALLOC` mixed chunk with one ref per extent; snapshots, the SYSTEM chunk, and general Btrfs interoperability remain out of scope. |
 | 2026-12-14 | Completed Btrfs A1 (range writes) and A2a (raised budgets): a write is split into 64 KiB commits, each expanded over the extents it overlaps (up to 192 KiB) and rewritten as one contiguous run with one `EXTENT_DATA` item and one batched `EXTENT_CSUM` item. Extents are capped at 128 KiB and 256 per inode, and files at 8 MiB; an append that continues an extent rewrites the merged range instead of merging stale blocks. The allocator state moves to on-disk version 2 (250 coalesced `(start, blocks)` free ranges, folded back into the cursor at `prepare_commit`), and the journal holds up to 128 entries. `make btrfs-data-test` now boots four times and covers a 1 MiB file with an offset overwrite/truncate/append, an 8 MiB file that is truncated and unlinked, and a staged final chunk of a three-chunk file. Path-copy leaf updates (A2b) remain deferred. |
@@ -1762,6 +1790,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-22 | Completed F2 and advanced F3. F2 adds four-stage shell pipelines, growable capture up to 1 MiB, an 8 MiB editor open/resave round trip with exact host bytes, and the kernel-hosted `/persist` service manager (`services.conf`, `service list/start/stop/restart/log`, log capture, reboot/shutdown hook). F3 raises the writable file cap to 16 MiB with a persistent 12 MiB data/sum verification and records the SYSTEM chunk's static tree block plus per-chunk block groups in the extent tree. A2b path-copy updates, shared-ref semantics, repair, snapshots, compression, partition discovery, and broader benchmarks remain open; general interoperability is not claimed. |
 | 2026-12-19 | Completed F1 (reliability and correctness). Scheduler/sync: `make scheduler-test` now runs PIT (`pc`) and LAPIC (`q35`), picker/deadline assertions, recursive-mutex and semaphore contention, tick-ordered sleep wakeups, priority under load, storage reads, a 60 s soak with monitor-injected keyboard input, and the stall watchdog. Added one recursive I/O mutex shared by block/cache/ATA/AHCI/xHCI/USB-MSC and a separate recursive network mutex released before polling sleeps. Memory: per-task VMA table with grow-down faults, partial `munmap`/`mprotect` split/merge, file-backed `MAP_PRIVATE`, recoverable user page-table allocation failures, heap accounting/canary checks, and ENOMEM injection at VFS open/read, pipe creation, and exec. Durability: `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the read-only verifier, Btrfs/ACPI parsers have deterministic mutation fuzzing, and `make storage-crash-test` expands to twelve scenarios (ENOSPC unlink/create, OOM truncate, and three-chunk interruption at each chunk). Concurrency: `make concurrency-test` drives AHCI/cache/USB-MSC/UDP/ICMP concurrently with USB HID polling, watchdog progress, counter checks, and unchanged fixtures. Ring-3 regression markers cover `ioctl`/DevFS/syscall argument validation. Test profiles whose gates need no packaged programs keep only `u0test`/their required binary to stay under the BIOS 512 KiB staging window. |
 | 2026-12-15 | Added the F refinement track (F0-F5) and its sequencing table, and folded the completed A/B/C workstreams into [Completed work plans and evidence](#completed-work-plans-and-evidence-abc) so this roadmap is the single planning document; `docs/plans/NEXT_WORK.md` is removed. Completed F0: `make check` aggregate target, G11/G12/scheduler/storage-absent CI jobs, root `RELEASE.md`, the `NVTALLOC` version-2 fix in the release tooling, and the scheduler-profile archive trim that keeps the `SCHEDULER_TEST` image below the BIOS staging window. The changed gates were rerun on 2026-12-15. The baseline tag remains pending a green `main` run. |
 | 2026-12-12 | Completed the P0 reproducibility item: apt installs now resolve from a dated Ubuntu snapshot pinned by `UBUNTU_SNAPSHOT`, the stamp is recorded in the image and in `toolchain.lock`, and a weekly no-cache CI workflow verifies the lock. P0 is fully checked; byte-identical kernel artifacts remain out of scope. |

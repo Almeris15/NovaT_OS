@@ -59,10 +59,13 @@ has not been verified.
   and file-backed `MAP_SHARED` aliases and writeback. It covers a minimal
   checked x86-64 RELA subset; static remains the default and release model.
 - `make vm-userland-test` builds a static userland profile with `/bin/editor`,
-  `/bin/fileutil`, and `/bin/fault`, saves and copies a text file on a disposable
-  `/persist` volume, cold-boots, and verifies the copied bytes on the host. The
-  G16 gate also covers metadata directory listing, injected device I/O faults,
-  full/read-only write rejection, shell recovery after a faulting image, and
+  `/bin/fileutil`, `/bin/fault`, and `/bin/svcdemo`, saves and copies files on a
+  disposable `/persist` volume, cold-boots, and verifies the bytes on the host.
+  It covers an 8 MiB editor open/resave round trip, multi-stage shell pipelines
+  and growable redirection capture, shell scripts/chmod/history/completion, the
+  `/persist/services.conf` service manager start/list/log/stop/restart lifecycle
+  with per-service log capture, metadata listing, injected device I/O faults, full/read-only
+  write rejection, shell recovery after a faulting image, and
   missing/rejected-volume recovery.
 - `make vm-release-test` exercises the host-managed P6/G15 workflow: a
   SHA-256-manifested UEFI bundle, fresh 128 MiB data disk, install, upgrade,
@@ -201,7 +204,7 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                                                                                             |
 | `make vm-lifecycle-test`    | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test.                                                                                                                                                                                         |
 | `make vm-storage-test`      | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability.                                                               |
-| `make vm-userland-test`     | G16 userland test: packaged static editor saves a file, fileutil lists/copies/moves/removes it, device I/O faults are injected, the shell returns after each program (including a faulting image), and copied bytes survive a cold boot on a disposable writable Btrfs fixture.                                                                                                      |
+| `make vm-userland-test`     | G16/F2 userland test: packaged static editor saves files and round-trips an 8 MiB buffer, fileutil lists/copies/moves/removes/fills, shell pipelines/scripts/services run, device I/O faults are injected, the shell returns after each program (including a faulting image), and bytes survive a cold boot on a disposable writable Btrfs fixture.                                      |
 | `make vm-time-test`         | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled.                                                                                                                                                           |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container).                                                                                                                                                                                                                                                                                                   |
 | `make versions`             | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`.                                                                                                                                                                                                                                                                                                        |
@@ -400,8 +403,9 @@ POSIX or Linux-compatible behavior.
   `make btrfs-trans-test` covers the S1 block-level redo journal (commit, crash
   replay, abort, torn header), `make btrfs-mutate-test` covers S2 metadata
   mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
-  chunked crash replay, append, truncate, offset overwrite, 1 MiB and 8 MiB
-  files, unlink, reboot persistence) on a disposable writable image.
+  chunked crash replay, append, truncate, offset overwrite, 1 MiB, 8 MiB, and
+  persistent 12 MiB files, unlink, reboot persistence) on a disposable writable
+  image.
   `make storage-crash-test` adds the S4/G6 twelve-scenario durability/error
   matrix: create, update, and reboot persistence; interruption before and after
   the journal COMMITTED header; torn-header fallback; unlink/create under ENOSPC;
@@ -409,16 +413,21 @@ POSIX or Linux-compatible behavior.
   safe rejection of corrupt superblock, data, and metadata blocks. `make
 btrfs-fsck BTRFS_FSCK_IMAGE=<image>` exposes the read-only host walk; there is
   no repair path. Extents are capped at 128 KiB (at most
-  256 per inode) and files at 8 MiB; the extent tree covers only the `NVTALLOC`
-  mixed chunk with one ref per extent (no snapshots or clones), and the
-  journal is not a Btrfs log tree.
+  256 per inode) and files at 16 MiB; the extent tree covers the SYSTEM chunk's
+  static tree block and the `NVTALLOC` mixed chunk with one ref per extent (no
+  snapshots, clones, or shared-ref semantics), and the journal is not a Btrfs
+  log tree.
   Physical power loss remains unverified.
 - The S5/G12 persistent data volume is a second raw IDE disk mounted at
   `/persist` (`make vm-storage-test`). It installs and launches `/persist/init`,
   rejects missing, corrupt, and allocator-version-mismatched volumes, and uses a
-  host-managed backup/replacement model. It is not a persistent system root, has
-  no GPT/partition discovery, and does not claim general Btrfs write
-  interoperability. See [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
+  host-managed backup/replacement model. A kernel-hosted service manager reads
+  `/persist/services.conf` and exposes shell `service list/start/stop/restart/log`
+  with `/persist/log/<name>.log` capture and a shutdown hook on reboot/shutdown.
+  It is not a
+  persistent system root, has no GPT/partition discovery or userland PID 1, and
+  does not claim general Btrfs write interoperability. See
+  [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
 - The guest clock (`make vm-time-test`) anchors the wall clock once from the CMOS
   RTC in UTC and advances it with the 100 Hz tick; monotonic time always works,
   and `CLOCK_REALTIME` fails when no valid RTC is available. There is no NTP,

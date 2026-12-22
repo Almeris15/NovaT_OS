@@ -6,8 +6,8 @@
  * range over the file extents it touches, reads only that range back through
  * the verified read path, merges the new bytes, and writes the range as one
  * contiguous run. A run becomes one EXTENT_DATA item and one batched
- * EXTENT_CSUM item, which keeps an 8 MiB file inside the bounded tree-rebuild
- * and journal budgets.
+ * EXTENT_CSUM item, which keeps large files (tested up to a persistent 12 MiB
+ * file) inside the bounded tree-rebuild and journal budgets.
  *
  * Replacing a range frees exactly the extents it overlaps (apply_changes()
  * releases their blocks and checksum ranges), so untouched extents of the file
@@ -38,7 +38,7 @@
 #include <crypto.h>
 
 #define DATA_BLOCK_SIZE   BTRFS_SECTOR_SIZE
-#define DATA_MAX_BYTES    (8u * 1024u * 1024u)
+#define DATA_MAX_BYTES    (16u * 1024u * 1024u)
 /* New bytes committed per transaction. Two data blocks are held back from the
  * journal budget for the rebuilt filesystem/checksum trees, the root tree, the
  * superblock and the allocator state. */

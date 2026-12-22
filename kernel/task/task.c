@@ -14,6 +14,7 @@
 #include <mm/paging.h>
 #include <drivers/timer.h>
 #include <task/signal.h>
+#include <fs/vfs.h>
 
 /* Task list */
 task_t* task_head = NULL;
@@ -41,6 +42,8 @@ task_t* task_create(const char* name) {
     task->name[sizeof(task->name) - 1] = '\0';
     task->state = TASK_READY;
     task->priority = 10;
+    task->tty_fd = -1;
+    task->service_log_fd = -1;
     /* Kernel services such as the shell can call filesystem mutation paths
      * directly; give them enough headroom for nested tree/journal operations. */
     task->stack = (uint8_t*)malloc(32768 + sizeof(irq_frame_t));
@@ -156,6 +159,10 @@ void task_delete(uint32_t pid) {
         if (prev) prev->next = task->next;
     }
     if (task_tail == task) task_tail = prev;
+    if (task->service_log_fd >= 0) {
+        vfs_close(task->service_log_fd);
+        task->service_log_fd = -1;
+    }
     task_orphan_children(task);
     dynlink_forget_task(task);
     if (task->page_table) {

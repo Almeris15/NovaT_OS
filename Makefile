@@ -277,7 +277,8 @@ ASM_OBJECTS := $(patsubst %.asm,$(BUILD_DIR)/%_asm.o,$(notdir $(ASM_SOURCES)))
 MM_SRCS := $(MM_DIR)/vmm.c $(MM_DIR)/heap.c $(MM_DIR)/paging.c $(MM_DIR)/cow.c \
 	$(MM_DIR)/oom_handler.c $(MM_DIR)/vma.c $(MM_DIR)/memtest.c
 TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_DIR)/ipc.c $(TASK_DIR)/pipe.c \
-	$(TASK_DIR)/schedtest.c $(TASK_DIR)/watchdog.c $(TASK_DIR)/concurrencytest.c
+	$(TASK_DIR)/schedtest.c $(TASK_DIR)/watchdog.c $(TASK_DIR)/concurrencytest.c \
+	$(TASK_DIR)/service.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
 	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
@@ -365,7 +366,7 @@ USER_ARCHIVE_SYMS := $(subst .,_,$(subst -,_,$(subst /,_,$(USER_ARCHIVE_BIN))))
 ifeq ($(U1_TEST),1)
 PACKAGED_USER_PROGS := dynhello dynprog dltest shmtest u1fork ld.so libtest.so libdep.so
 else ifeq ($(U2_TEST),1)
-PACKAGED_USER_PROGS := persist_init editor fileutil fault
+PACKAGED_USER_PROGS := persist_init editor fileutil fault svcdemo
 else ifeq ($(MEMORY_TEST),1)
 # Keep the fault-injection image below the BIOS loader's 512 KiB staging limit.
 # The memory test runs embedded mtest directly; only retain the tiny packaged

@@ -520,8 +520,15 @@ int memcmp(const void* a, const void* b, size_t n) {
 
 /* ============ Memory Allocation ============ */
 
-/* Simple heap allocator - uses a free list */
-#define HEAP_SIZE (64 * 1024)  /* 64KB heap for user programs */
+/* Heap allocator backed by the small static arena plus anonymous mmap
+ * regions. The editor can hold up to an 8 MiB text buffer, so the old fixed
+ * 64 KiB arena is only the initial region; later regions are mapped in
+ * geometric steps and tracked in the same address-ordered block list. Only
+ * physically adjacent blocks are coalesced, and each region stays a separate
+ * mmap (so at most a handful of VMA-table slots are consumed). */
+#define HEAP_SIZE (64 * 1024)
+#define HEAP_GROW_INITIAL (256 * 1024)
+#define HEAP_GROW_MAX (4 * 1024 * 1024)
 #define ALLOC_MAGIC 0xDEADBEEF
 
 typedef struct alloc_header {
@@ -531,8 +538,24 @@ typedef struct alloc_header {
     struct alloc_header* next;
 } alloc_header_t;
 
-static uint8_t __heap[HEAP_SIZE] = {0};
+static uint8_t __heap[HEAP_SIZE] __attribute__((aligned(16)));
 static alloc_header_t* __heap_free_list = NULL;
+static size_t __heap_next_grow = HEAP_GROW_INITIAL;
+
+static void __heap_insert_ordered(alloc_header_t* block) {
+    if (!__heap_free_list ||
+        (uintptr_t)block < (uintptr_t)__heap_free_list) {
+        block->next = __heap_free_list;
+        __heap_free_list = block;
+        return;
+    }
+    alloc_header_t* prev = __heap_free_list;
+    while (prev->next && (uintptr_t)prev->next < (uintptr_t)block) {
+        prev = prev->next;
+    }
+    block->next = prev->next;
+    prev->next = block;
+}
 
 static void __heap_init(void) {
     if (__heap_free_list) return;  /* Already initialized */
@@ -544,23 +567,47 @@ static void __heap_init(void) {
     __heap_free_list = hdr;
 }
 
+static int __heap_grow(size_t min_payload) {
+    size_t size = __heap_next_grow;
+    if (size < min_payload + sizeof(alloc_header_t)) {
+        size = min_payload + sizeof(alloc_header_t);
+    }
+    size = (size + 4095u) & ~(size_t)4095u;
+    void* region = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (region == MAP_FAILED) return -1;
+    alloc_header_t* hdr = (alloc_header_t*)region;
+    hdr->magic = ALLOC_MAGIC;
+    hdr->size = size - sizeof(alloc_header_t);
+    hdr->is_free = 1;
+    hdr->next = NULL;
+    __heap_insert_ordered(hdr);
+    if (__heap_next_grow < HEAP_GROW_MAX) {
+        __heap_next_grow *= 2;
+        if (__heap_next_grow > HEAP_GROW_MAX) __heap_next_grow = HEAP_GROW_MAX;
+    }
+    return 0;
+}
+
 void* malloc(size_t size) {
     if (size == 0) return NULL;
     if (!__heap_free_list) __heap_init();
 
-    alloc_header_t* curr = __heap_free_list;
     alloc_header_t* best = NULL;
-
-    /* Find best-fit free block */
-    while (curr) {
-        if (curr->is_free && curr->size >= size) {
-            if (!best || curr->size < best->size) {
-                best = curr;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        alloc_header_t* curr = __heap_free_list;
+        /* Find best-fit free block */
+        while (curr) {
+            if (curr->is_free && curr->size >= size) {
+                if (!best || curr->size < best->size) {
+                    best = curr;
+                }
             }
+            curr = curr->next;
         }
-        curr = curr->next;
+        if (best) break;
+        if (__heap_grow(size) != 0) return NULL;
     }
-
     if (!best) return NULL;  /* Out of memory */
 
     /* Split block if large enough */
@@ -584,10 +631,14 @@ void free(void* ptr) {
     if (hdr->magic != ALLOC_MAGIC) return;  /* Invalid pointer */
     hdr->is_free = 1;
 
-    /* Coalesce adjacent free blocks */
+    /* Coalesce physically adjacent free blocks. The list is address-ordered;
+     * blocks from separate mmap regions are never adjacent, so they stay
+     * distinct. */
     alloc_header_t* curr = __heap_free_list;
     while (curr && curr->next) {
-        if (curr->is_free && curr->next->is_free) {
+        uint8_t* curr_end = (uint8_t*)curr + sizeof(alloc_header_t) + curr->size;
+        if (curr->is_free && curr->next->is_free &&
+            curr_end == (uint8_t*)curr->next) {
             curr->size += sizeof(alloc_header_t) + curr->next->size;
             curr->next = curr->next->next;
         } else {
