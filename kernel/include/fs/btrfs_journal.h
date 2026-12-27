@@ -36,11 +36,12 @@
 #define BTRFS_JOURNAL_ENTRIES       0x22000ULL
 #define BTRFS_JOURNAL_HEADER_SIZE   4096
 #define BTRFS_JOURNAL_ENTRY_HEADER  512
-/* S2 tree rebuilds can journal a whole tree (leaves plus internal nodes) in
- * one commit, and S3 range writes journal the data blocks of one write chunk
- * together with the rebuilt filesystem and checksum trees. The entries area
- * below the first chunk holds 197 slots, so 128 is a safe bound that still
- * leaves the reserved journal layout unchanged. */
+/* A path-copy metadata update can journal every new block along its CoW paths
+ * plus the root and extent tree blocks in one commit, and S3 range writes
+ * journal the data blocks of one write chunk together with the updated
+ * filesystem and checksum trees. The entries area below the first chunk holds
+ * 197 slots, so 128 is a safe bound that still leaves the reserved journal
+ * layout unchanged. */
 #define BTRFS_JOURNAL_MAX_ENTRIES   128
 #define BTRFS_JOURNAL_MAX_ENTRY_BYTES 4096
 #define BTRFS_JOURNAL_ENTRY_SLOT    (BTRFS_JOURNAL_ENTRY_HEADER + BTRFS_JOURNAL_MAX_ENTRY_BYTES)

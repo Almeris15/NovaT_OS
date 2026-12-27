@@ -7,7 +7,7 @@
  * the verified read path, merges the new bytes, and writes the range as one
  * contiguous run. A run becomes one EXTENT_DATA item and one batched
  * EXTENT_CSUM item, which keeps large files (tested up to a persistent 12 MiB
- * file) inside the bounded tree-rebuild and journal budgets.
+ * file) inside the bounded path-copy and journal budgets.
  *
  * Replacing a range frees exactly the extents it overlaps (apply_changes()
  * releases their blocks and checksum ranges), so untouched extents of the file
@@ -40,8 +40,8 @@
 #define DATA_BLOCK_SIZE   BTRFS_SECTOR_SIZE
 #define DATA_MAX_BYTES    (16u * 1024u * 1024u)
 /* New bytes committed per transaction. Two data blocks are held back from the
- * journal budget for the rebuilt filesystem/checksum trees, the root tree, the
- * superblock and the allocator state. */
+ * journal budget for the CoW filesystem/checksum path updates, the root tree,
+ * the extent tree, the superblock and the allocator state. */
 #define DATA_CHUNK_BYTES  (64u * 1024u)
 /* An expanded range is one chunk plus at most one old extent on either side. */
 #define DATA_RMW_BYTES    (192u * 1024u)

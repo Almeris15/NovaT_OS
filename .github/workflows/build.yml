@@ -2,13 +2,13 @@ name: Build and Test NovaT_OS
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
     # A release tag runs the full matrix and then publishes the build
     # artifacts through the `release` job, so a tag is only ever cut against
     # a gate that starts from the tagged commit.
-    tags: [ 'v*' ]
+    tags: [v*]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
 
 concurrency:
@@ -126,6 +126,15 @@ jobs:
           - name: Btrfs durability matrix (make storage-crash-test)
             target: storage-crash-test
             timeout: 50
+          - name: Btrfs conservative repair (make btrfs-repair-test)
+            target: btrfs-repair-test
+            timeout: 15
+          - name: Btrfs interoperability boundary (make btrfs-interop-test)
+            target: btrfs-interop-test
+            timeout: 15
+          - name: Btrfs TCG benchmark (make btrfs-bench-test)
+            target: btrfs-bench-test
+            timeout: 30
           - name: TPM TIS/CRB (make tpm-test)
             target: tpm-test
             timeout: 20
@@ -195,6 +204,9 @@ jobs:
             build/btrfs-trans-test/log/
             build/btrfs-mutate-test/log/
             build/btrfs-data-test/log/
+            build/btrfs-bench-test/log/
+            build/btrfs-repair-test/log/
+            build/btrfs-interop-test/log/
             build/storage-crash-test/log/
             build/tpm-test/log/
             build/measured-boot-test/log/

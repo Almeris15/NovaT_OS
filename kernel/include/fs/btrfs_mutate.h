@@ -8,12 +8,13 @@
  *
  * A transaction is a bounded set of item changes for the filesystem tree plus
  * an optional set of item changes for the checksum tree. The mutation engine
- * rebuilds each affected tree from its items, CoW-allocates every new block,
- * rebuilds the extent tree (data extents, metadata items for every new tree
- * block, and the block-group accounting), journals the new tree blocks, the
- * superblock and the allocator state, and commits through the S1 redo journal.
- * Callers must open the transaction with btrfs_journal_begin() and
- * btrfs_alloc_snapshot() and abort/rollback on failure.
+ * applies them with path-copy B-tree updates (btrfs_pathcopy.c), CoW-allocates
+ * every new block, plans and updates the extent tree (data extents, metadata
+ * items for every live tree block, and the block-group accounting), journals
+ * the new tree blocks, the superblock and the allocator state, and commits
+ * through the S1 redo journal. Callers must open the transaction with
+ * btrfs_journal_begin() and btrfs_alloc_snapshot() and abort/rollback on
+ * failure.
  *
  * `free_inode` releases every data extent owned by that inode: the extent
  * items are dropped from the collected tree, their data blocks are freed and

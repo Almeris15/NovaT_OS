@@ -1482,6 +1482,360 @@ def verify_image(path: str, expected_variant: str = "good") -> int:
     return 0
 
 
+def parse_sys_chunks(superblock: bytes):
+    """Return (logical_start, logical_end, physical_start) mappings."""
+    size = struct.unpack_from("<I", superblock, 0xA0)[0]
+    array_start = 0x32B
+    if size == 0 or size > 2048 or array_start + size > len(superblock):
+        raise ValueError("invalid sys_chunk_array size")
+    mappings = []
+    pos = array_start
+    end = array_start + size
+    while pos < end:
+        if pos + 17 + 48 > end:
+            raise ValueError("truncated sys_chunk_array record")
+        objectid, item_type, chunk_start = struct.unpack_from(
+            "<QBQ", superblock, pos)
+        if objectid != FIRST_CHUNK or item_type != CHUNK_ITEM:
+            raise ValueError("unexpected sys_chunk_array key")
+        length, _owner, _stripe_len, _flags = struct.unpack_from(
+            "<QQQQ", superblock, pos + 17)
+        num_stripes = struct.unpack_from("<H", superblock, pos + 17 + 44)[0]
+        if num_stripes != 1 or length == 0 or (length & 0xFFF) != 0:
+            raise ValueError("unsupported sys_chunk_array chunk")
+        if pos + 17 + 48 + 32 > end:
+            raise ValueError("truncated sys_chunk_array stripe")
+        devid, physical = struct.unpack_from("<QQ", superblock, pos + 17 + 48)
+        if devid != 1:
+            raise ValueError("unexpected device id in sys_chunk_array")
+        mappings.append((chunk_start, chunk_start + length, physical))
+        pos += 17 + 48 + 32 * num_stripes
+    if pos != end or not mappings:
+        raise ValueError("sys_chunk_array was not consumed exactly")
+    return mappings
+
+
+def map_logical(mappings, logical: int, length: int) -> int:
+    for start, end, physical in mappings:
+        if start <= logical and logical + length <= end:
+            return physical + (logical - start)
+    raise ValueError(f"logical range 0x{logical:x}+0x{length:x} is unmapped")
+
+
+def repair_tree_scan(image: bytes):
+    """Walk all reachable trees and return checksum-repair candidates."""
+    if len(image) < SUPER_OFFSET + 4096:
+        raise ValueError("truncated superblock")
+    superblock = image[SUPER_OFFSET:SUPER_OFFSET + 4096]
+    if superblock[0x40:0x48] != b"_BHRfS_M":
+        raise ValueError("bad superblock magic")
+    if blake2b256(superblock[32:]) != superblock[0:32]:
+        raise ValueError("superblock checksum mismatch (no backup copy to use)")
+    fsid = superblock[0x20:0x30]
+    mappings = parse_sys_chunks(superblock)
+    root = struct.unpack_from("<Q", superblock, 0x50)[0]
+    root_level = superblock[0xC6]
+    chunk_root = struct.unpack_from("<Q", superblock, 0x58)[0]
+    chunk_level = superblock[0xC7]
+    if root_level > 8 or chunk_level > 8:
+        raise ValueError("unsupported tree level in superblock")
+
+    queue = [(chunk_root, chunk_level, CHUNK_TREE),
+             (root, root_level, ROOT_TREE)]
+    visited = {}
+    repairs = []
+    root_objectids = set()
+    while queue:
+        logical, level, owner = queue.pop(0)
+        if logical == 0 or (logical & 0xFFF) != 0:
+            raise ValueError(f"tree block pointer 0x{logical:x} is invalid")
+        if logical in visited:
+            raise ValueError(f"tree block 0x{logical:x} is shared or cyclic")
+        physical = map_logical(mappings, logical, NODE_SIZE)
+        if physical < 0 or physical + NODE_SIZE > len(image):
+            raise ValueError(f"tree block 0x{logical:x} is outside the image")
+        block = bytearray(image[physical:physical + NODE_SIZE])
+        if block[0x20:0x30] != fsid:
+            raise ValueError(f"tree block 0x{logical:x} has a foreign fsid")
+        if struct.unpack_from("<Q", block, 0x30)[0] != logical:
+            raise ValueError(f"tree block 0x{logical:x} has a bad bytenr")
+        if struct.unpack_from("<Q", block, 0x58)[0] != owner:
+            raise ValueError(f"tree block 0x{logical:x} has a bad owner")
+        if block[0x64] != level:
+            raise ValueError(f"tree block 0x{logical:x} has a bad level")
+        nritems = struct.unpack_from("<I", block, 0x60)[0]
+        entries = []
+        if level == 0:
+            if nritems > (NODE_SIZE - HEADER_SIZE) // ITEM_SIZE:
+                raise ValueError(f"leaf 0x{logical:x} has too many items")
+            array_end = HEADER_SIZE + nritems * ITEM_SIZE
+            previous_key = None
+            previous_start = NODE_SIZE
+            for index in range(nritems):
+                at = HEADER_SIZE + index * ITEM_SIZE
+                key = struct.unpack_from("<QBQ", block, at)
+                offset = struct.unpack_from("<I", block, at + 17)[0]
+                size = struct.unpack_from("<I", block, at + 21)[0]
+                start = HEADER_SIZE + offset
+                end = start + size
+                if start < array_end or end > NODE_SIZE or end > previous_start:
+                    raise ValueError(f"leaf 0x{logical:x} has a bad item layout")
+                if previous_key is not None and key <= previous_key:
+                    raise ValueError(f"leaf 0x{logical:x} keys are not sorted")
+                entries.append((key, bytes(block[start:end])))
+                previous_key = key
+                previous_start = start
+        else:
+            if nritems == 0 or \
+                    nritems > (NODE_SIZE - HEADER_SIZE) // KEY_PTR_SIZE:
+                raise ValueError(f"internal node 0x{logical:x} has a bad count")
+            previous_key = None
+            for index in range(nritems):
+                at = HEADER_SIZE + index * KEY_PTR_SIZE
+                key = struct.unpack_from("<QBQ", block, at)
+                child = struct.unpack_from("<Q", block, at + 17)[0]
+                if child == 0 or (child & 0xFFF) != 0:
+                    raise ValueError(
+                        f"internal node 0x{logical:x} has a bad child")
+                if previous_key is not None and key <= previous_key:
+                    raise ValueError(
+                        f"internal node 0x{logical:x} keys are not sorted")
+                entries.append((key, child,
+                                struct.unpack_from("<Q", block, at + 25)[0]))
+                previous_key = key
+
+        checksum_ok = blake2b256(bytes(block[32:])) == bytes(block[0:32])
+        if not checksum_ok:
+            repairs.append((logical, owner, level, bytes(block)))
+
+        if level > 0:
+            for _key, child, _gen in entries:
+                queue.append((child, level - 1, owner))
+        elif owner == ROOT_TREE:
+            for key, payload in entries:
+                if key[1] != ROOT_ITEM:
+                    continue
+                if len(payload) < 239:
+                    raise ValueError("truncated root item")
+                root_objectids.add(key[0])
+                child_root = struct.unpack_from("<Q", payload, 176)[0]
+                child_level = payload[238]
+                if child_level > 8:
+                    raise ValueError("unsupported child root level")
+                if child_root:
+                    queue.append((child_root, child_level, key[0]))
+        visited[logical] = (owner, level, checksum_ok)
+    return mappings, visited, repairs, root_objectids
+
+
+def verify_all_data_checksums(path: str) -> int:
+    """Verify every regular/prealloc file extent against EXTENT_CSUM."""
+    try:
+        with open(path, "rb") as image:
+            raw = image.read()
+        if len(raw) < SUPER_OFFSET + 4096:
+            raise ValueError("truncated superblock")
+        superblock = raw[SUPER_OFFSET:SUPER_OFFSET + 4096]
+        if superblock[0x40:0x48] != b"_BHRfS_M" or \
+                blake2b256(superblock[32:]) != superblock[0:32]:
+            raise ValueError("invalid superblock")
+        mappings = parse_sys_chunks(superblock)
+        root = struct.unpack_from("<Q", superblock, 0x50)[0]
+        root_level = superblock[0xC6]
+        fs_item = find_root_item_from_bytes(raw, mappings, root, root_level,
+                                            FS_TREE)
+        csum_item = find_root_item_from_bytes(raw, mappings, root, root_level,
+                                              CSUM_TREE)
+        if fs_item is None or csum_item is None or \
+                len(fs_item) < 239 or len(csum_item) < 239:
+            raise ValueError("filesystem or checksum root item is missing")
+        fs_root = struct.unpack_from("<Q", fs_item, 176)[0]
+        fs_level = fs_item[238]
+        csum_root = struct.unpack_from("<Q", csum_item, 176)[0]
+        csum_level = csum_item[238]
+
+        def read_leaf(block: bytes):
+            for index in range(struct.unpack_from("<I", block, 0x60)[0]):
+                at = HEADER_SIZE + index * ITEM_SIZE
+                key = struct.unpack_from("<QBQ", block, at)
+                offset = struct.unpack_from("<I", block, at + 17)[0]
+                size = struct.unpack_from("<I", block, at + 21)[0]
+                yield key, block[HEADER_SIZE + offset:HEADER_SIZE + offset + size]
+
+        def leaves(tree_root: int, level: int):
+            work = [(tree_root, level)]
+            while work:
+                logical, node_level = work.pop(0)
+                physical = map_logical(mappings, logical, NODE_SIZE)
+                block = raw[physical:physical + NODE_SIZE]
+                if len(block) != NODE_SIZE:
+                    raise ValueError("truncated tree block")
+                if blake2b256(block[32:]) != block[0:32]:
+                    raise ValueError(
+                        f"tree block 0x{logical:x} checksum mismatch")
+                nritems = struct.unpack_from("<I", block, 0x60)[0]
+                if node_level > 0:
+                    children = []
+                    for index in range(nritems):
+                        at = HEADER_SIZE + index * KEY_PTR_SIZE
+                        children.append(
+                            (struct.unpack_from("<Q", block, at + 17)[0],
+                             node_level - 1))
+                    work = children + work
+                else:
+                    yield block
+
+        csum_items = []
+        for block in leaves(csum_root, csum_level):
+            for key, payload in read_leaf(block):
+                if key[1] == EXTENT_CSUM and key[2] > 0:
+                    csum_items.append((key[0], key[0] + key[2], payload))
+
+        checked = 0
+        for block in leaves(fs_root, fs_level):
+            for key, payload in read_leaf(block):
+                if key[1] != EXTENT_DATA or len(payload) < 53:
+                    continue
+                extent_type = payload[0x14]
+                if extent_type not in (FILE_EXTENT_REG, FILE_EXTENT_PREALLOC):
+                    continue
+                disk_bytenr = struct.unpack_from("<Q", payload, 0x15)[0]
+                disk_num_bytes = struct.unpack_from("<Q", payload, 0x1D)[0]
+                if disk_bytenr == 0 or disk_num_bytes == 0:
+                    continue
+                physical = map_logical(mappings, disk_bytenr, disk_num_bytes)
+                data = raw[physical:physical + disk_num_bytes]
+                if len(data) != disk_num_bytes:
+                    raise ValueError("truncated data extent")
+                for offset in range(0, disk_num_bytes, NODE_SIZE):
+                    digest = blake2b256(data[offset:offset + NODE_SIZE])
+                    expected = csum_for(csum_items, disk_bytenr + offset)
+                    if digest != expected:
+                        raise ValueError(
+                            f"data checksum mismatch at 0x{disk_bytenr + offset:x}")
+                    checked += 1
+    except (ValueError, OSError) as error:
+        print(f"[fixture] data checksum check failed: {error}",
+              file=sys.stderr)
+        return 1
+    print(f"[fixture] data checksums OK: blocks={checked}")
+    return 0
+
+
+def find_root_item_from_bytes(raw: bytes, mappings, root: int, level: int,
+                              objectid: int):
+    def leaves(tree_root: int, node_level: int):
+        work = [(tree_root, node_level)]
+        while work:
+            logical, lvl = work.pop(0)
+            physical = map_logical(mappings, logical, NODE_SIZE)
+            block = raw[physical:physical + NODE_SIZE]
+            if len(block) != NODE_SIZE or blake2b256(block[32:]) != block[0:32]:
+                raise ValueError(f"tree block 0x{logical:x} is invalid")
+            nritems = struct.unpack_from("<I", block, 0x60)[0]
+            if lvl > 0:
+                children = []
+                for index in range(nritems):
+                    at = HEADER_SIZE + index * KEY_PTR_SIZE
+                    children.append(
+                        (struct.unpack_from("<Q", block, at + 17)[0], lvl - 1))
+                work = children + work
+            else:
+                yield block
+
+    for block in leaves(root, level):
+        for index in range(struct.unpack_from("<I", block, 0x60)[0]):
+            at = HEADER_SIZE + index * ITEM_SIZE
+            key = struct.unpack_from("<QBQ", block, at)
+            if key[0] != objectid or key[1] != ROOT_ITEM:
+                continue
+            offset = struct.unpack_from("<I", block, at + 17)[0]
+            size = struct.unpack_from("<I", block, at + 21)[0]
+            return block[HEADER_SIZE + offset:HEADER_SIZE + offset + size]
+    return None
+
+
+def verify_image_full(path: str, root_objectids) -> bool:
+    """Run the full data/tree/allocator verifier set on one image path."""
+    with open(path, "rb") as handle:
+        handle.seek(ALLOC_STATE_OFFSET)
+        has_alloc = handle.read(8) == ALLOC_MAGIC
+    ok = verify_all_data_checksums(path) == 0
+    if ok and has_alloc:
+        ok = verify_alloc_state(path) == 0
+        if EXTENT_TREE in root_objectids:
+            ok = ok and verify_extent_tree(path) == 0
+        else:
+            ok = ok and verify_image(path, "mutable") == 0
+    elif ok:
+        ok = verify_image(path, "good") == 0
+    return ok
+
+
+def repair_image(path: str) -> int:
+    """Conservatively repair one structurally valid metadata checksum.
+
+    The image is only replaced after the repaired copy passes the normal
+    data-checksum, extent-tree, allocator, and static-layout verifiers. A bad
+    superblock, bad data, bad journal/tree semantics, or more than one damaged
+    metadata block is reported as unrecoverable and the image is not modified.
+    """
+    try:
+        with open(path, "rb") as handle:
+            original = handle.read()
+        _mappings, _visited, repairs, root_objectids = repair_tree_scan(original)
+    except (ValueError, OSError) as error:
+        print(f"[fixture] repair refused: {error}", file=sys.stderr)
+        return 1
+
+    if not repairs:
+        if not verify_image_full(path, root_objectids):
+            print("[fixture] repair refused: image verification failed and "
+                  "no repairable metadata checksum was found", file=sys.stderr)
+            return 1
+        print(f"[fixture] repair: no metadata checksum damage in {path}")
+        return 0
+    if len(repairs) > 1:
+        print(f"[fixture] repair refused: {len(repairs)} metadata blocks "
+              f"have checksum mismatches", file=sys.stderr)
+        return 1
+
+    logical, owner, level, block = repairs[0]
+    repaired = bytearray(original)
+    physical = map_logical(_mappings, logical, NODE_SIZE)
+    fixed = bytearray(block)
+    fixed[0:32] = blake2b256(bytes(fixed[32:]))
+    repaired[physical:physical + NODE_SIZE] = fixed
+
+    import os
+    import tempfile
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    fd, temporary = tempfile.mkstemp(prefix=".novat-repair-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(repaired)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        ok = verify_image_full(temporary, root_objectids)
+        if not ok:
+            print("[fixture] repair refused: the repaired copy did not pass "
+                  "the full verifier", file=sys.stderr)
+            return 1
+        os.replace(temporary, path)
+        temporary = ""
+    finally:
+        if temporary and os.path.exists(temporary):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+    print(f"[fixture] repair: recomputed checksum for tree block "
+          f"0x{logical:x} (owner {owner}, level {level}); image verified")
+    return 0
+
+
 VARIANTS = ("good", "bad-super", "unsupported", "bad-node", "bad-data",
             "journal", "mutable")
 
@@ -1526,6 +1880,11 @@ def main() -> int:
                         help="walk the on-disk trees and verify one file's data")
     parser.add_argument("--verify-extents", metavar="IMAGE",
                         help="walk and cross-check the extent tree")
+    parser.add_argument("--verify-csums", metavar="IMAGE",
+                        help="verify every file data extent against EXTENT_CSUM")
+    parser.add_argument("--repair", metavar="IMAGE",
+                        help="conservatively repair one metadata checksum "
+                             "mismatch after structural verification")
     parser.add_argument("--absent-data", metavar="IMAGE",
                         help="check that --data-name has no directory entry")
     parser.add_argument("--data-name", default="s3data.bin",
@@ -1587,6 +1946,10 @@ def main() -> int:
         return verify_data(args.verify_data, args.data_name, args.data_pattern)
     if args.verify_extents:
         return verify_extent_tree(args.verify_extents)
+    if args.verify_csums:
+        return verify_all_data_checksums(args.verify_csums)
+    if args.repair:
+        return repair_image(args.repair)
     if args.absent_data:
         return verify_absent(args.absent_data, args.data_name)
     if args.verify_text:

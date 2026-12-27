@@ -162,7 +162,10 @@ static int verify_node_layout(const btrfs_node_t* node) {
     uint32_t max_items = level == 0
         ? (BTRFS_NODE_SIZE - BTRFS_HEADER_SIZE) / (uint32_t)sizeof(btrfs_item_t)
         : (BTRFS_NODE_SIZE - BTRFS_HEADER_SIZE) / (uint32_t)sizeof(btrfs_key_ptr_t);
-    if (nritems == 0 || nritems > max_items) {
+    /* An empty checksum tree is represented by a level-0 leaf with no items.
+     * Internal nodes still require at least one child pointer. */
+    if ((level == 0 && nritems > max_items) ||
+        (level > 0 && (nritems == 0 || nritems > max_items))) {
         serial_printf("[btrfs] Node nritems %u out of range\n", nritems);
         return -1;
     }

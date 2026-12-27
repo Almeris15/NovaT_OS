@@ -171,12 +171,23 @@ records provenance, the full `test` matrix must pass, and only then does the
 - No persistent system root.
 - `NVTALLOC`, the NovaT journal, and NovaT-created images are not generally
   interoperable with other Btrfs implementations; `btrfs check` is not claimed.
+  `make btrfs-interop-test` verifies that boundary (including optional external
+  `btrfs-progs` behavior) without claiming general Btrfs write compatibility.
   The project's own read-only `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` walk
-  reports extent/allocator disagreement without modifying the image, and there is
-  no repair path; Btrfs/ACPI parser fuzzing and the twelve-scenario
+  reports extent/allocator disagreement without modifying the image.
+  Conservative host-side repair (`make btrfs-repair`/`make btrfs-repair-test`)
+  fixes only one structurally valid metadata checksum after full-copy
+  verification and refuses unrepairable images unchanged; it is not a substitute
+  for a backup. Btrfs/ACPI parser fuzzing and the twelve-scenario
   `make storage-crash-test` gate (including ENOSPC/OOM and multi-chunk
-  interruption) are the durability evidence.
+  interruption) are the durability evidence. `make btrfs-bench-test` records TCG
+  latency/throughput metrics; its KVM profile was skipped on the development host
+  because `/dev/kvm` is inaccessible and remains unverified.
+- The `/persist` data volume is intentionally a raw unpartitioned disk; GPT or
+  partition discovery, mount options, and trim/discard are explicit F3 non-goals.
 - Physical disks, physical power loss, and physical firmware/TPM are unverified.
 - Files written through the NovaT path are capped at 16 MiB, with at most 256
-  extents per inode; the extent tree covers the SYSTEM chunk's static tree block
-  and the NovaT mixed chunk with one ref per extent (no shared-ref semantics).
+  extents per inode; path-copy transactions bound their change/block lists at
+  1024 each, and the extent tree covers the SYSTEM chunk's static tree block and
+  the NovaT mixed chunk with one ref per extent (snapshots, clones, shared-ref
+  semantics, and compression are unsupported/deferred).

@@ -19,6 +19,14 @@ typedef struct {
 
 static btrfs_alloc_state_t alloc_state;
 static btrfs_alloc_state_t alloc_snapshot;
+static btrfs_alloc_state_t alloc_plan_state;
+static alloc_range_t alloc_plan_deferred[BTRFS_ALLOC_MAX_RANGES];
+static alloc_range_t alloc_plan_txn_alloc[BTRFS_ALLOC_TXN_MAX];
+static alloc_range_t alloc_plan_txn_free[BTRFS_ALLOC_TXN_MAX];
+static uint32_t alloc_plan_deferred_count;
+static uint32_t alloc_plan_txn_alloc_count;
+static uint32_t alloc_plan_txn_free_count;
+static int alloc_plan_valid;
 static alloc_range_t deferred[BTRFS_ALLOC_MAX_RANGES];
 static uint32_t deferred_count;
 static alloc_range_t txn_alloc[BTRFS_ALLOC_TXN_MAX];
@@ -339,9 +347,54 @@ int btrfs_alloc_snapshot(void) {
     if (!alloc_ready) return -1;
     alloc_snapshot = alloc_state;
     deferred_count = 0;
+    alloc_plan_valid = 0;
     txn_reset();
     alloc_in_txn = 1;
     return 0;
+}
+
+int btrfs_alloc_plan_checkpoint(void) {
+    if (!alloc_ready || !alloc_in_txn) return -1;
+    if (alloc_plan_valid) return -1;
+    alloc_plan_state = alloc_state;
+    alloc_plan_deferred_count = deferred_count;
+    alloc_plan_txn_alloc_count = txn_alloc_count;
+    alloc_plan_txn_free_count = txn_free_count;
+    if (deferred_count > 0) {
+        memcpy(alloc_plan_deferred, deferred,
+               deferred_count * sizeof(alloc_range_t));
+    }
+    if (txn_alloc_count > 0) {
+        memcpy(alloc_plan_txn_alloc, txn_alloc,
+               txn_alloc_count * sizeof(alloc_range_t));
+    }
+    if (txn_free_count > 0) {
+        memcpy(alloc_plan_txn_free, txn_free,
+               txn_free_count * sizeof(alloc_range_t));
+    }
+    alloc_plan_valid = 1;
+    return 0;
+}
+
+void btrfs_alloc_plan_restore(void) {
+    if (!alloc_plan_valid) return;
+    alloc_state = alloc_plan_state;
+    deferred_count = alloc_plan_deferred_count;
+    txn_alloc_count = alloc_plan_txn_alloc_count;
+    txn_free_count = alloc_plan_txn_free_count;
+    if (deferred_count > 0) {
+        memcpy(deferred, alloc_plan_deferred,
+               deferred_count * sizeof(alloc_range_t));
+    }
+    if (txn_alloc_count > 0) {
+        memcpy(txn_alloc, alloc_plan_txn_alloc,
+               txn_alloc_count * sizeof(alloc_range_t));
+    }
+    if (txn_free_count > 0) {
+        memcpy(txn_free, alloc_plan_txn_free,
+               txn_free_count * sizeof(alloc_range_t));
+    }
+    alloc_plan_valid = 0;
 }
 
 void btrfs_alloc_rollback(void) {
@@ -350,6 +403,7 @@ void btrfs_alloc_rollback(void) {
     deferred_count = 0;
     txn_reset();
     alloc_in_txn = 0;
+    alloc_plan_valid = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -548,6 +602,7 @@ int btrfs_alloc_prepare_commit(void) {
 
 void btrfs_alloc_finish(void) {
     deferred_count = 0;
+    alloc_plan_valid = 0;
     txn_reset();
     alloc_in_txn = 0;
 }

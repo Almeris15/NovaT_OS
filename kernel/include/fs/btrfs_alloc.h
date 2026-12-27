@@ -20,10 +20,10 @@
  * cursor at commit time.
  *
  * The allocator remains the authority for what is free; the Btrfs extent tree
- * is rebuilt from the new filesystem tree and the blocks written by each
- * transaction (see kernel/fs/btrfs/btrfs_mutate.c). The allocator's
- * transaction log exposes the allocations and frees so the extent tree can be
- * cross-checked before the commit.
+ * is planned from the new filesystem tree and the blocks written by each
+ * transaction (see kernel/fs/btrfs/btrfs_commit.c). The allocator's transaction
+ * log exposes the allocations and frees so the extent tree can be cross-checked
+ * before the commit.
  *
  * The state block is journaled together with the tree blocks, which makes the
  * cursor, free list, inode counter and generation durable at the same commit
@@ -63,6 +63,13 @@ int btrfs_alloc_is_ready(void);
  * restores it and discards every allocation/free made by the transaction. */
 int btrfs_alloc_snapshot(void);
 void btrfs_alloc_rollback(void);
+
+/* Trial planning checkpoint: nested planning walks may allocate tree blocks
+ * and queue frees to discover the exact layout, then restore the allocator and
+ * transaction logs before the real mutation. Only one planning checkpoint is
+ * active at a time and it does not replace the transaction snapshot. */
+int btrfs_alloc_plan_checkpoint(void);
+void btrfs_alloc_plan_restore(void);
 
 /* Allocate/free one 4 KiB block in the allocator's chunk. Freeing a block that
  * is outside the chunk is a no-op so unlinking a file whose data lives in

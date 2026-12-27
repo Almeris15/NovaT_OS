@@ -2,6 +2,9 @@
 
 **Status:** Implemented and verified by `make vm-storage-test` on QEMU `q35` with
 TCG. VM-only; physical media and physical power loss are outside this claim.
+F3 (2026-12-23) keeps the raw unpartitioned layout and explicitly scopes out
+GPT/partition discovery, mount options, and trim/discard; snapshots and
+compression remain deferred.
 
 This document defines the S5 persistent storage layout, the boot and init path,
 the on-disk compatibility gate, and the host-managed backup/upgrade/rollback
@@ -16,14 +19,18 @@ In scope:
 - a user-mode init read from `/persist/init` and launched at boot;
 - files that survive guest reboot, QEMU cold boot, and a stopped-image copy;
 - safe recovery to the normal shell when the volume is missing or rejected;
-- documented host-side backup and rollback of the data image.
+- documented host-side backup and rollback of the data image;
+- F3 scope decision: a raw unpartitioned data disk, read-write mount without
+  option parsing, and no trim/discard pass-through, because the VM profile does
+  not need them.
 
 Not in scope:
 
 - mounting Btrfs as `/`, or booting the kernel from the persistent volume;
 - GPT/partition discovery or a partitioned system-disk layout;
 - reading or writing standard `mkfs.btrfs` images with the NovaT allocator;
-- an in-guest upgrade transaction, snapshots, or a log tree;
+- mount options, subvolume selection, or trim/discard;
+- an in-guest upgrade transaction, snapshots, compression, or a log tree;
 - a userland PID 1 or service dependency/restart policy;
 - physical-device durability or power-loss testing.
 
@@ -44,7 +51,8 @@ The filesystem is NovaT's writable Btrfs extension:
 - the NovaT `NVTALLOC` allocator state block at `0x230000`
   (`MIXED_CHUNK + 0x30000` in the fixture layout);
 - a Btrfs extent tree covering the SYSTEM chunk's live tree blocks and the
-  mixed chunk, rebuilt and journaled on every committed transaction;
+  mixed chunk, updated incrementally with path-copy B-tree commits and
+  journaled on every committed transaction;
 - the NovaT redo journal in the reserved `0x20000..0x100000` area.
 
 A standard Btrfs image without the allocator state block still mounts
@@ -113,7 +121,7 @@ recovery shell starts normally without reading or writing the volume.
 The writable-format compatibility gate is the `NVTALLOC` state block:
 
 - magic `NVTALLOC`;
-- `BTRFS_ALLOC_VERSION` (currently `1`);
+- `BTRFS_ALLOC_VERSION` (currently `2`);
 - a BLAKE2b-256 checksum over the state block;
 - cursor, chunk bounds, and free-list validation.
 
@@ -124,8 +132,9 @@ layout changes incompatibly.
 
 A version-mismatched volume is treated as foreign media: the kernel does not
 install an init or write user data to it. `make vm-storage-test` verifies this by
-booting a version-2 fixture, requiring the version diagnostic, and comparing the
-image hash before and after.
+booting a version-3 fixture while the kernel expects version 2, requiring the
+`allocator: unsupported state version 3` diagnostic, and comparing the image
+hash before and after.
 
 **Limit:** a committed NovaT journal is replayed during the read-only mount
 before the allocator version gate runs. Do not point an older kernel at a
@@ -142,7 +151,11 @@ image are independent artifacts:
   `cp persist.img persist-YYYYMMDD.img`. Verify the copy with
   `python3 scripts/python/create-btrfs-fixture.py --verify <copy> --verify-variant mutable`
   or by booting it. The gate boots a stopped-image copy and requires the marker
-  and `/persist/init` to survive.
+  and `/persist/init` to survive. For diagnosis use the read-only
+  `make btrfs-fsck BTRFS_FSCK_IMAGE=<copy>` walk; the conservative
+  `make btrfs-repair BTRFS_FSCK_IMAGE=<copy>` mode may repair one structurally
+  valid metadata checksum after full-copy verification, refuses everything else
+  unchanged, and is not a substitute for a backup.
 - **Upgrade:** replace disk 0 with the new boot image and keep the data disk.
   If the new image uses a different allocator version, the data volume must be
   migrated or recreated on the host; there is no in-guest upgrade transaction.
@@ -194,14 +207,20 @@ Logs and provenance are written to `build/vm-storage/log/`.
 
 - QEMU/TCG only; the `q35` AHCI profile is covered. The `ata1` path is supported
   by the code but not exercised by this gate.
-- Raw second-disk layout; no GPT or partition discovery.
+- Raw second-disk layout is intentional; no GPT or partition discovery, no
+  mount-option parsing, and no trim/discard support (explicit F3 non-goals).
 - No general Btrfs write interoperability; the NovaT journal is not a Btrfs log
-  tree and the allocator state is NovaT-specific.
+  tree and the allocator state is NovaT-specific. `make btrfs-interop-test`
+  checks this boundary, including external `btrfs-progs` behavior when present.
 - File writes are capped at 16 MiB (128 KiB per extent, 256 extents per inode).
-  Each commit updates the Btrfs extent tree and per-chunk block-group accounting:
-  the SYSTEM chunk records its static chunk-tree block with a `TREE_BLOCK_REF`,
-  and the NovaT allocator's mixed chunk records data/tree extents with one ref
-  per extent. Shared refs, clones, and snapshots are unsupported.
+  Each path-copy commit incrementally updates the Btrfs extent tree and per-chunk
+  block-group accounting: the SYSTEM chunk records its static chunk-tree block
+  with a `TREE_BLOCK_REF`, and the NovaT allocator's mixed chunk records
+  data/tree extents with one ref per extent. Shared refs, clones, snapshots, and
+  compression are unsupported/deferred.
+- Host-side repair is limited to one structurally valid metadata checksum with
+  full-copy verification; it cannot repair bad superblocks, bad data, structural
+  tree failures, or multiple damaged metadata blocks.
 - The init launch path is a single ELF; extra services are configured through
   `/persist/services.conf` and run by the kernel-hosted service manager. There
   is no userland PID 1, dependency ordering, or automatic restart policy.

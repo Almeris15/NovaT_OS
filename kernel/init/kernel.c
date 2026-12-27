@@ -837,6 +837,16 @@ void scheduler_bootstrap(void) {
     }
 #endif
 
+    /* F3 Btrfs benchmark runs after the scheduler starts so timer ticks are
+     * available for latency and throughput measurements. */
+#if BTRFS_BENCH_TEST
+    task_t* btrfsbench = task_create("btrfsbench");
+    if (btrfsbench) {
+        task_set_entry(btrfsbench, btrfs_bench_task);
+        btrfsbench->priority = 38;
+    }
+#endif
+
     /* F1: post-scheduler contention and soak test with a progress watchdog. */
 #if SCHEDULER_TEST
     watchdog_init();

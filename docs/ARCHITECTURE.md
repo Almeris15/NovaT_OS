@@ -769,15 +769,15 @@ Merge up to 64 KiB of new bytes (range expanded to at most 192 KiB)
 Allocate one contiguous run; journal 4 KiB blocks and BLAKE2b checksums
     │
     ▼
-Rebuild FS/csum/extent/root trees, block-group accounting, superblock, and allocator state
+Path-copy FS/csum/root trees, plan and update extent tree/block-group accounting (A2b/A3)
     │
     ▼
-Commit journal; update mounted roots only after commit
+Journal superblock and allocator state; commit; update mounted roots only after commit
 
 btrfs_mkdir() / btrfs_rmdir() / btrfs_unlink()
     │
     ▼
-CoW-rebuild metadata through the S1 journal (S2)
+Path-copy metadata through the S1 journal (S2/A2b)
 
 btrfs_sync()  — synchronous writes already crossed the journal commit point
 ```
@@ -786,13 +786,17 @@ The Btrfs parser and VFS adapter are present, but a normal boot does not mount a
 Btrfs volume as the system root. The optional G12 `/persist` volume is a separate
 NovaT-extended data disk. S2–S4 writes are verified on disposable `NVTALLOC`
 fixtures; writes are range-based in 64 KiB commits with 128 KiB extents (files
-capped at 16 MiB), and each commit rebuilds the extent tree from the new
-filesystem tree and allocator log (A3). The extent tree covers the SYSTEM
-chunk's static tree block and the `NVTALLOC` mixed chunk with one ref per extent
-(no snapshots, clones, or shared-ref semantics), the journal is not a Btrfs log
+capped at 16 MiB), and each commit applies path-copy B-tree updates to the
+filesystem, checksum, root, and extent trees and incrementally updates per-chunk
+block-group accounting (A2b/A3). The extent tree covers the SYSTEM chunk's static
+tree block and the `NVTALLOC` mixed chunk with one ref per extent (no snapshots,
+clones, compression, or shared-ref semantics), the journal is not a Btrfs log
 tree, and physical-media durability is unverified. Images modified through this
 path are not claimed to be generally interoperable with other Btrfs
-implementations.
+implementations; `make btrfs-interop-test` checks that boundary, and
+`make btrfs-repair-test` covers conservative host-side single-metadata-checksum
+repair. TCG benchmark results are recorded by `make btrfs-bench-test`; KVM
+remains unverified on the development host because `/dev/kvm` is inaccessible.
 
 ### 7.4 Btrfs Durability (S4)
 

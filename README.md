@@ -12,25 +12,32 @@ has not been verified.
 - Btrfs is **not mounted as root**. `make btrfs-test` mounts a real-format fixture
   read-only at `/disk` and verifies metadata and data checksums,
   `make btrfs-trans-test` exercises the S1 block-level journal across a simulated
-  crash, `make btrfs-mutate-test` verifies S2 metadata mutation
-  (create/rename/unlink, leaf split/merge) across remount and cold boot on a
-  disposable image, and `make btrfs-data-test` verifies S3 file data writes
-  (write/fsync ordering, crash replay, append, truncate, reboot persistence) with
-  independent host-side checksum and extent-tree verification; each committed
-  transaction rebuilds the extent tree and mixed block-group accounting;
-  `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only host walk
-  over an existing image, and the mutation, data, and crash gates reuse it.
-  `make storage-crash-test` adds the
-  S4/G6 durability and error-path matrix over twelve scenarios: create/update
-  and reboot persistence, interruption before and after the journal commit point,
-  torn-header fallback, unlink/create under ENOSPC, truncate under OOM, a
-  three-chunk write interrupted after each chunk, and safe rejection of corrupt
-  superblock, data, and metadata blocks. Btrfs and ACPI parsers also run
-  deterministic mutation fuzz loops alongside their malformed fixtures. `make vm-storage-test` mounts a
-  separate raw data disk at `/persist`, installs and launches `/persist/init`,
-  and verifies persistence across guest reboot, cold boot, and a backup copy;
-  missing, corrupt, and version-mismatched volumes fall back to the shell.
-  Physical storage behavior is not established by the release tests.
+  crash, `make btrfs-mutate-test` verifies S2/A2b metadata mutation
+  (create/rename/unlink, leaf split/merge) with path-copy B-tree updates across
+  remount and cold boot on a disposable image, and `make btrfs-data-test` verifies
+  S3 file data writes (write/fsync ordering, crash replay, append, truncate, reboot
+  persistence) with independent host-side checksum and extent-tree verification;
+  each committed transaction incrementally updates the extent tree and per-chunk
+  block-group accounting. `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the
+  same read-only host walk over an existing image and the mutation, data, and
+  crash gates reuse it; `make btrfs-repair`/`make btrfs-repair-test` add
+  conservative repair of one structurally valid metadata checksum after full-copy
+  verification and refuse unrepairable images unchanged. `make btrfs-interop-test`
+  checks the documented interoperability boundary (including optional external
+  `btrfs-progs` behavior) without claiming general Btrfs write compatibility, and
+  `make btrfs-bench-test` records TCG latency/throughput metrics (KVM is probed and
+  skipped with the recorded reason when `/dev/kvm` is unavailable). `make
+storage-crash-test` adds the S4/G6 durability and error-path matrix over twelve
+  scenarios: create/update and reboot persistence, interruption before and after
+  the journal commit point, torn-header fallback, unlink/create under ENOSPC,
+  truncate under OOM, a three-chunk write interrupted after each chunk, and safe
+  rejection of corrupt superblock, data, and metadata blocks. Btrfs and ACPI
+  parsers also run deterministic mutation fuzz loops alongside their malformed
+  fixtures. `make vm-storage-test` mounts a separate raw data disk at `/persist`,
+  installs and launches `/persist/init`, and verifies persistence across guest
+  reboot, cold boot, and a backup copy; missing, corrupt, and version-mismatched
+  volumes fall back to the shell. Physical storage behavior is not established by
+  the release tests.
 - IRQ0 is masked during early initialization and unmasked when the scheduler starts.
   `make scheduler-test` verifies deadlines, priority under load, mutex/semaphore
   contention, sleep/wake ordering, storage reads, and a 60 s soak with keyboard
@@ -76,7 +83,8 @@ has not been verified.
   `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
   `make scheduler-test`, `make concurrency-test`, `make storage-test`, `make storage-absent-test`,
   `make btrfs-test`, `make btrfs-trans-test`,
-  `make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+  `make btrfs-mutate-test`, `make btrfs-data-test`, `make btrfs-repair-test`,
+  `make btrfs-interop-test`, `make btrfs-bench-test`, `make storage-crash-test`,
   `make tpm-test`, `make measured-boot-test`, `make usb-test`,
   `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`,
   `make vm-network-test`, `make u1-test`, `make vm-userland-test`,
@@ -197,14 +205,18 @@ otherwise, logging to `build/log/serial.log`. Set
 | `make usb-test`             | Boot `q35` with `qemu-xhci`, a USB HID keyboard, and a USB storage fixture; require enumeration, injected keyboard input reaching the shell, and an untouched fixture.                                                                                                                                                                                                               |
 | `make scheduler-test`       | Boot `pc` (PIT) and `q35` (LAPIC) with deadline/picker checks, recursive-mutex/semaphore contention, sleep/wake ordering, priority under load, storage reads, a 60 s soak with monitor-injected keyboard input, and the stall watchdog.                                                                                                                                              |
 | `make concurrency-test`     | Boot `q35` with AHCI, xHCI (hub/HID/USB-MSC), and e1000; drive storage, cache, USB-MSC, UDP echo, and ICMP concurrently with shell USB HID polling, host-injected `help` and UDP echo, watchdog progress, counter checks, and unchanged fixtures.                                                                                                                                    |
-| `make btrfs-fsck`           | Run the read-only host-side filesystem/checksum/extent-tree and allocator walk against `BTRFS_FSCK_IMAGE=<image>`; reports disagreement and never modifies the image (no repair path).                                                                                                                                                                                               |
+| `make btrfs-fsck`           | Run the read-only host-side filesystem/checksum/extent-tree and allocator walk against `BTRFS_FSCK_IMAGE=<image>`; reports disagreement and never modifies the image.                                                                                                                                                                                                                |
+| `make btrfs-repair`         | Conservatively repair one structurally valid metadata checksum in `BTRFS_FSCK_IMAGE=<image>` after full-copy verification; bad superblocks, bad data, structural failures, and multiple damaged metadata blocks are refused unchanged.                                                                                                                                               |
+| `make btrfs-repair-test`    | Exercise the repair gate: single metadata-checksum repair, byte-unchanged refusals (bad data, bad superblock, multiple nodes, structural corruption), mutable-fixture repair, and clean-image stability.                                                                                                                                                                             |
+| `make btrfs-interop-test`   | Check the documented interoperability boundary: standard superblock/NovaT-extension fixture assertions, fault-variant rejection, and, when `btrfs-progs` is available, external `dump-super`/`check`/`dump-tree` plus standard `mkfs.btrfs` comparison (skips the external branch when tools are absent).                                                                            |
+| `make btrfs-bench-test`     | Run the TCG metadata/commit/write/read/unlink benchmark against a disposable fixture and write metrics to `build/btrfs-bench-test/log/metrics.txt`; probe and run KVM when `/dev/kvm` is usable, otherwise record a documented SKIP (`BTRFS_BENCH_REQUIRE_KVM=1` makes it fatal).                                                                                                    |
 | `make storage-crash-test`   | Drive the S4/G6 twelve-scenario durability/error matrix over disposable writable Btrfs fixtures: create/update/reboot persistence, interruptions before and after the journal commit point, torn-header fallback, ENOSPC/OOM paths, a three-chunk write interrupted after each chunk, corrupt superblock/data/tree rejection, and the read-only host walk after each applied commit. |
 | `make tpm-test`             | Check non-fatal boot without a TPM, then exercise TIS and CRB TPM 2.0 PCR read/extend and GetRandom against `swtpm`.                                                                                                                                                                                                                                                                 |
 | `make kvm-test`             | Probe for usable `/dev/kvm`, then boot BIOS `pc` and OVMF `q35` with `-accel kvm`; unavailable KVM is recorded as a skip (use `KVM_REQUIRE=1` to require it).                                                                                                                                                                                                                        |
 | `make vm-matrix-test`       | Run the host-supported H2 VM profiles and write PASS/FAIL/SKIP evidence to `build/vm-matrix/log/vm-matrix.txt`; use Docker for swtpm profiles when host swtpm is absent.                                                                                                                                                                                                             |
 | `make vm-lifecycle-test`    | G11 QEMU `pc`/`q35` guest reboot/shutdown and no-storage/no-TPM/no-framebuffer shell fallback checks. Shutdown uses a test-only QEMU `isa-debug-exit` device; not a physical power-off test.                                                                                                                                                                                         |
 | `make vm-storage-test`      | G12 VM-only persistent data-volume test: separate raw IDE disk mounted at `/persist`, `/persist/init` install and ring-3 launch, reboot/cold-boot/backup-copy persistence, host content check, and missing/corrupt/version-mismatched recovery. Uses NovaT Btrfs extensions; not general Btrfs write interoperability.                                                               |
-| `make vm-userland-test`     | G16/F2 userland test: packaged static editor saves files and round-trips an 8 MiB buffer, fileutil lists/copies/moves/removes/fills, shell pipelines/scripts/services run, device I/O faults are injected, the shell returns after each program (including a faulting image), and bytes survive a cold boot on a disposable writable Btrfs fixture.                                      |
+| `make vm-userland-test`     | G16/F2 userland test: packaged static editor saves files and round-trips an 8 MiB buffer, fileutil lists/copies/moves/removes/fills, shell pipelines/scripts/services run, device I/O faults are injected, the shell returns after each program (including a faulting image), and bytes survive a cold boot on a disposable writable Btrfs fixture.                                  |
 | `make vm-time-test`         | G13 guest clock test: RTC-anchored UTC wall clock, monotonic advance after scheduler start, shell `date` and ring-3 `/bin/timecheck` on `pc` and `q35`, plus an invalid-RTC image that boots with the wall clock disabled.                                                                                                                                                           |
 | `make toolchain-lock-check` | Fail if the toolchain differs from `toolchain.lock` (run in the pinned container).                                                                                                                                                                                                                                                                                                   |
 | `make versions`             | Record QEMU, OVMF, toolchain, and git provenance in `build/log/versions.txt`.                                                                                                                                                                                                                                                                                                        |
@@ -401,23 +413,30 @@ POSIX or Linux-compatible behavior.
 - Btrfs is registered but not mounted as root; `make btrfs-test` mounts a real-format
   fixture read-only at `/disk` and verifies metadata and data checksums.
   `make btrfs-trans-test` covers the S1 block-level redo journal (commit, crash
-  replay, abort, torn header), `make btrfs-mutate-test` covers S2 metadata
-  mutation, and `make btrfs-data-test` covers S3 file data writes (write/fsync,
-  chunked crash replay, append, truncate, offset overwrite, 1 MiB, 8 MiB, and
-  persistent 12 MiB files, unlink, reboot persistence) on a disposable writable
-  image.
+  replay, abort, torn header), `make btrfs-mutate-test` covers S2/A2b metadata
+  mutation with path-copy B-tree updates, and `make btrfs-data-test` covers S3
+  file data writes (write/fsync, chunked crash replay, append, truncate, offset
+  overwrite, 1 MiB, 8 MiB, and persistent 12 MiB files, unlink, reboot
+  persistence) on a disposable writable image. Each commit incrementally updates
+  the extent tree rather than rebuilding whole trees.
   `make storage-crash-test` adds the S4/G6 twelve-scenario durability/error
   matrix: create, update, and reboot persistence; interruption before and after
   the journal COMMITTED header; torn-header fallback; unlink/create under ENOSPC;
   truncate under OOM; a three-chunk write interrupted after chunk 1, 2, or 3; and
-  safe rejection of corrupt superblock, data, and metadata blocks. `make
-btrfs-fsck BTRFS_FSCK_IMAGE=<image>` exposes the read-only host walk; there is
-  no repair path. Extents are capped at 128 KiB (at most
-  256 per inode) and files at 16 MiB; the extent tree covers the SYSTEM chunk's
-  static tree block and the `NVTALLOC` mixed chunk with one ref per extent (no
-  snapshots, clones, or shared-ref semantics), and the journal is not a Btrfs
-  log tree.
-  Physical power loss remains unverified.
+  safe rejection of corrupt superblock, data, and metadata blocks.
+  `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` exposes the read-only host walk;
+  `make btrfs-repair`/`make btrfs-repair-test` add conservative repair of one
+  structurally valid metadata checksum after full-copy verification and refuse
+  everything else unchanged. `make btrfs-interop-test` verifies the documented
+  boundary, including optional external `btrfs-progs` behavior; general Btrfs
+  write interoperability is not claimed. `make btrfs-bench-test` records a TCG
+  latency/throughput baseline (KVM skipped on the development host because
+  `/dev/kvm` is inaccessible, and no tuning change was made from TCG-only data).
+  Extents are capped at 128 KiB (at most 256 per inode) and files at 16 MiB; the
+  extent tree covers the SYSTEM chunk's static tree block and the `NVTALLOC`
+  mixed chunk with one ref per extent (no snapshots, clones, or shared-ref
+  semantics; snapshots and compression are deferred), and the journal is not a
+  Btrfs log tree. Physical power loss remains unverified.
 - The S5/G12 persistent data volume is a second raw IDE disk mounted at
   `/persist` (`make vm-storage-test`). It installs and launches `/persist/init`,
   rejects missing, corrupt, and allocator-version-mismatched volumes, and uses a
@@ -425,9 +444,10 @@ btrfs-fsck BTRFS_FSCK_IMAGE=<image>` exposes the read-only host walk; there is
   `/persist/services.conf` and exposes shell `service list/start/stop/restart/log`
   with `/persist/log/<name>.log` capture and a shutdown hook on reboot/shutdown.
   It is not a
-  persistent system root, has no GPT/partition discovery or userland PID 1, and
-  does not claim general Btrfs write interoperability. See
-  [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
+  persistent system root; the raw unpartitioned layout is intentional and
+  GPT/partition discovery, mount options, and trim/discard are explicit F3
+  non-goals. There is no userland PID 1, and it does not claim general Btrfs write
+  interoperability. See [docs/reference/VM_STORAGE.md](docs/reference/VM_STORAGE.md).
 - The guest clock (`make vm-time-test`) anchors the wall clock once from the CMOS
   RTC in UTC and advances it with the 100 Hz tick; monotonic time always works,
   and `CLOCK_REALTIME` fails when no valid RTC is available. There is no NTP,

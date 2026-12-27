@@ -41,6 +41,9 @@ BTRFS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-test
 BTRFS_TRANS_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-trans-test
 BTRFS_MUTATE_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-mutate-test
 BTRFS_DATA_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-data-test
+BTRFS_BENCH_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-bench-test
+BTRFS_REPAIR_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-repair-test
+BTRFS_INTEROP_TEST_BUILD_DIR ?= $(BUILD_DIR)/btrfs-interop-test
 STORAGE_CRASH_TEST_BUILD_DIR ?= $(BUILD_DIR)/storage-crash-test
 TPM_TEST_BUILD_DIR ?= $(BUILD_DIR)/tpm-test
 MEASURED_BOOT_TEST_BUILD_DIR ?= $(BUILD_DIR)/measured-boot-test
@@ -141,6 +144,10 @@ endif
 BTRFS_DATA_TEST ?= 0
 ifneq ($(filter 0 1,$(BTRFS_DATA_TEST)),$(BTRFS_DATA_TEST))
 $(error BTRFS_DATA_TEST must be 0 or 1)
+endif
+BTRFS_BENCH_TEST ?= 0
+ifneq ($(filter 0 1,$(BTRFS_BENCH_TEST)),$(BTRFS_BENCH_TEST))
+$(error BTRFS_BENCH_TEST must be 0 or 1)
 endif
 STORAGE_CRASH_TEST ?= 0
 ifneq ($(filter 0 1,$(STORAGE_CRASH_TEST)),$(STORAGE_CRASH_TEST))
@@ -246,6 +253,7 @@ CFLAGS += -DBTRFS_TEST=$(BTRFS_TEST)
 CFLAGS += -DBTRFS_TRANS_TEST=$(BTRFS_TRANS_TEST)
 CFLAGS += -DBTRFS_MUTATE_TEST=$(BTRFS_MUTATE_TEST)
 CFLAGS += -DBTRFS_DATA_TEST=$(BTRFS_DATA_TEST)
+CFLAGS += -DBTRFS_BENCH_TEST=$(BTRFS_BENCH_TEST)
 CFLAGS += -DSTORAGE_CRASH_TEST=$(STORAGE_CRASH_TEST)
 CFLAGS += -DVM_STORAGE=$(VM_STORAGE)
 CFLAGS += -DVM_STORAGE_TEST=$(VM_STORAGE_TEST)
@@ -281,11 +289,12 @@ TASK_SRCS := $(TASK_DIR)/task.c $(TASK_DIR)/signal.c $(TASK_DIR)/sync.c $(TASK_D
 	$(TASK_DIR)/service.c
 FS_SRCS := $(FS_DIR)/vfs.c $(FS_DIR)/devfs.c $(FS_DIR)/persist.c \
 	$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c $(FS_DIR)/btrfs/btrfs_trans.c \
-	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_mutate.c \
+	$(FS_DIR)/btrfs/btrfs_alloc.c $(FS_DIR)/btrfs/btrfs_pathcopy.c \
+	$(FS_DIR)/btrfs/btrfs_commit.c $(FS_DIR)/btrfs/btrfs_mutate.c \
 	$(FS_DIR)/btrfs/btrfs_data.c \
 	$(FS_DIR)/btrfs/btrfs_selftest.c $(FS_DIR)/btrfs/btrfs_trans_selftest.c \
 	$(FS_DIR)/btrfs/btrfs_mutate_selftest.c $(FS_DIR)/btrfs/btrfs_data_selftest.c \
-	$(FS_DIR)/btrfs/btrfs_crash_selftest.c
+	$(FS_DIR)/btrfs/btrfs_crash_selftest.c $(FS_DIR)/btrfs/btrfs_bench_selftest.c
 NET_SRCS := $(NET_DIR)/net.c $(NET_DIR)/ipv6.c $(NET_DIR)/nettest.c
 BOOT_SRCS := $(KERNEL_DIR)/boot/measured_boot.c
 DRIVER_SRCS := $(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c $(DRIVERS_DIR)/block_cache.c \
@@ -325,6 +334,8 @@ ifeq ($(MINIMAL),1)
 		$(FS_DIR)/vfs.c $(FS_DIR)/devfs.c \
 		$(FS_DIR)/btrfs/btrfs.c $(FS_DIR)/btrfs/btrfs_tree.c \
 		$(FS_DIR)/btrfs/btrfs_trans.c $(FS_DIR)/btrfs/btrfs_alloc.c \
+		$(FS_DIR)/btrfs/btrfs_pathcopy.c \
+		$(FS_DIR)/btrfs/btrfs_commit.c \
 		$(FS_DIR)/btrfs/btrfs_mutate.c $(FS_DIR)/btrfs/btrfs_data.c \
 		$(DRIVERS_DIR)/ata.c $(DRIVERS_DIR)/ahci.c $(DRIVERS_DIR)/block.c \
 		$(DRIVERS_DIR)/block_cache.c $(DRIVERS_DIR)/console.c \
@@ -397,6 +408,8 @@ PACKAGED_USER_PROGS := u0test
 else ifeq ($(BTRFS_MUTATE_TEST),1)
 PACKAGED_USER_PROGS := u0test
 else ifeq ($(BTRFS_DATA_TEST),1)
+PACKAGED_USER_PROGS := u0test
+else ifeq ($(BTRFS_BENCH_TEST),1)
 PACKAGED_USER_PROGS := u0test
 else ifeq ($(USB_TEST),1)
 PACKAGED_USER_PROGS := u0test
@@ -542,6 +555,12 @@ RECORD_VERSIONS_BTRFS_TRANS_TEST = BUILD_DIR='$(BTRFS_TRANS_TEST_BUILD_DIR)' $(R
 RECORD_VERSIONS_BTRFS_MUTATE_TEST = BUILD_DIR='$(BTRFS_MUTATE_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_BTRFS_DATA_TEST = BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_BENCH_TEST = BUILD_DIR='$(BTRFS_BENCH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_REPAIR_TEST = BUILD_DIR='$(BTRFS_REPAIR_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
+	bash $(SCRIPTS_SH_DIR)/record-versions.sh
+RECORD_VERSIONS_BTRFS_INTEROP_TEST = BUILD_DIR='$(BTRFS_INTEROP_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
 RECORD_VERSIONS_STORAGE_CRASH_TEST = BUILD_DIR='$(STORAGE_CRASH_TEST_BUILD_DIR)' $(RECORD_VERSIONS_ENV) \
 	bash $(SCRIPTS_SH_DIR)/record-versions.sh
@@ -897,6 +916,28 @@ BTRFS_FSCK_IMAGE ?=
 btrfs-fsck:
 	@BTRFS_FSCK_IMAGE='$(BTRFS_FSCK_IMAGE)' bash $(SCRIPTS_SH_DIR)/btrfs-fsck.sh
 
+# F3 conservative repair: recompute one structurally valid metadata checksum
+# after full-copy verification; refuses anything else without modifying the image.
+.PHONY: btrfs-repair
+btrfs-repair:
+	@BTRFS_FSCK_IMAGE='$(BTRFS_FSCK_IMAGE)' bash $(SCRIPTS_SH_DIR)/btrfs-fsck.sh --repair
+
+.PHONY: btrfs-repair-test
+btrfs-repair-test:
+	@TEST_TARGET=btrfs-repair-test $(RECORD_VERSIONS_BTRFS_REPAIR_TEST)
+	@BUILD_DIR='$(BTRFS_REPAIR_TEST_BUILD_DIR)' \
+	  bash $(SCRIPTS_SH_DIR)/btrfs-repair-test.sh
+
+# F3 interoperability-boundary gate. Deterministic fixture/layout checks plus
+# btrfs-progs boundary checks when the host has btrfs/mkfs.btrfs available.
+.PHONY: btrfs-interop-test
+btrfs-interop-test:
+	@TEST_TARGET=btrfs-interop-test $(RECORD_VERSIONS_BTRFS_INTEROP_TEST)
+	@BUILD_DIR='$(BTRFS_INTEROP_TEST_BUILD_DIR)' \
+	  BTRFS_PROGS_DIR='$(BTRFS_PROGS_DIR)' \
+	  BTRFS_INTEROP_REQUIRE_TOOLS='$(BTRFS_INTEROP_REQUIRE_TOOLS)' \
+	  bash $(SCRIPTS_SH_DIR)/btrfs-interop-test.sh
+
 # S0 Btrfs read-path test. Rebuilds with BTRFS_TEST=1 and boots q35/AHCI with
 # one valid fixture plus four fault-injected images. The kernel mounts the
 # valid filesystem, exercises ls/cat/stat, checksums, seek and hole reads, and
@@ -943,6 +984,18 @@ btrfs-data-test:
 	@$(MAKE) BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' BTRFS_DATA_TEST=1 all
 	@TEST_TARGET=btrfs-data-test $(RECORD_VERSIONS_BTRFS_DATA_TEST)
 	@BUILD_DIR='$(BTRFS_DATA_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_DATA_TEST_BUILD_DIR)/os.img' QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' bash $(SCRIPTS_SH_DIR)/btrfs-data-test.sh
+
+# F3 Btrfs throughput/latency benchmark. Rebuilds with BTRFS_BENCH_TEST=1 and
+# boots the disposable writable fixture under TCG; runs the KVM profile too when
+# the host exposes a usable /dev/kvm and otherwise records a documented skip.
+.PHONY: btrfs-bench-test
+btrfs-bench-test:
+	@$(MAKE) BUILD_DIR='$(BTRFS_BENCH_TEST_BUILD_DIR)' BTRFS_BENCH_TEST=1 all
+	@TEST_TARGET=btrfs-bench-test $(RECORD_VERSIONS_BTRFS_BENCH_TEST)
+	@BUILD_DIR='$(BTRFS_BENCH_TEST_BUILD_DIR)' OS_IMG='$(BTRFS_BENCH_TEST_BUILD_DIR)/os.img' \
+	  QEMU='$(QEMU)' SMOKE_MEMORY='$(SMOKE_MEMORY)' \
+	  BTRFS_BENCH_REQUIRE_KVM='$(BTRFS_BENCH_REQUIRE_KVM)' \
+	  bash $(SCRIPTS_SH_DIR)/btrfs-bench-test.sh
 
 # S4 durability / G6 storage crash test. Rebuilds with STORAGE_CRASH_TEST=1 and
 # drives a multi-boot power-loss matrix over disposable writable fixtures:
@@ -1295,7 +1348,8 @@ rebuild: clean all
 CHECK_TARGETS ?= smoke-test test u0-test bootloader-test acpi-test \
 	platform-test interrupt-test memory-test scheduler-test \
 	storage-test storage-absent-test btrfs-test btrfs-trans-test \
-	btrfs-mutate-test btrfs-data-test storage-crash-test usb-test \
+	btrfs-mutate-test btrfs-data-test storage-crash-test \
+	btrfs-repair-test btrfs-interop-test btrfs-bench-test usb-test \
 	concurrency-test tpm-test secureboot-test measured-boot-test uefi-smoke-test \
 	uefi-map-test vm-lifecycle-test vm-storage-test vm-time-test \
 	vm-network-test u1-test vm-userland-test vm-release-test

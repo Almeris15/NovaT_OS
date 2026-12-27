@@ -95,7 +95,7 @@ test exercises it. “Partial” means a specific path is covered, not the subsy
 ### Quick status indicators
 
 - **Booted in QEMU:** BIOS `pc` (SeaBIOS), UEFI `q35` (OVMF) - TCG only
-- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2 metadata mutation (create/rename/unlink, split/merge) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 16 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 extent-tree and per-chunk block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 twelve-scenario durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; read-only host walk via `make btrfs-fsck`; not mounted as root; the extent tree covers the SYSTEM chunk's static tree block and the NovaT mixed chunk with one ref per extent (no shared-ref semantics); physical power loss unverified
+- **Storage:** ATA/AHCI block transport verified; real-format Btrfs read path verified read-only via `make btrfs-test`; S1 block-level journal crash/replay verified via `make btrfs-trans-test`; S2/A2b metadata mutation (create/rename/unlink, split/merge, path-copy B-tree updates) verified on a disposable writable image via `make btrfs-mutate-test`; S3 range-based file data writes (up to 16 MiB), fsync ordering, chunked crash replay, offset overwrite, truncate, unlink, and reboot persistence verified on a disposable writable image via `make btrfs-data-test`; A3 incremental extent-tree and per-chunk block-group maintenance verified by host walks in the mutation, data, and crash gates; S4/G6 twelve-scenario durability matrix (create/update/reboot, interruptions before and after the commit point, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and corrupt superblock/data/tree rejection) verified via `make storage-crash-test`; read-only host walk via `make btrfs-fsck`, conservative single-metadata-block repair via `make btrfs-repair-test`; explicit interoperability-boundary checks via `make btrfs-interop-test`; TCG latency/throughput baseline via `make btrfs-bench-test` (KVM skipped on the measurement host and unverified); not mounted as root; the extent tree covers the SYSTEM chunk's static tree block and the NovaT mixed chunk with one ref per extent (no shared-ref/snapshot/compression support); physical power loss unverified
 - **User mode:** Static binaries, ring 3 integration via `make test`
 - **USB:** xHCI keyboard input and BOT/SCSI in QEMU; hotplug tested
 - **Security:** Secure Boot signing and loader verification implemented and gated (T0); TPM 2.0 TIS/CRB commands are gated with `make tpm-test` (T1),
@@ -265,6 +265,7 @@ Parallel work:
 | G5c Btrfs transactions | `make btrfs-trans-test` | Active | Journal commit point, crash before apply, replay before tree validation, commit, abort, and torn-header recovery on a disposable AHCI fixture |
 | G5d Btrfs data path | `make btrfs-data-test` | Active | Write/fsync ordering, crash replay, append, truncate, remount/cold-boot persistence, host-side data/checksum and extent-tree verification on a disposable writable fixture |
 | G5e Btrfs host diagnostic | `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` | Active | Read-only filesystem/checksum/extent-tree and allocator walk; the same verifier runs inside G5c/G5d/G6 |
+| G5f Btrfs repair, interop boundary, benchmark | `make btrfs-repair-test`, `make btrfs-interop-test`, `make btrfs-bench-test` | Active | Conservative repair of one structurally valid metadata checksum with unchanged refusal cases; documented interoperability boundary checked against fixture layout and `btrfs-progs` when available; TCG latency/throughput metrics with a KVM probe that records a skip when `/dev/kvm` is unavailable |
 | G6 Storage durability | `make storage-crash-test` | Active | Twelve-scenario create/update/reboot, pre/post-commit interruption, torn-header fallback, ENOSPC/OOM, multi-chunk interruption, and superblock/data/tree corruption rejection |
 | G7 Hardware | Manual, logged | Deferred | Optional physical-machine evidence; not required for VM releases |
 | G8 Secure Boot | `make secureboot-test` | Active | Signed image boots; unsigned, truncated, modified, and foreign-key kernels rejected; loader and firmware enforcement exercised in OVMF |
@@ -278,20 +279,23 @@ Parallel work:
 | G15 VM release/install workflow | `make vm-release-test` | Active | QEMU q35/OVMF/TCG release bundle, separate raw boot and `/persist` data disks, manifest verification, safe host-managed install/upgrade/rollback, and complete stopped-VM backup/restore |
 | G16 Usable console userland | `make vm-userland-test` | Active | Editor create/open/edit/save, `fileutil` metadata listing (default `/persist`), copy/move/remove, shell file management, cold-boot persistence, injected `/dev/fail-read` and `/dev/fail-write` device I/O failures, shell recovery after a faulting user image, and missing/rejected/non-writable-volume recovery |
 
-CI runs G0-G4, G1b/G1c, G4b, G5/G5b/G5c/G5d/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G11-G16, and the K2b phase-2 USB
+CI runs G0-G4, G1b/G1c, G4b, G5/G5b/G5c/G5d/G5f/G6, G8 Secure Boot, G8b TPM, G9 measured boot, G11-G16, and the K2b phase-2 USB
 input/enumeration baseline on every push to `main` and every pull request: build and toolchain-lock check, then one job each for
 `make test`, `make u0-test`, `make uefi-smoke-test`, `make uefi-map-test`, `make bootloader-test`,
 `make acpi-test`, `make platform-test`, `make interrupt-test`, `make memory-test`,
 `make scheduler-test`, `make concurrency-test`, `make storage-test`,
 `make storage-absent-test`, `make btrfs-test`, `make btrfs-trans-test`,
-`make btrfs-mutate-test`, `make btrfs-data-test`, `make storage-crash-test`,
+`make btrfs-mutate-test`, `make btrfs-data-test`, `make btrfs-repair-test`,
+`make btrfs-interop-test`, `make btrfs-bench-test`, `make storage-crash-test`,
 `make tpm-test`, `make measured-boot-test`, `make usb-test`,
 `make vm-lifecycle-test`, `make vm-storage-test`, `make vm-time-test`,
 `make vm-network-test`, `make u1-test`, `make vm-userland-test`,
 `make vm-release-test`,
 and `make secureboot-test`. The host-side `make btrfs-fsck` walk is not a
 separate CI job; the Btrfs transaction/data/crash gates run the same verifier
-against their images.
+against their images. The interop gate's deterministic boundary checks run
+everywhere; its external `btrfs-progs` branch records a skip when those tools are
+not installed in the CI container.
 G11 and G12 became CI jobs on 2026-12-15, and `make concurrency-test` joined
 the matrix on 2026-12-19; their acceptance coverage is current.
 `make check` runs the same matrix locally in one command (`CHECK_TARGETS`
@@ -319,6 +323,9 @@ only when `build` and every `test` job pass.
 | btrfs-read-test | G5b | Chunk map, tree roots, metadata/data checksums, VFS `ls`/`cat`/`stat`, parser fuzzing | Mount, read, checksum, fuzz, or rejection path fails |
 | btrfs-trans-test | G5c | Journal commit point, crash replay, abort, torn header | Pre-commit state lost, replay diverges, or rollback fails |
 | btrfs-data-test | G5d | File data/checksum writes, commit ordering, replay, append, truncate, reboot persistence, host fsck walk | Old state is lost before commit, replay/content/checksum verification fails |
+| btrfs-repair-test | G5f | Conservative repair of one metadata checksum with full-copy verification; unchanged refusal of bad superblock/data, structural corruption, and multiple metadata failures | Repair modifies an unrepairable image or accepts an invalid tree |
+| btrfs-interop-test | G5f | Fixture/layout boundary checks and, when available, external `btrfs-progs` dump-super/check/dump-tree plus standard `mkfs.btrfs` comparison | External tools or NovaT mistakenly claim general interoperability or modify an image |
+| btrfs-bench-test | G5f | TCG metadata, commit, write, read, and unlink latency/throughput metrics; KVM probe with documented skip if unavailable | Benchmark markers fail, fixture verification fails, or KVM is silently claimed unavailable |
 | storage-crash-test | G6 | Twelve scenarios: create/update/reboot, pre/post-commit interruption, torn header, ENOSPC/OOM, multi-chunk interruption, corrupt superblock/data/tree rejection, host fsck walk | Persistence, recovery, or safe rejection diverges from the documented behavior |
 | tpm-test | G8b | No-device boot, TIS and CRB PCR read/extend and GetRandom | Missing device prevents boot, command transport fails, PCR does not change, or RNG request fails |
 | measured-boot-test | G9 | OVMF firmware log, loader PCR 4, kernel PCR 8, sysfs shell dump, fresh-state PCR reproducibility | Event ordering, PCR extension/readback, shell dump, or reproducibility fails |
@@ -564,38 +571,64 @@ new commands.
 
 ### F3 — Storage scale and interoperability
 
-**State:** Partial. The writable file cap is raised to 16 MiB with a persistent
-12 MiB data/checksum verification, and the extent tree now covers the SYSTEM
-chunk's static tree block plus per-chunk block-group accounting alongside the
-mixed chunk. The write path still rebuilds whole trees (A2b path-copy updates
-remain open); full shared-ref semantics, repair, snapshots, compression,
-partition discovery, and broader benchmarking remain open, so general Btrfs
-interoperability is still not claimed.
+**State:** Complete for the supported single-device NovaT model, with explicit
+boundaries. A2b path-copy B-tree updates replace whole-tree rebuilds; files are
+capped at 16 MiB with a persistent 12 MiB verification; the extent tree is
+updated incrementally for the SYSTEM chunk's static tree block and the NovaT
+mixed chunk with one ref per extent; conservative host-side repair handles one
+structurally valid metadata checksum; the interoperability boundary is tested
+directly; and TCG benchmark numbers are recorded. KVM benchmarking could not be
+measured on the development host (`/dev/kvm` permission denied) and remains
+unverified. General Btrfs write interoperability remains explicitly not claimed:
+shared refs/clones, snapshots, compression, and standard `btrfs check` support
+are outside the implemented scope (see the decision log).
 
-- [ ] Implement A2b path-copy leaf updates and remove the global tree-item
-  budget from the write path.
+- [x] Implement A2b path-copy leaf updates and remove the global tree-item
+  budget from the write path. `btrfs_pathcopy.c` descends only root-to-leaf
+  paths containing changed keys, copies and journals those blocks, splits
+  overfull nodes, and leaves untouched subtrees in place; `btrfs_commit.c`
+  plans the self-referential root/extent layouts with reversible allocator
+  checkpoints, and `btrfs_mutate.c` is reduced to high-level namespace
+  operations and direct lookups. A transaction still bounds its change/block
+  lists (`BTRFS_PC_MAX_CHANGES`/`BTRFS_PC_MAX_BLOCKS`, 1024 each), not a
+  whole-tree item budget.
 - [x] Raise the 8 MiB file cap and prove multi-megabyte writes with bounded
   memory and journal use. `btrfs_data.c` caps files at 16 MiB; each 64 KiB data
-  commit is still bounded by 128 KiB extents and the per-commit journal/rebuild
+  commit is still bounded by 128 KiB extents and the per-commit journal
   budgets, and `make btrfs-data-test` verifies a persistent 12 MiB file plus the
   existing 8 MiB truncated/unlinked file with exact host-side bytes and checksums
   across replay and cold boot.
-- [ ] Extend extent-tree coverage to full ref semantics; pursue `btrfs check`
-  interoperability where feasible. The SYSTEM chunk's live tree block is now
-  recorded with a `TREE_BLOCK_REF` and each tracked chunk has its own
-  `BLOCK_GROUP_ITEM` whose `used` matches the extent records; the host verifier
-  cross-checks both chunks. Shared refs/clones and standard `btrfs check`
-  interoperability are not implemented (one ref per extent in the supported
-  non-sharing model).
-- [ ] Add fsck/repair, then snapshots and compression only after repair exists.
-- [ ] Add GPT/partition discovery, mount options, and trim/discard if the VM
-  profile needs them.
-- [ ] Benchmark throughput and latency under TCG and KVM; tune chunk size,
-  journal batching, and the block cache.
+- [x] Extend extent-tree coverage to the full supported ref model and test the
+  interoperability boundary rather than implying standard compatibility. The
+  SYSTEM chunk's live tree block is recorded with a `TREE_BLOCK_REF` and each
+  tracked chunk has its own `BLOCK_GROUP_ITEM` whose `used` matches the extent
+  records; the host verifier cross-checks both chunks. Shared refs/clones and
+  standard `btrfs check` interoperability are not implemented (one ref per
+  extent in the non-sharing model); `make btrfs-interop-test` proves the
+  documented boundary, including external `btrfs-progs` behavior when available.
+- [x] Add fsck/repair. `make btrfs-repair-test` covers conservative host-side
+  repair of one structurally valid metadata checksum after full-copy
+  verification, and byte-unchanged refusal of a bad superblock, bad data, a
+  structural tree failure, or more than one damaged metadata block. Snapshots
+  and compression are explicitly deferred (decision log) rather than claimed.
+- [x] Decide GPT/partition discovery, mount options, and trim/discard: the VM
+  data volume is intentionally a raw unpartitioned disk and does not need them.
+  These are documented as non-goals for F3 instead of implemented.
+- [x] Add the throughput/latency benchmark gate and tune chunk size, journal
+  batching, and the block cache only from measured evidence. `make btrfs-bench-test`
+  records metadata, 4 KiB commit, 1 MiB write/read (warm and cold), and unlink
+  metrics on the 100 Hz guest timer and probes KVM. TCG results were recorded
+  (metadata create/unlink ~86/93 ms/op, 4 KiB commit ~102 ms/op, 1 MiB write
+  ~0.21 MiB/s, 1 MiB reads ~2.8 MiB/s; one run, subject to TCG jitter); no tuning change was justified from
+  TCG-only data. The KVM profile was skipped with the host reason recorded
+  (`/dev/kvm` not readable/writable) and remains unverified.
 
 **Acceptance:** a large-file gate verifies exact host-side bytes and checksums;
 the extent tree agrees with the allocator after every crash scenario; the
-interoperability boundary is documented and tested, not implied.
+interoperability boundary is documented and tested, not implied. These are
+covered by `make btrfs-data-test`, `make storage-crash-test`,
+`make btrfs-fsck`, `make btrfs-repair-test`, `make btrfs-interop-test`, and
+`make btrfs-bench-test`.
 
 ### F4 — Security and release hardening
 
@@ -638,7 +671,7 @@ The estimates are rough, exclude review time, and assume one active engineer.
 | F0 | Committed baseline, every gate in CI, `make check`, `RELEASE.md`, tag | 1 week |
 | F1 | Scheduler/sync stress, VMA policy, fsck seed, crash-matrix expansion | 3-4 weeks after F0 |
 | F2 | Shell, editor, init/service manager, packaging path | 3-5 weeks, parallel with F1 |
-| F3 | A2b, larger files, SYSTEM-chunk extents, benchmarks | 4-8 weeks after F1 |
+| F3 | A2b, larger files, SYSTEM-chunk extents, repair/interop boundary, benchmarks | Completed 2026-12-23 (KVM benchmark unverified) |
 | F4 | G17-G19 and runtime hardening | gated by T3 revisions |
 
 F0 is the only prerequisite for the rest. F1 and F2 can overlap once F0 is
@@ -1012,25 +1045,29 @@ replay, commit, abort, and torn-header recovery).
 ### S2 — Tree mutation
 
 **State:** Implemented for metadata and covered by `make btrfs-mutate-test`.
-`btrfs_mutate.c` rebuilds the affected tree from a key-ordered in-memory item
-list: it applies insert/replace/delete to the collected items, repacks leaves and
-internal nodes bottom-up (greedy packing gives splits and merges), CoW-allocates
-every new block, journals all writes, and only then swaps the FS root and root
-tree root and rewrites the superblock. The transaction either commits fully or
-rolls back the allocator, so a failed mutation leaves the previous generation
-intact. `btrfs_alloc.c` is a NovaT append allocator whose state block
-(`NVTALLOC`) lives in a reserved block of the mixed chunk and records the
-allocation cursor, a persisted free list, `next_inode`, and `next_dir_index`;
+`btrfs_mutate.c` performs high-level namespace operations (`create`/`mkdir`/
+`rename`/`unlink`/`chmod`) and direct lookups; `btrfs_commit.c` and
+`btrfs_pathcopy.c` apply the bounded item changes with path-copy B-tree updates.
+Only root-to-leaf paths containing changed keys are descended and copied into
+new CoW blocks, overfull leaves/internal nodes split, empty children are removed,
+and untouched subtrees stay at their existing addresses. New blocks are
+journaled and the self-referential root/extent layouts are planned with
+reversible allocator checkpoints, then replayed with the exact planned addresses;
+after the journal commit point the FS, checksum, extent, and root-tree roots and
+superblock are swapped. A failed transaction rolls the allocator back and leaves
+the previous generation intact. `btrfs_alloc.c` is a NovaT append allocator whose
+state block (`NVTALLOC`) lives in a reserved block of the mixed chunk and records
+the allocation cursor, a persisted free list, `next_inode`, and `next_dir_index`;
 frees are deferred until the transaction commits so old blocks are never reused
 before the journal makes the new tree durable. `mount <dev> /disk rw` validates
 that state block; a standard `mkfs.btrfs` image without it stays read-only.
-Metadata only: `create`/`mkdir`/`rename`/`unlink` write `INODE_ITEM`,
-`DIR_ITEM`, `DIR_INDEX`, and `INODE_REF` items; S3 (next section) adds file data
-writes and checksum-tree pruning, and A3 rebuilds the extent tree and the mixed
-block group's accounting in the same commit. The allocator state block remains the
-allocator's authority, and unlink frees the inode's data extents.
+`create`/`mkdir`/`rename`/`unlink` write `INODE_ITEM`, `DIR_ITEM`, `DIR_INDEX`,
+and `INODE_REF` items; S3 (next section) adds file data writes and checksum-tree
+pruning, and A3 updates the extent tree and per-chunk block-group accounting in
+the same commit. The allocator state block remains the allocator's authority, and
+unlink frees the inode's data extents.
 
-- [x] Item insert/delete and node split/merge through the rebuild path.
+- [x] Item insert/delete and node split/merge through path-copy updates.
 - [x] Inode and directory item updates, including the CRC32C `DIR_ITEM` hash,
   `DIR_INDEX`, and classic `INODE_REF` entries.
 - [x] Persist extent allocation and free; update generation and root pointers in
@@ -1083,21 +1120,22 @@ remains the allocator's authority. The extent tree covers the SYSTEM chunk's
 static tree block and the NovaT mixed chunk, has one ref per extent (no snapshots,
 clones, or shared-ref semantics), and the journal is not a Btrfs log tree.
 
-**A3 extent tree:** `btrfs_mutate.c` rebuilds the extent tree on every commit
-from the new filesystem tree and the transaction's allocator log: one
-`EXTENT_ITEM` with an inline `EXTENT_DATA_REF` per file extent, one
-`METADATA_ITEM` with a `TREE_BLOCK_REF` per live tree block (including the static
-chunk-tree block in the SYSTEM chunk), and one `BLOCK_GROUP_ITEM` per tracked
-chunk (SYSTEM and mixed) whose `used` is the sum of the records in that chunk. It
-allocates the root tree's blocks first, then iterates the extent tree's own block
-count with real addresses to a fixed point, preallocates the result, and
-cross-checks the built records against the allocation/free log. Writable mounts
-accept a missing extent tree and create it on the first commit. The fixture
-verifier walks the extent tree after applied commits and checks every record,
-inline ref, per-chunk block-group value, and free-range/cursor agreement;
-`make btrfs-mutate-test`, `make btrfs-data-test`, and `make storage-crash-test`
-call it. Scope is one ref per extent with no shared-ref semantics; shared
-extents, snapshots, and clones are unsupported.
+**A3/A2b extent tree:** Every commit updates the extent tree with the same
+path-copy engine and keeps one `EXTENT_ITEM` with an inline `EXTENT_DATA_REF`
+per file extent, one `METADATA_ITEM` with a `TREE_BLOCK_REF` per live tree block
+(including the static chunk-tree block in the SYSTEM chunk), and one
+`BLOCK_GROUP_ITEM` per tracked chunk (SYSTEM and mixed) whose `used` is the sum
+of the records in that chunk. The transaction records released/added data
+extents and old/new tree blocks, walks only what it needs to seed a missing
+extent tree, plans the root and extent trees against reversible allocator
+checkpoints, replays the exact planned addresses, and cross-checks the records
+against the allocation/free log. Writable mounts accept a missing extent tree and
+seed/create it on the first commit. The fixture verifier walks the extent tree
+after applied commits and checks every record, inline ref, per-chunk block-group
+value, and free-range/cursor agreement; `make btrfs-mutate-test`,
+`make btrfs-data-test`, and `make storage-crash-test` call it. Scope is one ref
+per extent with no shared-ref semantics; shared extents, snapshots, and clones
+are unsupported.
 
 ### S4 — Durability
 
@@ -1137,15 +1175,21 @@ by this gate.
 
 **Limits:** The matrix runs under QEMU/TCG with host-side process kills rather
 than a physical power cut; the control block is a test device outside the on-disk
-format; and the journal is not a Btrfs log tree. The fsck diagnostic is read-only:
-there is no repair path.
+format; and the journal is not a Btrfs log tree. `make btrfs-fsck` stays
+read-only; the separate conservative repair mode (`make btrfs-repair` /
+`make btrfs-repair-test`) repairs only one structurally valid metadata block
+with a bad checksum after verifying the complete repaired copy, and refuses bad
+superblocks, bad data, structural failures, and multiple damaged metadata blocks
+without modifying the image.
 
 ### S5 — Persistent VM storage groundwork
 
 **State:** Implemented as a VM-only persistent data volume plus a boot-time
 user-mode init/launch path. The boot image and the persistent volume are separate
-replaceable artifacts. This is not a persistent system root, does not implement
-GPT/partition discovery, and the NovaT allocator/journal extensions are not
+replaceable artifacts. This is not a persistent system root; the raw
+unpartitioned disk layout is intentional, and GPT/partition discovery, mount
+options, and trim/discard are explicitly out of scope for F3 because the VM
+profile does not need them. The NovaT allocator/journal extensions are not
 generally interoperable with other Btrfs implementations. See
 `docs/reference/VM_STORAGE.md` for the layout and host-side procedures.
 
@@ -1194,12 +1238,12 @@ gate, so back up a volume before pointing an older kernel at newer-format media.
 
 - **Persistent redo journal:** `btrfs_trans.c` writes block images and checksums to the reserved first-megabyte area, then commits with a synced header; replay runs before tree validation
 - **Crash simulation:** `make btrfs-trans-test` stops at the commit point, kills QEMU, and re-boots; a torn newest header must recover from the previous commit
-- **Tree mutation:** `btrfs_mutate.c` rebuilds the affected tree from a key-ordered item list, CoW-allocates new blocks, and commits the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
-- **Data path:** `btrfs_data.c` rewrites a file's 4 KiB data blocks with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
+- **Tree mutation:** `btrfs_commit.c` and `btrfs_mutate.c` apply bounded item changes with path-copy B-tree updates (`btrfs_pathcopy.c`), CoW-allocate and journal only the modified paths, plan the root/extent trees with reversible allocator checkpoints, and commit the new roots through the journal; `make btrfs-mutate-test` proves create/rename/unlink survive remount
+- **Data path:** `btrfs_data.c` rewrites a file's data ranges with BLAKE2b checksums and `EXTENT_CSUM` items, frees and prunes the replaced blocks, and commits the filesystem, checksum, extent, and root trees through the journal; `make btrfs-data-test` proves write/fsync ordering, crash replay, append, truncate, and reboot persistence
 - **Durability matrix:** `make storage-crash-test` runs twelve scenarios: create/update/reboot, interruption before and after the COMMITTED header, torn-header fallback, unlink/create under ENOSPC, truncate under OOM, a three-chunk write stopped after each chunk, and corrupt superblock/metadata/data rejection. The host verifies the surviving on-disk state and the kernel verifies recovery or safe rejection on reboot
-- **Host diagnostic:** `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only filesystem/checksum/extent-tree and allocator walk used by the mutation, data, and crash gates; it reports and never modifies the image
+- **Host diagnostic:** `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the same read-only filesystem/checksum/extent-tree and allocator walk used by the mutation, data, and crash gates; it reports and never modifies the image. `make btrfs-repair`/`make btrfs-repair-test` adds the conservative single-metadata-checksum repair path and refusal cases; `make btrfs-interop-test` tests the documented interoperability boundary
 - **Recovery strategy:** A failed mutation rolls back the allocator and leaves the previous generation mounted; Btrfs superblock validated on each boot
-- **Metadata consistency:** Checksums verify data integrity and the fsck walk detects tree/extent disagreement, but there is no repair path
+- **Metadata consistency:** Checksums verify data integrity and the fsck walk detects tree/extent disagreement; conservative repair corrects one structurally valid metadata checksum only after full-copy verification and refuses unrepairable images unchanged
 
 #### Durability Follow-up (Hardware)
 
@@ -1240,8 +1284,15 @@ gate, so back up a volume before pointing an older kernel at newer-format media.
    durable, so an interrupted transaction leaves the previous generation intact.
 6. Run `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` for a read-only host-side
    filesystem/checksum/extent-tree and allocator walk. It reports disagreement
-   but does not repair; copy the diagnostic output and the image for offline
-   analysis, and do not mount a rejected image read-write.
+   without modifying the image. If the only damage is one structurally valid
+   metadata block with a bad checksum, `make btrfs-repair BTRFS_FSCK_IMAGE=<image>`
+   (or `scripts/shell/btrfs-fsck.sh --repair <image>`) recomputes that checksum
+   in a temporary copy, requires the complete repaired copy to pass data,
+   tree, extent, and allocator verification, and only then atomically replaces
+   the image. Bad superblocks, bad data, structural failures, and multiple
+   damaged metadata blocks are refused with the image unchanged; copy the
+   diagnostic output and image for offline analysis, and do not mount a rejected
+   image read-write.
 
 ## U — Userland
 
@@ -1495,8 +1546,8 @@ Features deferred beyond current release scope, each with entry criteria:
 
 | Track | Feature | Entry Criteria | Target | Blocker |
 | ------- | --------- | ---------------- | -------- | --------- |
-| D-BTRFS-ADV | Btrfs snapshots | S4 durability gate (met 2026-12-06) | Post-S4 | Not started; repair path first (extent tree implemented 2026-12-15) |
-| D-BTRFS-ADV | Compression algorithm | S4 durability gate (met 2026-12-06) | Post-S4 | Repair path first (extent tree implemented 2026-12-15) |
+| D-BTRFS-ADV | Btrfs snapshots | S4 durability gate (met 2026-12-06); conservative repair path implemented 2026-12-23 | Post-F3 (unscheduled) | No VM data-volume need identified; requires shared-ref/subvolume and format work beyond the single-ref NovaT model |
+| D-BTRFS-ADV | Compression algorithm | S4 durability gate (met 2026-12-06); conservative repair path implemented 2026-12-23 | Post-F3 (unscheduled) | No VM data-volume need identified; on-disk compressed-extent support remains deferred |
 | D-BTRFS-ADV | RAID5/10 support | Single-device writes verified | Post-S4 | Block layer limits |
 | D-BTRFS-ADV | Encryption layer | Secure Boot (T0) pass | Anytime | Security model first |
 | D-NET | Network stack basics | P4 interrupts stable, H2 q35 tested | Post-H2 | Interrupt delivery verified |
@@ -1620,15 +1671,16 @@ that do not yet have a phase or have just been closed.
 
 The former `docs/plans/NEXT_WORK.md` is folded into this section so the roadmap
 is the single planning document. It recorded three workstreams selected after
-U2/G16 and the P6/G15 re-certification (`da83e43`). All three are complete; the
-only remaining item from those plans is the deferred A2b redesign, now in
-[F3](#f3--storage-scale-and-interoperability).
+U2/G16 and the P6/G15 re-certification (`da83e43`). All three are complete,
+including the former deferred A2b redesign completed under
+[F3](#f3--storage-scale-and-interoperability) on 2026-12-23.
 
 ### A — Btrfs large files and extent tree
 
 **State:** A1, A2a, and A3 implemented 2026-12-14/15 and covered by
 `make btrfs-data-test`, `make btrfs-mutate-test`, `make btrfs-trans-test`,
-`make storage-crash-test`, and `make vm-storage-test`. A2b remains deferred.
+`make storage-crash-test`, and `make vm-storage-test`. A2b path-copy updates
+were completed under F3 on 2026-12-23 and covered by the same Btrfs gates.
 
 The original 128 KiB per-file cap had three causes, all verified in code before
 the work: the whole-file read/merge/rewrite buffer in `btrfs_data.c`, a
@@ -1643,21 +1695,21 @@ updated; allocation lived only in `NVTALLOC`.
   a persistent 12 MiB file). An append that continues an extent rewrites the
   merged range instead of reusing stale blocks.
   Truncate keeps extents below the new size and rewrites only the tail.
-- **A2a — raised budgets.** `MUT_MAX_ITEMS` is 1024 with a 256 KiB per-tree
-  payload, the journal holds 128 entries, and the allocator state moved to
-  on-disk version 2 with 250 coalesced `(start, blocks)` free ranges folded
-  back into the cursor at `prepare_commit`.
-- **A3 — extent tree.** Every committed writable transaction rebuilds the
-  extent tree from the new filesystem tree and the allocator log. Data extents
-  get `EXTENT_ITEM` plus an inline `EXTENT_DATA_REF`; live tree blocks get
+- **A2a — raised budgets.** Before A2b, `MUT_MAX_ITEMS` was raised to 1024 with
+  a 256 KiB per-tree payload; the journal holds 128 entries, and the allocator
+  state moved to on-disk version 2 with 250 coalesced `(start, blocks)` free
+  ranges folded back into the cursor at `prepare_commit`. A2b later removed the
+  whole-tree item/payload budget from the write path.
+- **A3 — extent tree.** Every committed writable transaction updates the
+  extent tree incrementally with the path-copy engine. Data extents get
+  `EXTENT_ITEM` plus an inline `EXTENT_DATA_REF`; live tree blocks get
   `METADATA_ITEM` plus `TREE_BLOCK_REF` (including the SYSTEM chunk's static
   chunk-tree block); the SYSTEM and mixed chunks each get a `BLOCK_GROUP_ITEM`
-  whose `used` is the sum of the tracked extents inside that chunk. The planner
-  allocates root-tree blocks first, iterates the extent tree's own block count
-  with real addresses to a fixed point, then builds both trees from
-  preallocated blocks and checks the records against the allocation/free log.
-  A writable mount creates the root item on the first commit and requires
-  `SKINNY_METADATA`.
+  whose `used` is the sum of the tracked extents inside that chunk. The root and
+  extent tree layouts are planned against reversible allocator checkpoints and
+  replayed with the exact planned addresses; a missing extent tree is seeded on
+  the first commit. A writable mount creates the root item on the first commit
+  and requires `SKINNY_METADATA`.
 - **Tests.** `make btrfs-data-test` boots four times and covers a 1 MiB file
   with offset overwrite/truncate/append, an 8 MiB file that is truncated and
   unlinked, a persistent 12 MiB file, and a staged final chunk of a three-chunk
@@ -1668,7 +1720,9 @@ updated; allocation lived only in `NVTALLOC`.
   `NVTALLOC` mixed chunk, with one ref per extent and no shared-ref semantics.
   The journal is not a Btrfs log tree, so images are not claimed to mount in
   another implementation.
-  A2b (path-copy leaf updates) is deferred to F3.
+  A2b (path-copy leaf updates) was completed under F3 on 2026-12-23:
+  `btrfs_pathcopy.c` copies only changed root-to-leaf paths and the global
+  per-tree item budget is gone.
 
 ### B — OOM recovery verification
 
@@ -1741,6 +1795,8 @@ of truth for what is implemented and tested.
 
 | Date | Decision |
 | ---- | -------- |
+| 2026-12-23 | Completed F3 within the single-device NovaT model. Replaced whole-tree metadata rebuilds with path-copy B-tree updates (`btrfs_pathcopy.c` plus the `btrfs_commit.c` transaction engine) and reversible allocator planning checkpoints for the root/extent trees; `btrfs_mutate.c` is now high-level namespace operations and direct lookups. Added conservative host-side repair (`make btrfs-repair`/`make btrfs-repair-test`): one structurally valid metadata checksum may be recomputed in a temporary copy only after full data/tree/extent/allocator verification, while bad superblocks, bad data, structural failures, and multiple damaged metadata blocks are refused with the image unchanged. Added the interoperability-boundary gate (`make btrfs-interop-test`) which proves the documented boundary, exercises standard `btrfs-progs` dump-super/check/dump-tree and `mkfs.btrfs` comparison when available (skipping that branch when absent), and does not claim general Btrfs compatibility. Added `make btrfs-bench-test`: TCG baseline measured metadata create/unlink ~86/93 ms/op, 4 KiB commit ~102 ms/op, 1 MiB write ~0.21 MiB/s, 1 MiB warm/cold read ~2.78/2.86 MiB/s, 1 MiB unlink ~110 ms (one run, subject to TCG jitter); KVM was skipped with the recorded `/dev/kvm` permission reason, so KVM remains unverified. No chunk-size, journal-batching, or block-cache tuning change was made because TCG-only evidence did not justify one. Snapshot/compression remain deferred and explicit non-goals for the VM data volume. |
+| 2026-12-23 | Fixed F3 storage scope decisions for the raw VM data volume: GPT/partition discovery, mount options, and trim/discard are intentionally out of scope because the VM profile uses a raw second disk and does not need them. Shared-ref/clone/snapshot semantics and compression remain deferred; the supported model keeps one ref per extent and `NVTALLOC`/NovaT journal extensions stay NovaT-specific. |
 | 2026-12-22 | Completed F2 and started F3. Kept the service manager kernel-hosted rather than adding a userland PID 1: `/persist/services.conf` configures up to four ring-3 services with stdout/stderr captured to `/persist/log/<name>.log`, managed by shell `service list/start/stop/restart/log` and stopped on reboot/shutdown; it stays inactive when `/persist` is absent, rejected, or read-only. Editor keeps the 8 MiB limit with a growable mmap-backed user heap and 64 KiB buffered I/O; shell pipelines support four stages and capture up to 1 MiB. For F3, raised the writable file cap to 16 MiB and verified a persistent 12 MiB file with exact host bytes/checksums; extended the extent tree to the SYSTEM chunk's static tree block and per-chunk block-group items. Whole-tree rebuild (A2b), shared-ref semantics, repair, snapshots, compression, partition discovery, broader benchmarks, and general Btrfs interoperability remain open. |
 | 2026-12-15 | Started the F refinement track and completed F0. `make check` runs the full active gate matrix, with `CHECK_TARGETS` for a subset. CI now includes `vm-lifecycle` (G11), `vm-storage` (G12), `scheduler-test`, and `storage-absent-test`; `make test` continues to cover G1/G4. Added root `RELEASE.md` for the host-managed q35/OVMF/TCG baseline. Fixed release-tool drift: the release manifest and `vm-release.py` now require `NVTALLOC` version 2, matching `BTRFS_ALLOC_VERSION`; the incompatible-format case claims version 3. The new scheduler job exposed a post-A3 BIOS staging-window regression (`SCHEDULER_TEST` plus the full archive reached 538,112 bytes), so the scheduler profile now packages only `u0test` and builds at 413,368 bytes; every other profile still fits (tightest: `STORAGE_TEST` at 517,112 bytes). Made the previously unreachable `release` job trigger by adding `v*` tag pushes to the workflow, so a tag reruns the matrix and publishes artifacts only when it passes. The baseline tag waits for a green `main` CI run because CI does not run on `dev` pushes. |
 | 2026-12-15 | Completed Btrfs A3 (extent tree): each committed writable transaction rebuilds the extent tree from the new filesystem tree and allocator log. Data extents get an `EXTENT_ITEM` with an inline `EXTENT_DATA_REF`; live tree blocks get `METADATA_ITEM` with a `TREE_BLOCK_REF`; the mixed chunk gets one `BLOCK_GROUP_ITEM` whose `used` is the sum of tracked extents. The planner allocates the root tree first, iterates the extent tree's own block count with real addresses to a fixed point, then builds both trees from preallocated blocks and checks the records against the allocation/free log. Writable mounts create the root item on the first commit and require `SKINNY_METADATA`. The host `--verify-extents` walk runs in the mutation, data, and crash gates after applied commits and checks every record, inline ref, block-group value, and free-range/cursor agreement. Scope is the `NVTALLOC` mixed chunk with one ref per extent; snapshots, the SYSTEM chunk, and general Btrfs interoperability remain out of scope. |
@@ -1790,6 +1846,7 @@ not replace the implementation and test evidence in `STATUS_MATRIX.md`.
 
 | Date | Changes |
 | ---- | ------- |
+| 2026-12-23 | Completed F3 within the single-device NovaT model: A2b path-copy B-tree updates and reversible root/extent planning replaced whole-tree rebuilds; added conservative host-side single-metadata-checksum repair with full-copy verification and unchanged refusal cases; added interoperability-boundary testing (including optional external `btrfs-progs` checks) and a TCG benchmark gate with a KVM probe that recorded a permission-denied skip; documented GPT/partition/mount-option/trim as explicit out-of-scope decisions for the raw VM data volume and kept snapshots/compression deferred; added `btrfs-repair-test`, `btrfs-interop-test`, and `btrfs-bench-test` to CI and `make check`. General Btrfs interoperability is still not claimed. |
 | 2026-12-22 | Completed F2 and advanced F3. F2 adds four-stage shell pipelines, growable capture up to 1 MiB, an 8 MiB editor open/resave round trip with exact host bytes, and the kernel-hosted `/persist` service manager (`services.conf`, `service list/start/stop/restart/log`, log capture, reboot/shutdown hook). F3 raises the writable file cap to 16 MiB with a persistent 12 MiB data/sum verification and records the SYSTEM chunk's static tree block plus per-chunk block groups in the extent tree. A2b path-copy updates, shared-ref semantics, repair, snapshots, compression, partition discovery, and broader benchmarks remain open; general interoperability is not claimed. |
 | 2026-12-19 | Completed F1 (reliability and correctness). Scheduler/sync: `make scheduler-test` now runs PIT (`pc`) and LAPIC (`q35`), picker/deadline assertions, recursive-mutex and semaphore contention, tick-ordered sleep wakeups, priority under load, storage reads, a 60 s soak with monitor-injected keyboard input, and the stall watchdog. Added one recursive I/O mutex shared by block/cache/ATA/AHCI/xHCI/USB-MSC and a separate recursive network mutex released before polling sleeps. Memory: per-task VMA table with grow-down faults, partial `munmap`/`mprotect` split/merge, file-backed `MAP_PRIVATE`, recoverable user page-table allocation failures, heap accounting/canary checks, and ENOMEM injection at VFS open/read, pipe creation, and exec. Durability: `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` runs the read-only verifier, Btrfs/ACPI parsers have deterministic mutation fuzzing, and `make storage-crash-test` expands to twelve scenarios (ENOSPC unlink/create, OOM truncate, and three-chunk interruption at each chunk). Concurrency: `make concurrency-test` drives AHCI/cache/USB-MSC/UDP/ICMP concurrently with USB HID polling, watchdog progress, counter checks, and unchanged fixtures. Ring-3 regression markers cover `ioctl`/DevFS/syscall argument validation. Test profiles whose gates need no packaged programs keep only `u0test`/their required binary to stay under the BIOS 512 KiB staging window. |
 | 2026-12-15 | Added the F refinement track (F0-F5) and its sequencing table, and folded the completed A/B/C workstreams into [Completed work plans and evidence](#completed-work-plans-and-evidence-abc) so this roadmap is the single planning document; `docs/plans/NEXT_WORK.md` is removed. Completed F0: `make check` aggregate target, G11/G12/scheduler/storage-absent CI jobs, root `RELEASE.md`, the `NVTALLOC` version-2 fix in the release tooling, and the scheduler-profile archive trim that keeps the `SCHEDULER_TEST` image below the BIOS staging window. The changed gates were rerun on 2026-12-15. The baseline tag remains pending a green `main` run. |

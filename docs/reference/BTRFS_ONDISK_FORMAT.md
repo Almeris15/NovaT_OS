@@ -1,21 +1,25 @@
-# Btrfs On-Disk Format (NovaT_OS Read Path, S1 Journal, S2 Mutation, S3 Data, A3 Extent Tree)
+# Btrfs On-Disk Format (NovaT_OS Read Path, S1 Journal, S2/A2b Path-Copy Mutation, S3 Data, A3 Extent Tree)
 
-**Last Updated:** December 15, 2026
+**Last Updated:** December 23, 2026
 
 ## Overview
 
 NovaT_OS implements a **read-only Btrfs VFS subset** for S0, a separate
-**block-level redo journal** for S1, **metadata tree mutation** for S2, a
-**range-based file data path** for S3/A1, and **extent-tree maintenance** for
-A3. It reads filesystems created by standard tooling; the structures below are
-the published on-disk layout (`btrfs-dev-docs`, `trees.txt`, `chunks.txt`,
-`checksums.txt`), not a simplified private format. The VFS read path does not
-mutate disk state; S1 commits raw block images through a journal in Btrfs's
-reserved first megabyte (section 9); S2 rebuilds the metadata trees on images
-that carry a NovaT allocator block (section 10); A3 rebuilds the extent tree and
-per-chunk block-group accounting in the same transaction (section 11); and S3
-rewrites file data blocks with checksums and commits the checksum, filesystem,
-extent, and root trees through the same journal (section 12).
+**block-level redo journal** for S1, **path-copy metadata tree mutation** for
+S2/A2b, a **range-based file data path** for S3/A1, **incremental extent-tree
+maintenance** for A3, and conservative host-side **repair/interoperability
+boundaries** for F3. It reads filesystems created by standard tooling; the
+structures below are the published on-disk layout (`btrfs-dev-docs`,
+`trees.txt`, `chunks.txt`, `checksums.txt`), not a simplified private format.
+The VFS read path does not mutate disk state; S1 commits raw block images
+through a journal in Btrfs's reserved first megabyte (section 9); S2/A2b copies
+only changed B-tree paths on images that carry a NovaT allocator block
+(section 10); A3 updates the extent tree and per-chunk block-group accounting
+in the same transaction (section 11); and S3 rewrites file data ranges with
+checksums and commits the checksum, filesystem, extent, and root trees through
+the same journal (section 12). The NovaT journal and `NVTALLOC` allocator are
+NovaT-specific extensions; standard `btrfs check` interoperability is not
+claimed (section 15).
 
 Supported configuration:
 
@@ -452,24 +456,33 @@ an aborted commit, and torn-header recovery on a disposable `q35`/AHCI fixture.
 - One device and 512-byte sectors are assumed, and physical-media power loss is
   not tested.
 
-## 10. Tree Mutation (NovaT S2)
+## 10. Tree Mutation (NovaT S2/A2b)
 
 S2 makes the metadata trees writable on images that carry a NovaT allocation
-state block. The mutation path is a **rebuild**, not an in-place B-tree edit:
+state block. A2b replaces the original whole-tree rebuild with **path-copy
+B-tree updates** (`btrfs_pathcopy.c` driven by `btrfs_commit.c`):
 
-1. Walk the tree and collect every item into a key-ordered in-memory list.
-2. Apply the transaction's insert/replace/delete operations to that list.
-3. Repack the leaves and internal nodes bottom-up. Items are packed greedily
-   until a node is full, so a growing tree splits and a shrinking tree merges
-   without a separate split/merge algorithm.
-4. CoW-allocate a new block for every repacked node and journal the whole set of
-   writes (section 9).
-5. After the journal commit point, swap the FS-tree root, the checksum-tree root,
-   the extent-tree root, the root-tree root, and the superblock root
-   pointer/generation.
+1. `btrfs_mutate.c` resolves the path using direct B-tree lookups and builds a
+   bounded list of item inserts/replacements/removals; it does not collect the
+   whole filesystem tree.
+2. The path-copy engine descends only the root-to-leaf paths containing the
+   changed keys, copies those blocks into new CoW blocks, applies the changes,
+   splits overfull leaves/internal nodes, and removes empty children. Untouched
+   subtrees remain at their existing addresses.
+3. Every new block is checksummed and journaled (section 9) after the layout is
+   planned. The root and extent trees reference each other's new blocks, so their
+   layouts are planned with the allocator's reversible planning checkpoint and
+   then replayed with the exact planned addresses.
+4. After the journal commit point, the FS-tree root, checksum-tree root,
+   extent-tree root, root-tree root, and superblock root pointer/generation are
+   swapped.
 
-A failure before the commit point aborts the journal, rolls the allocator back to
-its pre-transaction snapshot, and leaves the mounted generation untouched.
+No transaction walks or buffers an entire tree's item set, so the global
+per-tree item/payload budget is gone. A transaction still provides bounded
+change and block lists (`BTRFS_PC_MAX_CHANGES` and `BTRFS_PC_MAX_BLOCKS`, 1024
+each). A failure before the commit point aborts the journal, rolls the allocator
+back to its pre-transaction snapshot, and leaves the mounted generation
+untouched.
 
 ### Allocator state block
 
@@ -522,9 +535,10 @@ initial value `0xFFFFFFFE`, and no final XOR, matching the fixture and Btrfs
 `next_dir_index`.
 
 S2 writes metadata only; S3 (section 12) adds file data writes, checksum-tree
-pruning, and data-block checksums, and A3 (section 11) records every live data
-extent and every new tree block in the extent tree. The `NVTALLOC` block remains
-the allocator's authority, and the rebuilt extent tree must agree with it.
+pruning, and data-block checksums, and A3 (section 11) applies incremental
+extent-tree metadata and block-group updates in the same path-copy transaction.
+The `NVTALLOC` block remains the allocator's authority, and the updated extent
+tree must agree with it.
 
 ### Verified behaviour
 
@@ -543,12 +557,16 @@ byte-for-byte.
 
 ## 11. Extent Tree and Block Groups (NovaT A3)
 
-A3 rebuilds the Btrfs extent tree on every committed writable transaction, so a
+A3 maintains the Btrfs extent tree on every committed writable transaction, so a
 NovaT-created image describes its allocated data and metadata extents in the
-standard trees instead of only in the NovaT allocator block. The extent tree is
-rebuilt from the new filesystem tree and the transaction's allocator log, not
-edited in place, and it is journaled with the other trees. `NVTALLOC` remains the
-allocator's authority; the extent tree must agree with it after every commit.
+standard trees instead of only in the NovaT allocator block. Since A2b the tree
+is updated incrementally with the same path-copy engine: the transaction removes
+records for released data/tree blocks, inserts records for new data/tree blocks,
+and updates per-chunk block-group `used` values, all in the same transaction and
+journaled with the other trees. A missing extent tree is seeded by walking the
+existing live blocks/data extents once on the first commit. `NVTALLOC` remains
+the allocator's authority; the extent tree must agree with it after every
+commit.
 
 ### Mount and root item
 
@@ -581,12 +599,13 @@ the three 64-bit values, combined as `(high << 31) ^ low`. The payload carries
 NovaT never creates a second reference (no snapshots, clones, or shared extents),
 so every record has exactly one ref.
 
-Metadata items are written for every live block of the root, filesystem,
-checksum, and extent trees that lies inside the allocator chunk, plus the live
-block of the static chunk tree in the SYSTEM chunk (recorded with owner
-`CHUNK_TREE_OBJECTID` and its original chunk-root generation). That includes
-tree blocks the transaction did not rewrite (for example, an untouched checksum
-tree): the commit walks those trees and records their existing blocks.
+Metadata items describe every live block of the root, filesystem, checksum,
+and extent trees that lies inside the allocator chunk, plus the live block of the
+static chunk tree in the SYSTEM chunk (recorded with owner
+`CHUNK_TREE_OBJECTID` and its original chunk-root generation). Along with
+removing records for replaced path-copied blocks and inserting records for new
+blocks, the transaction records converted/untouched live blocks when seeding a
+missing extent tree (for example, an untouched checksum tree).
 
 One `BLOCK_GROUP_ITEM` is written for each tracked chunk: the static SYSTEM
 chunk and the allocator's mixed chunk. Each item's `used` is the sum of the
@@ -599,43 +618,45 @@ chunk).
 
 ### Planning and commit order
 
-The extent tree is self-referential: its own new blocks need metadata items in
-itself, so the block count depends on the item set, which depends on the block
-count. The mutation engine resolves this by planning before writing:
+The root and extent trees are mutually referential: the root tree holds the
+extent-tree root item, and the extent tree holds metadata records for every new
+block including its own and the root tree's new blocks. The transaction resolves
+this before journaling by planning with reversible allocator checkpoints:
 
-1. Rebuild the filesystem tree and (if the transaction touched data) the checksum
-   tree, then apply the checksum pruning and additions.
-2. Collect the root-tree items into a separate bounded buffer, point the FS,
-   checksum, and extent root items at their new roots (the extent root starts as a
-   placeholder of the final payload size), and plan the root tree's block layout.
-3. Allocate the root tree's blocks first and record each one as a new block, so
-   their addresses are known to the extent tree.
-4. Walk the previous extent tree and queue its blocks for release, then collect
-   one data record per file extent and one metadata record per new or untouched
-   tree block, including the static chunk tree's live block in the SYSTEM chunk.
-5. Iterate the extent-tree block count: allocate that many blocks, simulate the
-   leaf/internal packing with their real addresses, and compare the simulated
-   total with the allocation. If the tree needs more, allocate more; if it needs
-   fewer, free the excess. The loop is bounded (16 iterations, 512 blocks, 1024
-   items) and must converge.
-6. Write the real extent root item into the root-tree buffer, materialise the
-   extent-tree items in key order (block-group item plus extent records), and
-   rebuild the extent tree from the preallocated addresses. The build must consume
-   exactly the plan and produce the planned root and level.
-7. Rebuild the root tree from its preallocated addresses, prepare the allocator
-   state and superblock, and commit the journal. After the commit point, swap the
-   mounted FS, checksum, and extent roots and the superblock root.
+1. Path-copy the filesystem tree changes, then (if the transaction touched data)
+   path-copy checksum-tree pruning/additions and every data extent item.
+2. Build the root-tree changes with placeholder extent-root values, run a
+   planning-only root-tree path-copy pass with the allocator checkpointed, capture
+   the planned new/old blocks, restore the allocator, and reserve the same planned
+   root-tree blocks in the transaction allocation log.
+3. Collect the tracked chunk groups (SYSTEM and the NovaT mixed chunk), start from
+   the previous extent-tree block-group `used` values, and add incremental base
+   changes: released old FS/checksum/root blocks and data ranges, new path-copied
+   blocks, and new data extents. On the first commit (no extent tree), seed records
+   for all existing live blocks/data extents.
+4. Converge the extent-tree layout over a bounded loop (up to 24 iterations):
+   rebuild its change list with metadata records for the predicted new/old extent
+   blocks, run a planning-only path-copy pass with the allocator checkpointed,
+   capture the actual blocks, and restore the allocator again. Stop when the
+   predicted and actual block sets match.
+5. Replay the converged extent-tree change list for real with journaling,
+   capturing its actual new/old blocks and root/level; verify it matches the
+   converged plan exactly. Then replay the root-tree change list with the final
+   extent-root values and the exact preallocated root-tree addresses.
+6. Prepare the allocator state and superblock, commit the journal, and after the
+   commit point swap the mounted FS, checksum, and extent roots and superblock.
 
-The commit order is therefore FS tree, checksum tree, root-tree plan/allocation,
-old extent release, metadata collection, extent plan, extent tree, root tree,
-allocator state, superblock, and finally the journal COMMITTED header. A failure
-before the header aborts the journal and rolls the allocator back; a crash after
-it replays the complete set of trees.
+The commit order is therefore FS tree, checksum tree, root-tree plan/reservation,
+extent-tree plan and real replay, root-tree real replay, allocator state,
+superblock, and finally the journal COMMITTED header. A failure before the header
+aborts the journal and rolls the allocator back; a crash after it replays the
+complete set of trees.
 
-The rebuild cross-checks itself against the allocator's transaction log: every
-surviving allocation must have a record, and every range freed by the transaction
-must have no overlapping record. A mismatch fails the commit instead of writing a
-tree that disagrees with the allocator.
+The transaction cross-checks its incremental extent changes against the
+allocator's transaction log: every surviving allocation must have a record, and
+every range freed by the transaction must not overlap any record added by the
+transaction. A mismatch fails the commit instead of writing a tree that disagrees
+with the allocator.
 
 ### Scope and limits
 
@@ -646,12 +667,15 @@ tree that disagrees with the allocator.
   an extent. General `btrfs check` interoperability is still not claimed.
 - There is no shared-reference handling beyond one ref per record, no snapshots
   or clones, no data-relocation or log trees, and no in-place extent-tree edit.
-  Each commit rebuilds the whole tree and replaces its root.
-- The extent tree counts against the same mutation budget as the other trees
-  (`MUT_MAX_ITEMS` = 1024 items and 256 KiB of payload), with at most 512
-  extent-tree blocks. A large or fragmented transaction can therefore fail with a
-  clear `mutate: extent tree needs ...` diagnostic rather than write a partial
-  tree.
+  Path-copy updates copy only the modified root-to-leaf paths and replace the
+  roots; untouched subtrees stay in place.
+- Each transaction is bounded by `BTRFS_PC_MAX_CHANGES` (1024 changes) and
+  `BTRFS_PC_MAX_BLOCKS` (1024 new/old tree blocks), with fixed-size change/arena
+  buffers allocated from the kernel heap for the duration of the call (not kept
+  in kernel BSS, which must stay below the `0x400000` ring-3 user base) and
+  freed on every return. A transaction that exceeds those limits or cannot
+  allocate its workspace fails with a diagnostic rather than writing a partial
+  tree. The extent tree also converges within 24 planning iterations.
 - Images without a `NVTALLOC` block, including standard `mkfs.btrfs` output,
   remain read-only. A committed NovaT image is still not a Btrfs log-tree image,
   so another implementation is not expected to replay the NovaT journal.
@@ -708,21 +732,24 @@ of at most 64 KiB of new data; each commit:
 
 An extent is at most 128 KiB and one file holds at most 256 extents; files are
 capped at 16 MiB (128 such extents at the cap) and stay inside the bounded
-tree-rebuild and journal budgets. Checksum pruning keeps untouched items and
-surviving slices in the collected payload instead of copying the whole checksum
-tree, so two 8 MiB files fit the same bounded item-data arena. The inode item's
+path-copy change/block and journal budgets. Checksum pruning walks only the
+`EXTENT_CSUM` items intersecting the released ranges, copies only surviving
+slices into the bounded checksum-change arena, and path-copies the affected
+checksum-tree paths instead of collecting the whole tree. The inode item's
 `generation`, `transid`, `size`, `nbytes`, and timestamps are updated in the same
 transaction; `nbytes` only grows.
 
-`btrfs_mutate_commit()` collects the filesystem tree, removes the extents the
-write replaced (queuing their data blocks in the allocator and their checksum
-ranges for pruning), applies the new items, rebuilds the filesystem tree,
-prunes/rebuilds the checksum tree, rebuilds the extent tree and block-group
-accounting (section 11), updates the FS, checksum, and extent `ROOT_ITEM`s,
-rebuilds the root tree, and journals the superblock and allocator state. The
-journal COMMITTED header is the commit point: a crash before it leaves the
-previous file intact, a crash after it is replayed before the next mount.
-`fsync`/`sync` is a durability barrier because every write commits synchronously.
+`btrfs_mutate_commit()` receives the bounded filesystem and checksum item
+changes, resolves/removes the extents the write replaced (queuing their data
+blocks in the allocator and their checksum ranges for pruning), applies the
+changes with path-copy B-tree updates to the filesystem and checksum trees,
+updates the extent tree and block-group accounting incrementally in the same
+transaction (section 11), updates the FS, checksum, and extent `ROOT_ITEM`s,
+path-copies the root tree, and journals the superblock and allocator state
+(section 10). The journal COMMITTED header is the commit point: a crash before it
+leaves the previous file intact, a crash after it is replayed before the next
+mount. `fsync`/`sync` is a durability barrier because every write commits
+synchronously.
 
 A write larger than one chunk is committed chunk by chunk. Each chunk is an
 independent transaction, so after a crash the file holds the ranges committed
@@ -814,9 +841,16 @@ QEMU and inspects the image.
 6. Run `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` (or
    `scripts/shell/btrfs-fsck.sh <image>`) for a read-only host-side walk of the
    filesystem, checksum, extent, and allocator metadata. The walk reports
-   disagreement and never modifies the image; there is no repair path. Copy the
-   diagnostic output and image for offline analysis, and do not mount a rejected
-   image read-write.
+   disagreement and never modifies the image. If the only damage is one
+   structurally valid metadata block with a bad checksum, run
+   `make btrfs-repair BTRFS_FSCK_IMAGE=<image>` (or
+   `scripts/shell/btrfs-fsck.sh --repair <image>`): it recomputes that checksum
+   in a temporary copy, requires the complete repaired copy to pass all data,
+   tree, extent, and allocator verification, and only then atomically replaces
+   the image. Bad superblocks, bad data, structural tree failures, and multiple
+   damaged metadata blocks are refused and the image is left byte-unchanged.
+   Copy the diagnostic output and image for offline analysis, and do not mount a
+   rejected image read-write.
 
 The control block, crash hook, and scenario dispatch are test-only and are not
 part of the on-disk format. Physical power loss and physical media remain
@@ -872,14 +906,92 @@ and allocator state, and the same read-only verifier is exposed as
 deterministic parser mutation fuzz loops in addition to the malformed regression
 fixtures; every mutation must be accepted or rejected cleanly.
 
+## 15. Repair, Interoperability, and Benchmarks (F3)
+
+### Conservative host repair
+
+`make btrfs-repair BTRFS_FSCK_IMAGE=<image>` (or
+`scripts/shell/btrfs-fsck.sh --repair <image>`) is the only repair path. It is a
+deliberately conservative host-side mode in `scripts/python/create-btrfs-fixture.py`:
+
+- It scans every reachable Btrfs tree block, validating tree headers, layouts,
+  checksums, and ownership, and locates the block's checksum field.
+- It refuses a bad superblock, any data-checksum failure, shared/cyclic trees,
+  semantic verifier failure, a structurally invalid tree block, or more than one
+  damaged metadata block. In every refusal case the original image is untouched.
+- For exactly one structurally valid metadata block with a bad checksum, it
+  recomputes that checksum in a temporary copy, then requires the complete
+  repaired copy to pass data-checksum verification plus the normal static/tree,
+  extent-tree, and allocator checks.
+- Only after all checks pass does it atomically replace the image
+  (`os.replace`). A clean image is verified and left unchanged.
+
+`make btrfs-repair-test` covers a repairable `bad-node` fixture, refusal of
+`bad-data`, `bad-super`, structurally corrupted, and two-damaged-block images
+with byte-identical SHA-256 assertions, a mutable `NVTALLOC` fixture repaired and
+re-verified, and a clean image left unchanged. `make btrfs-fsck` itself remains
+read-only.
+
+### Interoperability boundary
+
+NovaT does not claim general Btrfs write interoperability. `make btrfs-interop-test`
+checks the documented boundary:
+
+- deterministic fixture/layout assertions for the standard superblock fields
+  (magic, bytenr, BLAKE2b checksum type, one device, total bytes), the NovaT-only
+  `NVTALLOC` version-2 block, and NovaT rejection of its fault-injected variants;
+- when `btrfs-progs` is available (on `PATH` or via
+  `BTRFS_PROGS_DIR=/path/to/extracted-deb`), `btrfs inspect-internal dump-super`
+  recognizes the fixture superblock and checksum, while `btrfs check --readonly`
+  and `btrfs inspect-internal dump-tree` fail cleanly at the documented missing
+  tree/device setup, and all images remain byte-identical;
+- a standard `mkfs.btrfs --mixed` comparison image is rejected by the NovaT
+  verifier without modification.
+
+The external branch records a SKIP when `btrfs-progs` is absent;
+`BTRFS_INTEROP_REQUIRE_TOOLS=1` makes that skip a failure. The documented
+reasons for the boundary are the NovaT-only journal/`NVTALLOC` extensions, the
+reduced tree set, and the single-ref model.
+
+### TCG/KVM benchmark
+
+`make btrfs-bench-test` builds with `BTRFS_BENCH_TEST=1` and launches a
+post-scheduler kernel task (`btrfs_bench_task`) against a disposable
+`NOVATBTRFSBENCH` mutable fixture. Using the 100 Hz timer and 64 KiB buffers it
+records metadata create/unlink latency, 4 KiB commit latency, 1 MiB sequential
+write throughput, 1 MiB warm and cold read throughput (cold resets tree/block
+caches), and unlink latency for a populated file. The host requires every
+operation to pass, verifies the fixture's allocator/extent/data checksums
+afterward, and writes parsed metrics to
+`build/btrfs-bench-test/log/metrics.txt` (plus per-profile logs).
+
+Measured TCG baseline on 2026-12-27 (`q35`, `qemu64`, `-m 128M`; one run, with
+TCG scheduling jitter affecting op latencies):
+
+| Metric | Ticks | Measured |
+| --- | ---: | --- |
+| metadata create (8 ops) | 80 | 800 ms total, 100.0 ms/op |
+| metadata unlink (8 ops) | 83 | 830 ms total, 103.8 ms/op |
+| 4 KiB commit writes (8 ops) | 87 | 870 ms total, 0.036 MiB/s |
+| 1 MiB sequential write (16 x 64 KiB) | 494 | 4.94 s, 0.202 MiB/s |
+| 1 MiB warm read | 39 | 390 ms, 2.564 MiB/s |
+| 1 MiB cold read | 41 | 410 ms, 2.439 MiB/s |
+| 1 MiB populated-file unlink | 13 | 130 ms |
+
+The KVM profile probes `/dev/kvm` with QEMU before running; on the development
+host it skipped because `/dev/kvm` was not readable/writable (`BTRFS_BENCH_REQUIRE_KVM=1`
+turns that into failure), so no KVM timing claim is made. TCG-only data did not
+justify changing the 64 KiB data chunk size, the 128-entry journal, or the
+64-entry block cache; no tuning change was applied from this baseline.
+
 ---
 
-## 15. Limitations
+## 16. Limitations
 
 | Aspect                                | Behaviour                                                                                                                                                                |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | File data writes, truncate            | S3 writes ranges in 64 KiB chunks; extents are at most 128 KiB, at most 256 per file, and files are capped at 16 MiB                                                     |
-| Extent tree                           | Rebuilt from scratch each commit; describes one ref per data extent and every live tree block inside the tracked SYSTEM and `NVTALLOC` mixed chunks. No snapshots, clones, or shared refs |
+| Extent tree                           | Updated incrementally with path-copy commits; describes one ref per data extent and every live tree block inside the tracked SYSTEM and `NVTALLOC` mixed chunks. No snapshots, clones, or shared refs |
 | Block-group accounting                | One `BLOCK_GROUP_ITEM` each for the SYSTEM chunk and the mixed chunk; `used` is the sum of the tracked extents per chunk, not the allocator's reserved-inclusive `bytes_used` |
 | Freed-data checksums                  | S3 prunes `EXTENT_CSUM` entries for replaced/unlinked data in the same transaction                                                                                       |
 | Writable mount                        | Requires the NovaT allocator block and `SKINNY_METADATA`; standard `mkfs.btrfs` images mount read-only                                                                   |
@@ -891,33 +1003,42 @@ fixtures; every mutation must be accepted or rejected cleanly.
 | Mount point                           | Fixed VFS prefix (`/disk` by default); the normal boot does not mount Btrfs as `/`                                                                                       |
 | Physical media                        | Verified only against raw fixture images on QEMU AHCI                                                                                                                    |
 | Crash matrix                          | QEMU/TCG with host-side process kills; no physical power-cut or hardware validation                                                                                      |
-| Repair                                | Read-only `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` diagnostic; no repair path, and corrupt metadata is rejected and the image is left untouched                        |
+| Repair                                | `make btrfs-fsck BTRFS_FSCK_IMAGE=<image>` is a read-only diagnostic. `make btrfs-repair` / `--repair` repairs exactly one structurally valid metadata checksum after full-copy verification; bad superblocks, bad data, structural failures, and multiple damaged metadata blocks are refused with the image unchanged. |
+| Interoperability                      | Standard superblock fields, but `NVTALLOC` and the NovaT journal are NovaT-specific; standard `btrfs check`/`dump-tree` do not accept NovaT-mutated images and NovaT rejects standard `mkfs.btrfs` images read-only. General Btrfs write interoperability is not claimed. |
+| Benchmarks                            | TCG baseline only; the KVM profile is probed and skipped with a recorded reason when `/dev/kvm` is unavailable, and remains unverified on the development host. |
 
 ---
 
-## 16. References
+## 17. References
 
 - [Btrfs on-disk format](https://btrfs.readthedocs.io/en/latest/btrfs-dev.html)
 - [Btrfs Wiki – Disk Format](https://btrfs.wiki.kernel.org/index.php/Disk_Format)
 - `kernel/include/fs/btrfs.h`, `kernel/include/fs/btrfs_tree.h`,
-  `kernel/include/fs/btrfs_journal.h`, `kernel/include/fs/btrfs_mutate.h`
+  `kernel/include/fs/btrfs_journal.h`, `kernel/include/fs/btrfs_mutate.h`,
+  `kernel/include/fs/btrfs_pathcopy.h`, `kernel/include/fs/btrfs_alloc.h`
 - `kernel/fs/btrfs/btrfs.c`, `kernel/fs/btrfs/btrfs_tree.c`,
   `kernel/fs/btrfs/btrfs_trans.c`, `kernel/fs/btrfs/btrfs_alloc.c`,
+  `kernel/fs/btrfs/btrfs_commit.c`, `kernel/fs/btrfs/btrfs_pathcopy.c`,
   `kernel/fs/btrfs/btrfs_mutate.c`, `kernel/fs/btrfs/btrfs_data.c`,
   `kernel/fs/btrfs/btrfs_selftest.c`, `kernel/fs/btrfs/btrfs_trans_selftest.c`,
   `kernel/fs/btrfs/btrfs_mutate_selftest.c`,
   `kernel/fs/btrfs/btrfs_data_selftest.c`,
-  `kernel/fs/btrfs/btrfs_crash_selftest.c`
+  `kernel/fs/btrfs/btrfs_crash_selftest.c`,
+  `kernel/fs/btrfs/btrfs_bench_selftest.c`
 - `scripts/shell/btrfs-test.sh`, `scripts/shell/btrfs-trans-test.sh`,
   `scripts/shell/btrfs-mutate-test.sh`, `scripts/shell/btrfs-data-test.sh`,
-  `scripts/shell/storage-crash-test.sh`, `scripts/python/create-btrfs-fixture.py`
+  `scripts/shell/storage-crash-test.sh`, `scripts/shell/btrfs-fsck.sh`,
+  `scripts/shell/btrfs-repair-test.sh`, `scripts/shell/btrfs-interop-test.sh`,
+  `scripts/shell/btrfs-bench-test.sh`, `scripts/python/create-btrfs-fixture.py`
 
 ---
 
-## 17. Revision History
+## 18. Revision History
 
 | Date       | Changes                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-27 | Moved the path-copy and commit scratch workspaces from static BSS into temporary kernel-heap allocations so `__kernel_end` stays below the `0x400000` ring-3 user base; refreshed the TCG benchmark baseline (2026-12-27) and reran the storage/Btrfs gates. |
+| 2026-12-23 | F3 completed within the single-device NovaT model: rewrote section 10 for A2b path-copy B-tree updates and section 11 for incremental extent-tree updates with reversible planning checkpoints; added section 15 for conservative single-metadata-checksum repair, the interoperability-boundary gate (including optional `btrfs-progs` checks), and the TCG benchmark baseline with its KVM skip; updated recovery procedure, limitations, and references. General Btrfs interoperability, snapshots, and compression remain unclaimed/deferred. |
 | 2026-12-22 | F3 partial: raised the writable file cap to 16 MiB and added a persistent 12 MiB verification to `make btrfs-data-test`; extended the extent tree to record the static SYSTEM chunk's live chunk-tree block with a `TREE_BLOCK_REF` and one `BLOCK_GROUP_ITEM` per tracked chunk (SYSTEM and mixed), with per-chunk `used` cross-checks in `--verify-extents`. Whole-tree rebuild (A2b), shared-ref semantics, repair, snapshots, compression, and general `btrfs check` interoperability remain open. |
 | 2026-12-15 | Added section 11: A3 extent-tree maintenance (root-item loading and lazy creation, `EXTENT_ITEM`/`METADATA_ITEM` records with inline refs, the mixed-chunk `BLOCK_GROUP_ITEM`, the self-consistent block planner, commit order, coverage checks, scope limits, and the host `--verify-extents` walk); renumbered the data, durability, evidence, limitations, references, and history sections and updated the overview |
 | 2026-12-06 | Added section 13: the S4 durability matrix (test-only `NVTS4CTL` control block, crash hook before/after the COMMITTED header, interruption/corruption outcomes, and the recovery procedure) and the `make storage-crash-test` evidence; renumbered the later sections                                                                                                                                                   |

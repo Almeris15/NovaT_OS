@@ -22,4 +22,8 @@ void btrfs_data_selftest_run(void);
  * fixture control block. */
 void btrfs_crash_selftest_run(void);
 
+/* F3 benchmark task. Runs only when the kernel is built with
+ * BTRFS_BENCH_TEST=1 against a disposable writable fixture. */
+void btrfs_bench_task(void);
+
 #endif
